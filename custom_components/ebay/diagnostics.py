@@ -216,9 +216,11 @@ def _safe_warnings(warnings: list[dict[str, Any]]) -> list[dict[str, Any]]:
             continue
         code = warning.get("code")
         safe = {
-            "code": code
-            if isinstance(code, str) and code.isascii() and code.isdecimal()
-            else None
+            "code": (
+                code
+                if isinstance(code, str) and code.isascii() and code.isdecimal()
+                else None
+            )
         }
         if "severity" in warning:
             safe["severity"] = "Warning"
