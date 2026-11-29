@@ -6,7 +6,7 @@ import json
 import logging
 import time
 from http import HTTPStatus
-from typing import Any, cast
+from typing import Any
 
 from aiohttp import ClientError, ClientTimeout
 from homeassistant.core import HomeAssistant
@@ -32,6 +32,7 @@ from .oauth_errors import (
     oauth_token_error,
     oauth_token_request_error,
     oauth_token_transient_error,
+    validate_token_payload,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -161,7 +162,7 @@ class EbayOAuth2Implementation(LocalOAuth2Implementation):
                 token_url=self.token_url,
             )
         try:
-            payload = cast(dict[str, Any], await resp.json(content_type=None))
+            payload = await resp.json(content_type=None)
         except (ClientError, json.JSONDecodeError, UnicodeDecodeError) as exc:
             _LOGGER.debug(
                 "Could not parse eBay OAuth token response: %s", type(exc).__name__
@@ -170,7 +171,12 @@ class EbayOAuth2Implementation(LocalOAuth2Implementation):
                 "eBay OAuth response was not valid JSON",
                 token_url=self.token_url,
             ) from exc
-        return payload
+        if not isinstance(payload, dict) or "expires_in" not in payload:
+            raise oauth_token_request_error(
+                "eBay OAuth response missing expiry or invalid object",
+                token_url=self.token_url,
+            )
+        return validate_token_payload(payload, token_url=self.token_url)
 
 
 def legacy_token_from_refresh_token(refresh_token: str) -> dict[str, Any]:
