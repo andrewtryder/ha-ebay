@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, ClassVar
@@ -46,6 +47,7 @@ from custom_components.ebay.oauth2 import (
     OAUTH_SETUP_GUIDE_URL,
     PRIVACY_POLICY_URL,
     EbayOAuth2Implementation,
+    _log_oauth_error,
     async_get_ebay_callback_url,
     legacy_token_from_refresh_token,
 )
@@ -311,6 +313,36 @@ def test_token_request_invalid_grant_requires_reauth(
 
     with pytest.raises(OAuth2TokenRequestReauthError):
         asyncio.run(implementation._token_request({"grant_type": "refresh_token"}))
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected_code"),
+    [
+        (
+            {"error": "invalid_grant", "error_description": "private-token"},
+            "invalid_grant",
+        ),
+        ({"error": "private-token", "error_description": "private-token"}, None),
+        ({"error": ["private-token"]}, None),
+        (["private-token"], None),
+        (None, None),
+    ],
+)
+def test_oauth_error_logging_uses_only_safe_codes(
+    caplog: pytest.LogCaptureFixture, payload: Any, expected_code: str | None
+) -> None:
+    """Remote error descriptions and unrecognized codes never reach the log."""
+
+    class Response:
+        async def text(self) -> str:
+            return json.dumps(payload)
+
+    with caplog.at_level(logging.DEBUG, logger="custom_components.ebay.oauth2"):
+        code = asyncio.run(_log_oauth_error(400, Response()))
+
+    assert code == expected_code
+    assert f"failed (400): {expected_code or 'unknown'}" in caplog.text
+    assert "private-token" not in caplog.text
 
 
 def test_token_request_network_error_is_transient(
