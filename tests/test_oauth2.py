@@ -58,6 +58,7 @@ from custom_components.ebay.oauth_errors import (
     oauth_token_error,
     oauth_token_request_error,
     oauth_token_transient_error,
+    validate_token_payload,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -2171,3 +2172,37 @@ def test_oauth_create_entry_stores_core_scopes(
     assert created["data"][CONF_OAUTH_SCOPES] == CORE_SCOPE
     assert created["options"]["feedback_enabled"] is False
     assert created["options"]["fulfillment_enabled"] is False
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        [],
+        None,
+        {},
+        {"access_token": " "},
+        {"access_token": 123},
+        {"access_token": "valid", "refresh_token": []},
+        {"access_token": "valid", "expires_in": True},
+        {"access_token": "valid", "expires_in": -1},
+        {"access_token": "valid", "expires_in": "invalid"},
+        {"access_token": "valid", "expires_in": 1.5},
+    ],
+)
+def test_malformed_token_payload_rejected(payload: Any) -> None:
+    """Both OAuth clients reject malformed token responses."""
+    with pytest.raises(OAuth2TokenRequestError):
+        validate_token_payload(payload, token_url="https://api.ebay.com/token")
+
+
+def test_valid_token_payload_preserves_optional_refresh_token() -> None:
+    payload = {"access_token": "access", "expires_in": 3600}
+    assert validate_token_payload(
+        payload, token_url="https://api.ebay.com/token"
+    ) == payload
+
+
+def test_malformed_oauth_error_code_classified_by_status() -> None:
+    assert isinstance(
+        oauth_token_error(400, error_code=[]), OAuth2TokenRequestReauthError
+    )
