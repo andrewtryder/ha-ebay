@@ -115,15 +115,17 @@ def oauth_token_error(
             domain=DOMAIN,
         )
     if status < HTTPStatus.INTERNAL_SERVER_ERROR and (
-        isinstance(error_code, str)
-        and error_code
-        in {
-            "invalid_grant",
-            "invalid_client",
-            "invalid_request",
-            "unauthorized_client",
-            "access_denied",
-        }
+        (
+            isinstance(error_code, str)
+            and error_code
+            in {
+                "invalid_grant",
+                "invalid_client",
+                "invalid_request",
+                "unauthorized_client",
+                "access_denied",
+            }
+        )
         or status
         in {
             HTTPStatus.BAD_REQUEST,
