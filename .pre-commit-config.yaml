@@ -11,7 +11,7 @@ repos:
         always_run: true
       - id: ruff-format
         name: ruff format
-        args: [custom_components, tests]
+        args: [--diff, custom_components, tests]
         pass_filenames: false
         always_run: true
 
