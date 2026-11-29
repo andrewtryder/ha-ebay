@@ -180,7 +180,6 @@ class TradingClientMixin:
                 data=xml_body.encode("utf-8"),
                 timeout=attempt_timeout,
             ) as response:
-                body = await response.text()
                 if response.status == 401:
                     _LOGGER.debug(
                         "Trading API call failed call=%s page=%s status=401 duration_ms=%.1f",
@@ -229,6 +228,7 @@ class TradingClientMixin:
                         f"eBay Trading API failed with HTTP {response.status}",
                         status=response.status,
                     )
+                body = await response.text()
         except (EbayAuthError, EbayApiError, asyncio.CancelledError):
             raise
         except Exception as exc:
@@ -249,6 +249,7 @@ class TradingClientMixin:
             raise EbayParseError("Could not parse eBay Trading API XML") from exc
         ack = _text(root, "e:Ack")
         if ack not in {"Success", "Warning"}:
+            ack = ack if ack in {"Failure", "PartialFailure", "CustomCode"} else "unknown"
             _LOGGER.debug(
                 "Trading API call failed call=%s page=%s ack=%s duration_ms=%.1f",
                 call_name,
