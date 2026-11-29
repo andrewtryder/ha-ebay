@@ -128,9 +128,7 @@ def sanitize_ebay_rest_errors(
         long_message = err.get("longMessage")
         error_id = err.get("errorId")
         if type(error_id) is not int and not (
-            isinstance(error_id, str)
-            and error_id.isascii()
-            and error_id.isdecimal()
+            isinstance(error_id, str) and error_id.isascii() and error_id.isdecimal()
         ):
             error_id = None
         category = err.get("category")
