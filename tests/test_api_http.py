@@ -219,7 +219,8 @@ def test_analytics_batch_failure_debug_log_includes_batch_context(
     assert views == {}
     assert partial is True
     assert "Sell Analytics batch failed batch=1 item_count=2" in caplog.text
-    assert "EbayApiError: eBay Sell Analytics failed with HTTP 500" in caplog.text
+    assert "error=EbayApiError" in caplog.text
+    assert "eBay Sell Analytics failed with HTTP 500" not in caplog.text
 
 
 def test_optional_failure_debug_log_includes_safe_exception_context(
@@ -266,7 +267,7 @@ def test_optional_failure_debug_log_includes_safe_exception_context(
     )
 
     assert "Optional GetBestOffers failed error=EbayApiError" in caplog.text
-    assert "Ack='Failure'" in caplog.text
+    assert "Ack='Failure'" not in caplog.text
 
 
 def test_trading_api_ack_warning_extracts_sanitized_warnings() -> None:
