@@ -56,6 +56,39 @@ def _request_info(
     )
 
 
+def validate_token_payload(payload: Any, *, token_url: str) -> dict[str, Any]:
+    """Reject malformed success responses without exposing their contents."""
+    if not isinstance(payload, dict):
+        raise oauth_token_request_error(
+            "eBay OAuth response was not an object", token_url=token_url
+        )
+    access_token = payload.get("access_token")
+    refresh_token = payload.get("refresh_token")
+    expires_in = payload.get("expires_in")
+    if (
+        not isinstance(access_token, str)
+        or not access_token.strip()
+        or (
+            "refresh_token" in payload
+            and (not isinstance(refresh_token, str) or not refresh_token.strip())
+        )
+    ):
+        raise oauth_token_request_error(
+            "eBay OAuth response contained invalid tokens", token_url=token_url
+        )
+    if "expires_in" in payload:
+        try:
+            if isinstance(expires_in, bool) or int(expires_in) <= 0:
+                raise ValueError
+            if isinstance(expires_in, float) and not expires_in.is_integer():
+                raise ValueError
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise oauth_token_request_error(
+                "eBay OAuth response contained invalid expiry", token_url=token_url
+            ) from exc
+    return payload
+
+
 def oauth_token_error(
     status: int,
     message: str | None = None,
@@ -82,7 +115,8 @@ def oauth_token_error(
             domain=DOMAIN,
         )
     if status < HTTPStatus.INTERNAL_SERVER_ERROR and (
-        error_code
+        isinstance(error_code, str)
+        and error_code
         in {
             "invalid_grant",
             "invalid_client",
