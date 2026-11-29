@@ -129,7 +129,9 @@ class GraphQLClientMixin:
                             ) from None
                     await policy.async_wait(policy.compute_backoff(attempt))
         except TimeoutError:
-            raise EbayApiError("eBay GraphQL request budget exhausted", status=504) from None
+            raise EbayApiError(
+                "eBay GraphQL request budget exhausted", status=504
+            ) from None
         raise EbayApiError("eBay GraphQL retry budget exhausted")
 
     async def _async_graphql_once(
@@ -165,9 +167,7 @@ class GraphQLClientMixin:
                 delay = parse_retry_after(
                     response.headers.get("Retry-After"), default_delay=60.0
                 )
-                self.rate_limit_tracker.record_throttled(
-                    family, delay, self.client_id
-                )
+                self.rate_limit_tracker.record_throttled(family, delay, self.client_id)
             if status != 200:
                 raise EbayApiError("eBay GraphQL HTTP failure", status=status)
             try:
@@ -202,14 +202,19 @@ class GraphQLClientMixin:
             )
             search = data.get("sellerListingSearch")
             result = search.get(field) if isinstance(search, dict) else None
-            if not isinstance(result, dict) or result.get("__typename") != "SellerListings":
+            if (
+                not isinstance(result, dict)
+                or result.get("__typename") != "SellerListings"
+            ):
                 raise EbayParseError("Unexpected eBay listing search result")
             listings = result.get("listings")
             paging = result.get("pagination")
             if not isinstance(listings, list) or not isinstance(paging, dict):
                 raise EbayParseError("Incomplete eBay listing search result")
             for listing in listings:
-                item_id = listing.get("listingId") if isinstance(listing, dict) else None
+                item_id = (
+                    listing.get("listingId") if isinstance(listing, dict) else None
+                )
                 if not isinstance(item_id, str) or not item_id.isdecimal():
                     raise EbayParseError("Invalid eBay listing identifier")
                 listing_ids.add(item_id)
@@ -225,9 +230,7 @@ class GraphQLClientMixin:
             pagination = {"pageCursor": cursor, "pageIndex": page + 1}
         return listing_ids, True
 
-    async def async_fetch_modern_listing(
-        self, item_id: str
-    ) -> dict[str, Any]:
+    async def async_fetch_modern_listing(self, item_id: str) -> dict[str, Any]:
         """Retrieve a narrow listing detail candidate for parity validation."""
         if not isinstance(item_id, str) or not item_id.isdecimal():
             raise ValueError("Invalid listing identifier")
@@ -236,7 +239,10 @@ class GraphQLClientMixin:
             {"input": {"listings": [{"listingId": item_id}]}},
         )
         result = data.get("sellerListings")
-        if not isinstance(result, dict) or result.get("__typename") != "ListingsSuccess":
+        if (
+            not isinstance(result, dict)
+            or result.get("__typename") != "ListingsSuccess"
+        ):
             raise EbayParseError("Unexpected eBay listing detail result")
         listings = result.get("listings")
         if not isinstance(listings, list) or len(listings) != 1:
