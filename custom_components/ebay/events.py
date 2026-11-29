@@ -124,10 +124,9 @@ class EbayEventMixin:
             return False
         callback_func(event_type, event_data)
         _LOGGER.debug(
-            "Emitted eBay event kind=%s event_type=%s item_id=%s",
+            "Emitted eBay event kind=%s event_type=%s",
             kind,
             event_type,
-            item.get("item_id"),
         )
         return True
 
