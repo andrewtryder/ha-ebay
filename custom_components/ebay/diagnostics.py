@@ -10,6 +10,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.loader import IntegrationNotFound, async_get_integration
 
 from .account_identity import get_entry_account_identity
+from .clients.errors import sanitize_ebay_rest_errors
 from .const import (
     CONF_ACCOUNT_ID,
     CONF_CLIENT_ID,
@@ -118,14 +119,16 @@ async def async_get_config_entry_diagnostics(
         "last_refresh_result": coordinator.last_refresh_result,
         "last_error_category": coordinator.last_error_category,
         "partial_failure_categories": data.get("partial_failures", []),
-        "partial_failure_details": data.get("partial_failure_details", []),
+        "partial_failure_details": _safe_failure_details(
+            data.get("partial_failure_details", [])
+        ),
         "last_api_failure": _last_api_failure_diagnostics(data),
         "missing_scope_features": data.get("missing_scope_features")
         or summary.get("missing_scope_features", []),
         "missing_scopes": data.get("missing_scopes")
         or summary.get("missing_scopes", {}),
         "truncated_collections": data.get("truncated_collections", {}),
-        "api_warnings": data.get("api_warnings", []),
+        "api_warnings": _safe_warnings(data.get("api_warnings", [])),
         "scheduled_ending_soon_timer_count": coordinator.scheduled_ending_soon_count,
         "rate_limiting": (
             coordinator.api.get_rate_limiting_diagnostics()
@@ -147,7 +150,83 @@ def _last_api_failure_diagnostics(data: dict[str, Any]) -> dict[str, Any] | None
     failure = ApiFailure.from_dict(data.get("last_api_failure"))
     if failure is None:
         return None
-    return failure.to_diagnostics()
+    return _safe_failure_record(failure.to_diagnostics())
+
+
+def _safe_remote_error(record: dict[str, Any]) -> dict[str, Any]:
+    """Revalidate cached or legacy API error metadata before diagnostic export."""
+    errors = sanitize_ebay_rest_errors(
+        {
+            "errors": [
+                {
+                    "errorId": record.get("error_id"),
+                    "domain": record.get("domain"),
+                    "category": record.get("category"),
+                    "message": record.get("message"),
+                    "longMessage": record.get("long_message"),
+                }
+            ]
+        }
+    )
+    return errors[0] if errors else {}
+
+
+def _safe_failure_record(record: dict[str, Any]) -> dict[str, Any]:
+    """Redact remote fields at the export boundary, including cached payloads."""
+    result = dict(record)
+    remote = _safe_remote_error(
+        {
+            "error_id": record.get("ebay_error_id"),
+            "domain": record.get("ebay_domain", record.get("domain")),
+            "category": record.get("ebay_category", record.get("category")),
+            "message": record.get("message"),
+        }
+    )
+    for key, source in (
+        ("ebay_error_id", "error_id"),
+        ("ebay_domain", "domain"),
+        ("domain", "domain"),
+        ("ebay_category", "category"),
+        ("category", "category"),
+        ("message", "message"),
+    ):
+        if key in result:
+            result[key] = remote.get(source)
+    if "errors" in result:
+        result["errors"] = [
+            _safe_remote_error(error)
+            for error in result["errors"] or []
+            if isinstance(error, dict)
+        ]
+    return result
+
+
+def _safe_failure_details(details: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Sanitize cached optional-section failure records."""
+    return [
+        _safe_failure_record(detail) for detail in details if isinstance(detail, dict)
+    ]
+
+
+def _safe_warnings(warnings: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep only numeric warning codes, symbolic severity and redacted text."""
+    result = []
+    for warning in warnings:
+        if not isinstance(warning, dict):
+            continue
+        code = warning.get("code")
+        safe = {
+            "code": code
+            if isinstance(code, str) and code.isascii() and code.isdecimal()
+            else None
+        }
+        if "severity" in warning:
+            safe["severity"] = "Warning"
+        for key in ("short_message", "long_message"):
+            if key in warning:
+                safe[key] = "[redacted]" if warning[key] else None
+        result.append(safe)
+    return result
 
 
 def _section_ages_minutes(data: dict[str, Any]) -> dict[str, float | None]:
