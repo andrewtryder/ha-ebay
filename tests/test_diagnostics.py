@@ -156,13 +156,14 @@ def test_diagnostics_with_coordinator_data() -> None:
         "ebay_error_id": 1100,
         "domain": "API_ANALYTICS",
         "category": "REQUEST",
-        "message": "Access denied",
+        "message": "[redacted]",
         "transient": False,
         "classification": "permission",
         "mapped_category": "analytics_views",
     }
     assert result["truncated_collections"] == {"selling": True}
-    assert result["api_warnings"] == [{"code": "1", "short_message": "warn"}]
+    assert result["api_warnings"] == [{"code": "1", "short_message": "[redacted]"}]
+    assert result["partial_failure_details"][0]["errors"][0]["message"] == "[redacted]"
     assert "buying" in result["section_last_fetched_ages_minutes"]
     assert result["section_last_fetched_ages_minutes"]["buying"] is not None
     assert result["enabled_features"]["analytics"] is True
