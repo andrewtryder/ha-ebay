@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.0](https://github.com/andrewtryder/ha-ebay/compare/v1.1.3...v1.2.0) (2026-11-29)
+
+
+### Features
+
+* **blueprints:** add bid-ending and sale notifications ([#133](https://github.com/andrewtryder/ha-ebay/issues/133)) ([8061ee2](https://github.com/andrewtryder/ha-ebay/commit/8061ee2f5158e20d25078fc889931d6e3f6e7d9f))
+
 ## [1.1.3](https://github.com/andrewtryder/ha-ebay/compare/v1.1.2...v1.1.3) (2026-11-29)
 
 
