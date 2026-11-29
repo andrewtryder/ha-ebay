@@ -1,0 +1,58 @@
+blueprint:
+  name: eBay - Notify when listing quantity sold increases
+  description: >
+    Send a notification when the number of units sold increases on an active
+    listing. Sale detection occurs on refresh. A completed-sale notification
+    is available separately.
+
+    Requires the eBay **Selling activity** event entity.
+  domain: automation
+  source_url: https://github.com/andrewtryder/ha-ebay/blob/main/blueprints/automation/ebay/notify_when_quantity_sold_increased.yaml
+  author: ha-ebay
+  homeassistant:
+    min_version: 2026.10.0
+  input:
+    selling_event:
+      name: Selling activity event
+      description: Usually event.ebay_selling_activity
+      selector:
+        entity:
+          filter:
+            - domain: event
+              integration: ebay
+    notify_entity:
+      name: Notify entity
+      description: Notify entity that supports notify.send_message
+      selector:
+        entity:
+          domain: notify
+    notification_title:
+      name: Notification title
+      default: eBay quantity sold increased
+      selector:
+        text:
+
+mode: queued
+max: 10
+
+triggers:
+  - trigger: state
+    entity_id: !input selling_event
+
+conditions:
+  - condition: template
+    value_template: >-
+      {{ trigger.to_state is not none
+         and trigger.to_state.attributes.get('event_type') == 'quantity_sold_increased' }}
+
+actions:
+  - action: notify.send_message
+    target:
+      entity_id: !input notify_entity
+    data:
+      title: !input notification_title
+      message: >-
+        {{ trigger.to_state.attributes.get('title') or
+           ('Item ' ~ (trigger.to_state.attributes.get('item_id') or 'unknown')) }}: quantity sold increased{% if trigger.to_state.attributes.get('old_value') is not none and trigger.to_state.attributes.get('new_value') is not none %} from {{ trigger.to_state.attributes.old_value }} to {{ trigger.to_state.attributes.new_value }}{% endif %}.{%
+        if trigger.to_state.attributes.get('url') %}
+        {{ trigger.to_state.attributes.url }}{% endif %}
