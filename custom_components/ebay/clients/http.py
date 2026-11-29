@@ -354,9 +354,7 @@ class RestClientMixin:
                         error_code=error_code,
                         token_url=self._endpoints.token,
                     )
-                return validate_token_payload(
-                    payload, token_url=self._endpoints.token
-                )
+                return validate_token_payload(payload, token_url=self._endpoints.token)
         except OAuth2TokenRequestError:
             raise
         except (aiohttp.ClientError, TimeoutError) as exc:
