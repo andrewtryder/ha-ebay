@@ -148,6 +148,7 @@ class EbayOAuth2Implementation(LocalOAuth2Implementation):
                 timeout=ClientTimeout(total=30),
             )
         except (ClientError, TimeoutError) as exc:
+            _LOGGER.debug("eBay OAuth token transport failed: %s", type(exc).__name__)
             raise oauth_token_transient_error(
                 "eBay OAuth token request failed temporarily",
                 token_url=self.token_url,
@@ -161,7 +162,10 @@ class EbayOAuth2Implementation(LocalOAuth2Implementation):
             )
         try:
             payload = cast(dict[str, Any], await resp.json(content_type=None))
-        except (ClientError, json.JSONDecodeError) as exc:
+        except (ClientError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+            _LOGGER.debug(
+                "Could not parse eBay OAuth token response: %s", type(exc).__name__
+            )
             raise oauth_token_request_error(
                 "eBay OAuth response was not valid JSON",
                 token_url=self.token_url,
@@ -189,14 +193,30 @@ def normalize_new_token(token: dict[str, Any]) -> dict[str, Any]:
 
 
 async def _log_oauth_error(status: int, resp: Any) -> str | None:
-    """Log an OAuth error without sensitive request data."""
+    """Log only safe, recognized OAuth error codes and HTTP status."""
     error_code = None
     try:
-        body = await resp.text()
-        payload = json.loads(body)
-        error_code = payload.get("error")
-        detail = payload.get("error_description") or error_code or "unknown"
-    except (ClientError, ValueError, AttributeError):
-        detail = "unknown"
-    _LOGGER.debug("eBay OAuth token request failed (%s): %s", status, detail)
+        payload = json.loads(await resp.text())
+        if isinstance(payload, dict):
+            candidate = payload.get("error")
+            if isinstance(candidate, str) and candidate in {
+                "invalid_request",
+                "invalid_client",
+                "invalid_grant",
+                "unauthorized_client",
+                "unsupported_grant_type",
+                "invalid_scope",
+                "access_denied",
+                "server_error",
+                "temporarily_unavailable",
+                "unsupported_response_type",
+            }:
+                error_code = candidate
+    except (ClientError, TimeoutError, ValueError) as err:
+        _LOGGER.debug(
+            "Could not read eBay OAuth error response: %s", type(err).__name__
+        )
+    _LOGGER.debug(
+        "eBay OAuth token request failed (%s): %s", status, error_code or "unknown"
+    )
     return error_code

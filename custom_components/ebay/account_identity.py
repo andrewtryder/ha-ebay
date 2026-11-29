@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import logging
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
@@ -622,6 +623,7 @@ async def async_verify_entry_existing_identity(
             "grant_type": "refresh_token",
             "refresh_token": refresh_token.strip(),
         }
+        new_access_token = None
         try:
             async with session.post(
                 endpoints.token,
@@ -629,22 +631,49 @@ async def async_verify_entry_existing_identity(
                 data=data,
                 timeout=aiohttp.ClientTimeout(total=timeout_seconds),
             ) as resp:
-                if resp.status == 200:
+                if resp.status != 200:
+                    _LOGGER.debug(
+                        "Account identity token refresh rejected: HTTP %s",
+                        resp.status,
+                    )
+                else:
                     payload = await resp.json(content_type=None)
-                    new_access_token = payload.get("access_token")
-                    if new_access_token and isinstance(new_access_token, str):
-                        refreshed_identity = await async_verify_authenticated_account(
-                            session,
-                            environment=environment,
-                            access_token=new_access_token,
-                            client_id=client_id,
-                            site_id=site_id,
-                            timeout_seconds=timeout_seconds,
+                    if isinstance(payload, dict):
+                        new_access_token = payload.get("access_token")
+                    if (
+                        not isinstance(new_access_token, str)
+                        or not new_access_token.strip()
+                    ):
+                        _LOGGER.debug(
+                            "Account identity token refresh returned no usable access token"
                         )
-                        if refreshed_identity.is_verified:
-                            return refreshed_identity
-        except Exception:
-            pass
+                        new_access_token = None
+        except (
+            aiohttp.ClientError,
+            TimeoutError,
+            json.JSONDecodeError,
+            UnicodeDecodeError,
+        ) as err:
+            _LOGGER.debug(
+                "Account identity token refresh failed: %s", type(err).__name__
+            )
+            new_access_token = None
+
+        if new_access_token is not None:
+            refreshed_identity = await async_verify_authenticated_account(
+                session,
+                environment=environment,
+                access_token=new_access_token,
+                client_id=client_id,
+                site_id=site_id,
+                timeout_seconds=timeout_seconds,
+            )
+            if refreshed_identity.is_verified:
+                return refreshed_identity
+            _LOGGER.debug(
+                "Account identity verification after token refresh failed: reason=%s",
+                refreshed_identity.failure_reason,
+            )
 
     return AccountIdentity(
         entry_id=getattr(entry, "entry_id", None),

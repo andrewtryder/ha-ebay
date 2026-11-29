@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import logging
 from datetime import datetime, timezone
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 
+import aiohttp
 import pytest
 from homeassistant import config_entries
 
@@ -2232,6 +2235,78 @@ async def test_async_verify_entry_existing_identity_lifecycle(
     res = await async_verify_entry_existing_identity(session, entry)
     assert res.is_verified is True
     assert res.account_id == "eias_refreshed"
+
+
+@pytest.mark.parametrize(
+    ("status", "payload", "error", "expected_log"),
+    [
+        (401, None, None, "HTTP 401"),
+        (200, [], None, "no usable access token"),
+        (200, None, None, "no usable access token"),
+        (200, {"access_token": 123}, None, "no usable access token"),
+        (200, {"access_token": " "}, None, "no usable access token"),
+        (200, None, aiohttp.ClientError("private-token"), "ClientError"),
+        (200, None, TimeoutError("private-token"), "TimeoutError"),
+        (
+            200,
+            None,
+            json.JSONDecodeError("private-token", "private-token", 0),
+            "JSONDecodeError",
+        ),
+        (
+            200,
+            None,
+            UnicodeDecodeError("utf-8", b"private-token", 0, 1, "invalid"),
+            "UnicodeDecodeError",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_existing_identity_refresh_failure_logs_safely(
+    caplog: pytest.LogCaptureFixture,
+    status: int,
+    payload: Any,
+    error: Exception | None,
+    expected_log: str,
+) -> None:
+    """Expected refresh failures remain fail-closed without logging secrets."""
+    entry = Mock(
+        entry_id="entry-test", data=_flow_data(token={"refresh_token": "private-token"})
+    )
+    response = Mock(status=status)
+    response.json = AsyncMock(return_value=payload, side_effect=error)
+    context = Mock()
+    context.__aenter__ = AsyncMock(return_value=response)
+    context.__aexit__ = AsyncMock(return_value=None)
+    session = Mock()
+    session.post.return_value = context
+
+    with caplog.at_level(
+        logging.DEBUG, logger="custom_components.ebay.account_identity"
+    ):
+        result = await async_verify_entry_existing_identity(session, entry)
+
+    assert not result.is_verified
+    assert result.failure_reason == IdentityFailureReason.AUTH_FAILED
+    assert expected_log in caplog.text
+    assert "private-token" not in caplog.text
+    assert "client-secret" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "error", [RuntimeError("unexpected"), asyncio.CancelledError()]
+)
+@pytest.mark.asyncio
+async def test_existing_identity_refresh_does_not_swallow_unexpected_errors(
+    error: BaseException,
+) -> None:
+    """Programming errors and cancellation must propagate."""
+    entry = Mock(data=_flow_data(token={"refresh_token": "private-token"}))
+    session = Mock()
+    session.post.side_effect = error
+
+    with pytest.raises(type(error)):
+        await async_verify_entry_existing_identity(session, entry)
 
 
 @pytest.mark.asyncio
