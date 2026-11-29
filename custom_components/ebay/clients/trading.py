@@ -249,7 +249,9 @@ class TradingClientMixin:
             raise EbayParseError("Could not parse eBay Trading API XML") from exc
         ack = _text(root, "e:Ack")
         if ack not in {"Success", "Warning"}:
-            ack = ack if ack in {"Failure", "PartialFailure", "CustomCode"} else "unknown"
+            ack = (
+                ack if ack in {"Failure", "PartialFailure", "CustomCode"} else "unknown"
+            )
             _LOGGER.debug(
                 "Trading API call failed call=%s page=%s ack=%s duration_ms=%.1f",
                 call_name,
