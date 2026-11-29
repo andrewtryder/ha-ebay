@@ -1,0 +1,58 @@
+blueprint:
+  name: eBay - Notify when an item sells
+  description: >
+    Send a notification when a listing is confirmed sold or a completed sale
+    is detected. For multi-quantity listings that remain active, use the
+    separate quantity-sold notification. Sale detection occurs on refresh.
+
+    Requires the eBay **Selling activity** event entity.
+  domain: automation
+  source_url: https://github.com/andrewtryder/ha-ebay/blob/main/blueprints/automation/ebay/notify_when_item_sold.yaml
+  author: ha-ebay
+  homeassistant:
+    min_version: 2026.10.0
+  input:
+    selling_event:
+      name: Selling activity event
+      description: Usually event.ebay_selling_activity
+      selector:
+        entity:
+          filter:
+            - domain: event
+              integration: ebay
+    notify_entity:
+      name: Notify entity
+      description: Notify entity that supports notify.send_message
+      selector:
+        entity:
+          domain: notify
+    notification_title:
+      name: Notification title
+      default: eBay item sold
+      selector:
+        text:
+
+mode: queued
+max: 10
+
+triggers:
+  - trigger: state
+    entity_id: !input selling_event
+
+conditions:
+  - condition: template
+    value_template: >-
+      {{ trigger.to_state is not none
+         and trigger.to_state.attributes.get('event_type') in ['item_sold', 'item_sale_completed'] }}
+
+actions:
+  - action: notify.send_message
+    target:
+      entity_id: !input notify_entity
+    data:
+      title: !input notification_title
+      message: >-
+        {{ trigger.to_state.attributes.get('title') or
+           ('Item ' ~ (trigger.to_state.attributes.get('item_id') or 'unknown')) }} sold.{%
+        if trigger.to_state.attributes.get('url') %}
+        {{ trigger.to_state.attributes.url }}{% endif %}
