@@ -2197,7 +2197,10 @@ def test_malformed_token_payload_rejected(payload: Any) -> None:
 
 def test_valid_token_payload_preserves_optional_refresh_token() -> None:
     payload = {"access_token": "access", "expires_in": 3600}
-    assert validate_token_payload(payload, token_url="https://api.ebay.com/token") == payload
+    assert (
+        validate_token_payload(payload, token_url="https://api.ebay.com/token")
+        == payload
+    )
 
 
 def test_malformed_oauth_error_code_classified_by_status() -> None:
