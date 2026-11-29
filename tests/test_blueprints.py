@@ -18,6 +18,9 @@ BLUEPRINTS_DIR = (
 
 EXPECTED_BLUEPRINTS = {
     "notify_when_outbid.yaml": "outbid",
+    "notify_when_bidding_item_ending_soon.yaml": "bidding_item_ending_soon",
+    "notify_when_item_sold.yaml": "item_sold",
+    "notify_when_quantity_sold_increased.yaml": "quantity_sold_increased",
     "notify_when_price_drops_below_target.yaml": "watched_item_price_dropped_below",
     "notify_when_watched_item_ending_soon.yaml": "watched_item_ending_soon",
     "notify_when_order_overdue.yaml": "shipment_overdue",
