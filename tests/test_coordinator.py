@@ -185,7 +185,8 @@ def test_cancel_scheduled_events_clears_timers(
     coordinator.cancel_scheduled_events()
     assert cancelled == [True]
     assert coordinator._scheduled == {}
-    assert "Cancelling eBay ending-soon timer kind=watching item_id=1" in caplog.text
+    assert "Cancelling eBay ending-soon timer kind=watching" in caplog.text
+    assert "item_id=" not in caplog.text
 
 
 def test_timers_reschedule_when_end_time_changes(
@@ -242,11 +243,10 @@ def test_timers_reschedule_when_end_time_changes(
     assert set(coordinator._scheduled) != first_keys
     assert len(coordinator._scheduled) == 1
     assert cancels[0].called
-    assert "Scheduling eBay ending-soon timer kind=watching item_id=123" in caplog.text
-    assert (
-        "Rescheduling eBay ending-soon timer kind=watching item_id=123" in caplog.text
-    )
-    assert "Cancelling eBay ending-soon timer kind=watching item_id=123" in caplog.text
+    assert "Scheduling eBay ending-soon timer kind=watching" in caplog.text
+    assert "Rescheduling eBay ending-soon timer kind=watching" in caplog.text
+    assert "Cancelling eBay ending-soon timer kind=watching" in caplog.text
+    assert "item_id=" not in caplog.text
 
 
 def test_due_sections_skips_fresh_enrichments() -> None:
