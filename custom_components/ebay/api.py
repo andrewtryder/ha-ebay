@@ -18,8 +18,10 @@ from .clients.errors import (
     EbayParseError,
     EbayPartialFailure,
 )
+from .clients.graphql import GraphQLClientMixin
 from .clients.http import RestClientMixin
 from .clients.rest_apis import RestApisClientMixin
+from .clients.scopes import parse_scope_set
 from .clients.trading import TradingClientMixin
 from .const import (
     CONF_ACCOUNT_PRIVILEGES_ENABLED,
@@ -53,6 +55,7 @@ _LOGGER = logging.getLogger(__name__)
 class EbayApiClient(
     RestClientMixin,
     TradingClientMixin,
+    GraphQLClientMixin,
     RestApisClientMixin,
     SectionFetchMixin,
 ):
@@ -85,6 +88,7 @@ class EbayApiClient(
         self._access_token_expires_at: datetime | None = None
         # Cached authenticated eBay username for Feedback API user_id params.
         self._feedback_user_id: str | None = None
+        self._granted_scopes: set[str] = set()
         self._api_warnings: list[dict[str, str | None]] = []
         self._partial_failure_details: list[dict[str, Any]] = []
         self._last_api_failure: ApiFailure | None = None
@@ -117,6 +121,7 @@ class EbayApiClient(
         Otherwise only the requested sections are refreshed and merged into
         ``previous`` (or an empty shell).
         """
+        self._granted_scopes = parse_scope_set(granted_scopes)
         enabled_sections = enabled_sections_for_options(
             {
                 CONF_BUYING_ENABLED: buying_enabled,

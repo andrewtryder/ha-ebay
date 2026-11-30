@@ -7,6 +7,10 @@ from typing import Any
 from ..const import CONF_ANALYTICS_ENABLED, CONF_SELLING_ENABLED
 
 CORE_SCOPE = "https://api.ebay.com/oauth/api_scope"
+SCOPE_IDENTITY_READONLY = (
+    "https://api.ebay.com/oauth/api_scope/commerce.identity.readonly"
+)
+SCOPE_LISTING_READ = "https://api.ebay.com/oauth/api_scope/sell.listing.read"
 SCOPE_ANALYTICS_READONLY = (
     "https://api.ebay.com/oauth/api_scope/sell.analytics.readonly"
 )

@@ -57,6 +57,7 @@ from ..seller_ops import (
     utc_rolling_days_bounds,
 )
 from .errors import EbayAuthError, EbayError, EbayPartialFailure
+from .scopes import SCOPE_IDENTITY_READONLY
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -296,6 +297,28 @@ class RestApisClientMixin:
         """Return the authenticated account username for Feedback API user_id."""
         if self._feedback_user_id:
             return self._feedback_user_id
+        if SCOPE_IDENTITY_READONLY in getattr(self, "_granted_scopes", set()):
+            payload = await self._async_rest_get(
+                self._endpoints.identity,
+                partial_category="feedback_user_lookup",
+                operation="identity.get_user",
+            )
+            username = payload.get("username")
+            if isinstance(username, str) and username.strip():
+                self._feedback_user_id = username.strip()
+                return self._feedback_user_id
+            failure = ApiFailure(
+                operation="identity.get_user",
+                endpoint_key="/commerce/identity/v1/user/",
+                http_status=None,
+                ebay_error_id=None,
+                ebay_domain=None,
+                ebay_category=None,
+                message="missing_username",
+                classification="malformed_request",
+                mapped_category="feedback_user_lookup",
+            )
+            self._raise_partial_failure("feedback_user_lookup", failure=failure)
         try:
             root = await self.async_call_trading_api(
                 GET_USER_CALL_NAME, build_get_user_xml()
