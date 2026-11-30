@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.1](https://github.com/andrewtryder/ha-ebay/compare/v1.2.0...v1.2.1) (2026-11-30)
+
+
+### Bug Fixes
+
+* harden API response validation and diagnostic privacy ([#132](https://github.com/andrewtryder/ha-ebay/issues/132)) ([509b553](https://github.com/andrewtryder/ha-ebay/commit/509b553b630857385039f5704c61598efc09065e))
+
 ## [1.2.0](https://github.com/andrewtryder/ha-ebay/compare/v1.1.3...v1.2.0) (2026-11-29)
 
 
