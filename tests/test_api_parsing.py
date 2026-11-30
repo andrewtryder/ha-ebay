@@ -21,7 +21,7 @@ from custom_components.ebay.clients.endpoints import (
 )
 from custom_components.ebay.clients.scopes import DEFAULT_SCOPE
 from custom_components.ebay.const import EBAY_XML_NS
-from custom_components.ebay.oauth_errors import OAuth2TokenRequestError
+from custom_components.ebay.oauth_errors import OAuth2TokenRequestTransientError
 from custom_components.ebay.parsers.payload import summarize_payload
 from custom_components.ebay.parsers.trading_builders import (
     BEST_OFFERS_CALL_NAME,
@@ -742,7 +742,7 @@ def test_token_request_wraps_non_json_response() -> None:
     async def request() -> None:
         await client._token_request({"grant_type": "authorization_code"})
 
-    with pytest.raises(OAuth2TokenRequestError, match="not valid JSON; HTTP 502"):
+    with pytest.raises(OAuth2TokenRequestTransientError, match="HTTP 502"):
         asyncio.run(request())
 
 

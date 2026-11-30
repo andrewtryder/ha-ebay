@@ -691,7 +691,7 @@ def test_map_rest_failure_category_feedback() -> None:
     )
 
 
-def test_sanitize_ebay_rest_errors_redacts_and_truncates() -> None:
+def test_sanitize_ebay_rest_errors_redacts_free_form_text() -> None:
     errors = sanitize_ebay_rest_errors(
         {
             "errors": [
@@ -709,9 +709,7 @@ def test_sanitize_ebay_rest_errors_redacts_and_truncates() -> None:
     assert len(errors) == 1
     assert errors[0]["error_id"] == 35001
     assert errors[0]["message"] == "[redacted]"
-    assert errors[0]["long_message"] is not None
-    assert len(errors[0]["long_message"]) == 241
-    assert errors[0]["long_message"].endswith("…")
+    assert errors[0]["long_message"] == "[redacted]"
 
 
 def test_merge_partial_failure_details_keeps_active_newest() -> None:

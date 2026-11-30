@@ -123,17 +123,8 @@ def _rate_limit_error(root: ET.Element) -> bool:
 
 
 def _sanitize_warning_text(value: str | None) -> str | None:
-    """Truncate and redact credential-like substrings from Trading API warnings."""
-    if not value:
-        return None
-    sanitized = value
-    for marker in ("Bearer ", "token=", "refresh_token", "access_token"):
-        if marker.lower() in sanitized.lower():
-            sanitized = "[redacted]"
-            break
-    if len(sanitized) > _WARNING_MESSAGE_MAX_LEN:
-        sanitized = f"{sanitized[:_WARNING_MESSAGE_MAX_LEN]}…"
-    return sanitized
+    """Suppress arbitrary remote text; it may contain personal data or secrets."""
+    return "[redacted]" if value else None
 
 
 def extract_trading_warnings(root: ET.Element) -> list[dict[str, str | None]]:
@@ -143,10 +134,11 @@ def extract_trading_warnings(root: ET.Element) -> list[dict[str, str | None]]:
         severity = (_text(error, "e:SeverityCode") or "").lower()
         if severity and severity != "warning":
             continue
+        code = _text(error, "e:ErrorCode")
         warnings.append(
             {
-                "code": _text(error, "e:ErrorCode"),
-                "severity": _text(error, "e:SeverityCode"),
+                "code": code if code and code.isascii() and code.isdecimal() else None,
+                "severity": "Warning",
                 "short_message": _sanitize_warning_text(_text(error, "e:ShortMessage")),
                 "long_message": _sanitize_warning_text(_text(error, "e:LongMessage")),
             }
@@ -191,11 +183,8 @@ def _duration_ms(start: float) -> float:
 
 
 def _safe_exception_context(exc: BaseException) -> str:
-    """Return safe exception class and message context for debug logs."""
-    detail = str(exc)
-    if not detail:
-        return type(exc).__name__
-    return f"{type(exc).__name__}: {detail}"
+    """Return exception type without potentially sensitive exception text."""
+    return type(exc).__name__
 
 
 def _page_number_from_xml(xml_body: str) -> int | None:

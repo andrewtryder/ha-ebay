@@ -126,12 +126,38 @@ def sanitize_ebay_rest_errors(
             continue
         message = err.get("message")
         long_message = err.get("longMessage")
+        error_id = err.get("errorId")
+        if type(error_id) is not int and not (
+            isinstance(error_id, str) and error_id.isascii() and error_id.isdecimal()
+        ):
+            error_id = None
+        category = err.get("category")
+        if not isinstance(category, str) or category not in {
+            "REQUEST",
+            "APPLICATION",
+            "SYSTEM",
+            "BUSINESS",
+            "AUTH",
+            "AUTHENTICATION",
+            "AUTHORIZATION",
+        }:
+            category = None
+        domain = err.get("domain")
+        if not isinstance(domain, str) or domain not in {
+            "API_ANALYTICS",
+            "API_FEEDBACK",
+            "API_FULFILLMENT",
+            "API_ACCOUNT",
+            "API_FINANCES",
+            "API_MESSAGE",
+            "API_PAYMENT_DISPUTE",
+            "API_SELLER_STANDARDS",
+        }:
+            domain = None
         entry = {
-            "error_id": err.get("errorId"),
-            "domain": err.get("domain") if isinstance(err.get("domain"), str) else None,
-            "category": err.get("category")
-            if isinstance(err.get("category"), str)
-            else None,
+            "error_id": error_id,
+            "domain": domain,
+            "category": category,
             "message": _sanitize_warning_text(
                 str(message) if message is not None else None
             ),

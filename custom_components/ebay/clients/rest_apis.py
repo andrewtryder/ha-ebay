@@ -14,9 +14,7 @@ from ..models import ApiFailure
 from ..parsers.trading_builders import GET_USER_CALL_NAME, build_get_user_xml
 from ..parsers.trading_items import analytics_views_by_item_id
 from ..parsers.xml import (
-    _WARNING_MESSAGE_MAX_LEN,
     _safe_exception_context,
-    _sanitize_warning_text,
     _text,
     chunk_item_ids,
 )
@@ -312,7 +310,7 @@ class RestApisClientMixin:
                 ebay_error_id=None,
                 ebay_domain=None,
                 ebay_category=None,
-                message=_sanitize_warning_text(str(exc)[:_WARNING_MESSAGE_MAX_LEN]),
+                message=type(exc).__name__,
                 classification=(
                     "transient"
                     if isinstance(exc, (aiohttp.ClientError, TimeoutError))

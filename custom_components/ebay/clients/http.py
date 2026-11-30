@@ -20,6 +20,7 @@ from ..oauth_errors import (
     oauth_token_error,
     oauth_token_request_error,
     oauth_token_transient_error,
+    validate_token_payload,
 )
 from ..parsers.xml import _duration_ms, _to_int
 from .endpoints import EbayEndpoints, extract_authorization_code
@@ -330,7 +331,15 @@ class RestClientMixin:
             ) as response:
                 try:
                     payload = await response.json(content_type=None)
-                except (aiohttp.ContentTypeError, json.JSONDecodeError) as exc:
+                except (
+                    aiohttp.ContentTypeError,
+                    json.JSONDecodeError,
+                    UnicodeDecodeError,
+                ) as exc:
+                    if response.status >= 400:
+                        raise oauth_token_error(
+                            response.status, token_url=self._endpoints.token
+                        ) from exc
                     raise oauth_token_request_error(
                         f"eBay OAuth response was not valid JSON; HTTP {response.status}",
                         status=response.status,
@@ -345,7 +354,7 @@ class RestClientMixin:
                         error_code=error_code,
                         token_url=self._endpoints.token,
                     )
-                return payload
+                return validate_token_payload(payload, token_url=self._endpoints.token)
         except OAuth2TokenRequestError:
             raise
         except (aiohttp.ClientError, TimeoutError) as exc:
