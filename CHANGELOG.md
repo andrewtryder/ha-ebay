@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.0](https://github.com/andrewtryder/ha-ebay/compare/v1.2.1...v1.3.0) (2026-11-30)
+
+
+### Features
+
+* add modern eBay read adapters for XML migration ([#135](https://github.com/andrewtryder/ha-ebay/issues/135)) ([ae1b2b5](https://github.com/andrewtryder/ha-ebay/commit/ae1b2b59b19dd2f4c27a130a16a27e0afc7fdaa6))
+
 ## [1.2.1](https://github.com/andrewtryder/ha-ebay/compare/v1.2.0...v1.2.1) (2026-11-30)
 
 
