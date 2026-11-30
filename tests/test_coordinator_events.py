@@ -209,14 +209,12 @@ def test_ending_soon_callback_uses_latest_item_data(
     assert events[0][1]["title"] == "Updated title"
     assert events[0][1]["price"] == 12.5
     assert events[0][1]["seconds_left"] == coordinator.ending_soon_threshold_seconds
+    assert "Firing scheduled eBay ending-soon timer kind=watching" in caplog.text
     assert (
-        "Firing scheduled eBay ending-soon timer kind=watching item_id=123"
+        "Emitted eBay event kind=watching event_type=watched_item_ending_soon"
         in caplog.text
     )
-    assert (
-        "Emitted eBay event kind=watching event_type=watched_item_ending_soon item_id=123"
-        in caplog.text
-    )
+    assert "item_id=" not in caplog.text
 
 
 def test_ending_soon_callback_ignores_changed_end_time(
@@ -261,9 +259,8 @@ def test_ending_soon_callback_ignores_changed_end_time(
     callback(datetime.now(timezone.utc))
 
     assert events == []
-    assert (
-        "Skipping stale eBay ending-soon timer kind=watching item_id=123" in caplog.text
-    )
+    assert "Skipping stale eBay ending-soon timer kind=watching" in caplog.text
+    assert "item_id=" not in caplog.text
 
 
 def test_ended_items_do_not_emit_repeated_zero_to_zero_events() -> None:
@@ -406,10 +403,8 @@ def test_selling_increase_events(
         {"s1": old}, {"s1": new}, suppress_disappearance=False
     )
     assert events == [event_type]
-    assert (
-        f"Emitted eBay event kind=selling event_type={event_type} item_id=s1"
-        in caplog.text
-    )
+    assert f"Emitted eBay event kind=selling event_type={event_type}" in caplog.text
+    assert "item_id=" not in caplog.text
 
 
 @pytest.mark.parametrize(

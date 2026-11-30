@@ -610,9 +610,8 @@ class EbayDataUpdateCoordinator(EbayEventMixin, DataUpdateCoordinator[dict[str, 
                     if _is_active_ending_soon(item, threshold, now):
                         if key not in self._fired_ending_soon:
                             _LOGGER.debug(
-                                "Firing eBay ending-soon timer immediately kind=%s item_id=%s threshold=%s end_time=%s",
+                                "Firing eBay ending-soon timer immediately kind=%s threshold=%s end_time=%s",
                                 kind,
-                                item_id,
                                 threshold,
                                 normalized_end_time,
                             )
@@ -625,9 +624,8 @@ class EbayDataUpdateCoordinator(EbayEventMixin, DataUpdateCoordinator[dict[str, 
                                 self._mark_ending_soon_fired(key)
                         else:
                             _LOGGER.debug(
-                                "Skipping already-fired eBay ending-soon timer kind=%s item_id=%s threshold=%s end_time=%s",
+                                "Skipping already-fired eBay ending-soon timer kind=%s threshold=%s end_time=%s",
                                 kind,
-                                item_id,
                                 threshold,
                                 normalized_end_time,
                             )
@@ -640,17 +638,15 @@ class EbayDataUpdateCoordinator(EbayEventMixin, DataUpdateCoordinator[dict[str, 
                     for scheduled_key in self._scheduled
                 ):
                     _LOGGER.debug(
-                        "Rescheduling eBay ending-soon timer kind=%s item_id=%s threshold=%s end_time=%s",
+                        "Rescheduling eBay ending-soon timer kind=%s threshold=%s end_time=%s",
                         kind,
-                        item_id,
                         threshold,
                         normalized_end_time,
                     )
                 else:
                     _LOGGER.debug(
-                        "Scheduling eBay ending-soon timer kind=%s item_id=%s threshold=%s end_time=%s fire_at=%s",
+                        "Scheduling eBay ending-soon timer kind=%s threshold=%s end_time=%s fire_at=%s",
                         kind,
-                        item_id,
                         threshold,
                         normalized_end_time,
                         fire_at.isoformat(),
@@ -669,11 +665,10 @@ class EbayDataUpdateCoordinator(EbayEventMixin, DataUpdateCoordinator[dict[str, 
 
         for key in list(self._scheduled):
             if key not in wanted:
-                _, kind, item_id, threshold, normalized_end_time = key
+                _, kind, _item_id, threshold, normalized_end_time = key
                 _LOGGER.debug(
-                    "Cancelling eBay ending-soon timer kind=%s item_id=%s threshold=%s end_time=%s",
+                    "Cancelling eBay ending-soon timer kind=%s threshold=%s end_time=%s",
                     kind,
-                    item_id,
                     threshold,
                     normalized_end_time,
                 )
@@ -696,16 +691,14 @@ class EbayDataUpdateCoordinator(EbayEventMixin, DataUpdateCoordinator[dict[str, 
             self._scheduled.pop(key, None)
             self._async_notify_timer_listeners()
             _LOGGER.debug(
-                "Firing scheduled eBay ending-soon timer kind=%s item_id=%s end_time=%s",
+                "Firing scheduled eBay ending-soon timer kind=%s end_time=%s",
                 kind,
-                item_id,
                 scheduled_end_time,
             )
             if key in self._fired_ending_soon:
                 _LOGGER.debug(
-                    "Skipping already-fired scheduled eBay ending-soon timer kind=%s item_id=%s end_time=%s",
+                    "Skipping already-fired scheduled eBay ending-soon timer kind=%s end_time=%s",
                     kind,
-                    item_id,
                     scheduled_end_time,
                 )
                 return
@@ -719,9 +712,8 @@ class EbayDataUpdateCoordinator(EbayEventMixin, DataUpdateCoordinator[dict[str, 
                 or _normalized_end_time(end_time) != scheduled_end_time
             ):
                 _LOGGER.debug(
-                    "Skipping stale eBay ending-soon timer kind=%s item_id=%s end_time=%s",
+                    "Skipping stale eBay ending-soon timer kind=%s end_time=%s",
                     kind,
-                    item_id,
                     scheduled_end_time,
                 )
                 return
@@ -729,9 +721,8 @@ class EbayDataUpdateCoordinator(EbayEventMixin, DataUpdateCoordinator[dict[str, 
                 item, self.ending_soon_threshold_seconds, now
             ):
                 _LOGGER.debug(
-                    "Skipping inactive eBay ending-soon timer kind=%s item_id=%s end_time=%s",
+                    "Skipping inactive eBay ending-soon timer kind=%s end_time=%s",
                     kind,
-                    item_id,
                     scheduled_end_time,
                 )
                 return
@@ -750,11 +741,10 @@ class EbayDataUpdateCoordinator(EbayEventMixin, DataUpdateCoordinator[dict[str, 
         if not self._scheduled:
             return
         for key, cancel in list(self._scheduled.items()):
-            _, kind, item_id, threshold, normalized_end_time = key
+            _, kind, _item_id, threshold, normalized_end_time = key
             _LOGGER.debug(
-                "Cancelling eBay ending-soon timer kind=%s item_id=%s threshold=%s end_time=%s",
+                "Cancelling eBay ending-soon timer kind=%s threshold=%s end_time=%s",
                 kind,
-                item_id,
                 threshold,
                 normalized_end_time,
             )
