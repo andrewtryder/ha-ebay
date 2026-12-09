@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from .xml import _to_float, _to_int, format_seconds, parse_ebay_time, seconds_until
@@ -29,15 +29,26 @@ _TERMINAL_OFFER_STATUSES = frozenset(
     }
 )
 
-_PAID_ORDER_STATES = frozenset({"OrderConfirmed", "OrderPlaced"})
+_SOLD_END_REASONS = frozenset({"END_AUCTION_AND_SELL", "SOLD_VEHICLE"})
+_UNSOLD_END_REASONS = frozenset(
+    {"ERROR_IN_LISTING", "ERROR_IN_PRICE", "LOST", "NOT_AVAILABLE"}
+)
+_CONFIRMED_ORDER_STATES = frozenset({"OrderConfirmed"})
+_UNPAID_ORDER_STATES = frozenset({"OrderPlaced"})
 _CANCELLED_ORDER_STATES = frozenset({"OrderCancelled", "OrderAbandoned"})
-_ACTIVE_COMMITMENT_STATES = frozenset(
-    {"ItemCommitmentActive", "ItemCommitmentCompleted", "ItemCommitmentLocked"}
+_COMPLETED_FUNDING_STATES = frozenset({"PaymentsCompleted"})
+_UNPAID_FUNDING_STATES = frozenset(
+    {"PaymentsNotStarted", "PaymentsInProgress", "PaymentsFailure"}
 )
 _CANCELLED_COMMITMENT_STATES = frozenset(
     {"ItemCommitmentCancelled", "ItemCommitmentAbandoned"}
 )
-_SOLD_END_REASONS = frozenset({"END_AUCTION_AND_SELL", "SOLD_VEHICLE"})
+_UNPAID_COMMITMENT_STATES = frozenset({"ItemCommitmentLocked"})
+_REST_PAID_STATUSES = frozenset({"PAID", "PARTIALLY_REFUNDED"})
+_REST_UNPAID_STATUSES = frozenset({"PENDING"})
+_REST_CANCELLED_STATUSES = frozenset({"FAILED", "FULLY_REFUNDED"})
+_REST_NON_CANCELLED_STATES = frozenset({"", "NONE_REQUESTED", "INVALID"})
+_REST_CANCELLED_STATES = frozenset({"CANCELED", "CANCELLED"})
 
 
 def extract_listing_id(item_id: Any, rest_ref: Any = None) -> str | None:
@@ -585,33 +596,184 @@ def parse_seller_negotiation_active_offers(
     return counts
 
 
-def classify_modern_sold_unsold(
+def _record_timestamp(raw: Any) -> datetime | None:
+    """Parse an optional datetime or ISO-8601 timestamp into UTC."""
+    if isinstance(raw, datetime):
+        return (
+            raw.astimezone(timezone.utc)
+            if raw.tzinfo
+            else raw.replace(tzinfo=timezone.utc)
+        )
+    if isinstance(raw, str) and raw.strip():
+        return parse_ebay_time(raw)
+    return None
+
+
+def _within_lookback(
+    ts: datetime | None,
+    *,
+    window_start: datetime,
+    window_end: datetime,
+    require_timestamp: bool,
+) -> bool:
+    """Return True if timestamp falls within [window_start, window_end]."""
+    if ts is None:
+        return not require_timestamp
+    return window_start <= ts <= window_end + timedelta(minutes=5)
+
+
+def _classify_graphql_order_state(order: dict[str, Any]) -> str:
+    """Return 'completed', 'unpaid', 'cancelled', or 'unknown' for a GraphQL Order."""
+    state_obj = order.get("orderState")
+    if isinstance(state_obj, dict):
+        state_name = str(state_obj.get("__typename") or "").strip()
+        cancel_obj = state_obj.get("cancelState")
+        cancel_name = (
+            str(cancel_obj.get("__typename") or "").strip()
+            if isinstance(cancel_obj, dict)
+            else ""
+        )
+        funding_obj = state_obj.get("fundingState")
+        funding_name = (
+            str(funding_obj.get("__typename") or "").strip()
+            if isinstance(funding_obj, dict)
+            else ""
+        )
+    else:
+        state_name = str(state_obj or "").strip()
+        cancel_name = ""
+        funding_name = ""
+
+    if state_name in _CANCELLED_ORDER_STATES:
+        return "cancelled"
+    if state_name in _UNPAID_ORDER_STATES:
+        return "unpaid"
+    if state_name in _CONFIRMED_ORDER_STATES:
+        if cancel_name == "ContractCancelCompleted":
+            return "cancelled"
+        if funding_name in _COMPLETED_FUNDING_STATES:
+            return "completed"
+        if funding_name in _UNPAID_FUNDING_STATES:
+            return "unpaid"
+        return "unknown"
+    return "unknown"
+
+
+def _classify_rest_order_state(order: dict[str, Any]) -> str:
+    """Return 'completed', 'unpaid', 'cancelled', or 'unknown' for a normalized REST order."""
+    cancel_status = str(order.get("cancel_status") or "").strip().upper()
+    if cancel_status in _REST_CANCELLED_STATES:
+        return "cancelled"
+    if cancel_status not in _REST_NON_CANCELLED_STATES:
+        return "unknown"
+    payment_status = str(order.get("payment_status") or "").strip().upper()
+    if payment_status in _REST_PAID_STATUSES:
+        return "completed"
+    if payment_status in _REST_UNPAID_STATUSES:
+        return "unpaid"
+    if payment_status in _REST_CANCELLED_STATUSES:
+        return "cancelled"
+    return "unknown"
+
+
+def _classify_commitment_state(comm: dict[str, Any]) -> str:
+    """Return 'completed', 'unpaid', 'cancelled', or 'unknown' for a GraphQL commitment."""
+    state_obj = comm.get("state")
+    if isinstance(state_obj, dict):
+        state_name = str(state_obj.get("__typename") or "").strip()
+        cancel_obj = state_obj.get("cancelState")
+        cancel_name = (
+            str(cancel_obj.get("__typename") or "").strip()
+            if isinstance(cancel_obj, dict)
+            else ""
+        )
+        funding_obj = state_obj.get("fundingState")
+        funding_name = (
+            str(funding_obj.get("__typename") or "").strip()
+            if isinstance(funding_obj, dict)
+            else ""
+        )
+    else:
+        state_name = str(state_obj or "").strip()
+        cancel_name = ""
+        funding_name = ""
+
+    if state_name == "ItemCommitmentCompleted":
+        return "completed"
+    if state_name in _CANCELLED_COMMITMENT_STATES:
+        return "cancelled"
+    if state_name in _UNPAID_COMMITMENT_STATES:
+        return "unpaid"
+    if state_name == "ItemCommitmentActive":
+        if cancel_name == "ContractCancelCompleted":
+            return "cancelled"
+        if funding_name in _COMPLETED_FUNDING_STATES:
+            return "completed"
+        return "unpaid"
+    return "unknown"
+
+
+def classify_modern_sold_unsold_detailed(
     ended_listings: dict[str, dict[str, Any]],
     *,
     graphql_orders: list[dict[str, Any]] | None = None,
     rest_orders: dict[str, dict[str, Any]] | None = None,
     commitments: list[dict[str, Any]] | None = None,
-) -> tuple[dict[str, str], int, int]:
-    """Classify ended listings into ``sold`` vs ``unsold`` using explicit order/commitment evidence.
+    lookback_days: int = 60,
+    now: datetime | None = None,
+    evidence_truncated: bool = False,
+) -> tuple[dict[str, str], dict[str, str], int, int]:
+    """Classify ended listings with explicit sold/unsold/unpaid/cancelled/unknown states.
 
-    Never infers a sale from disappearance alone. Cancelled orders and cancelled
-    commitments are excluded from sold evidence.
+    Returns ``(coordinator_classification, detailed_states, sold_count, unsold_count)``:
+    - ``detailed_states``: ``completed``, ``partially_sold``, ``unpaid``,
+      ``cancelled``, ``unsold``, or ``unknown``.
+    - ``coordinator_classification``: maps ``completed`` and ``partially_sold``
+      to ``"sold"``, ``unsold`` to ``"unsold"``, and preserves ``"unpaid"``,
+      ``"cancelled"``, and ``"unknown"`` explicitly so incomplete evidence never
+      masquerades as a sale or unsold ending.
     """
-    sold_evidence: set[str] = set()
-    cancelled_only: set[str] = set()
+    ref_now = (
+        now.astimezone(timezone.utc)
+        if now and now.tzinfo
+        else (now.replace(tzinfo=timezone.utc) if now else datetime.now(timezone.utc))
+    )
+    window_start = ref_now - timedelta(days=max(1, lookback_days))
 
-    # 1. Paid orders from GraphQL Order API
+    completed_evidence: set[str] = set()
+    outside_completed: set[str] = set()
+    unpaid_evidence: set[str] = set()
+    cancelled_evidence: set[str] = set()
+    unknown_evidence: set[str] = set()
+
+    def _record_evidence(listing_id: str, state: str, *, verified_window: bool) -> None:
+        if state == "completed":
+            completed_evidence.add(listing_id)
+            if verified_window:
+                outside_completed.add(listing_id)
+        elif state == "unpaid":
+            unpaid_evidence.add(listing_id)
+        elif state == "cancelled":
+            cancelled_evidence.add(listing_id)
+        else:
+            unknown_evidence.add(listing_id)
+
+    # 1. GraphQL Seller Orders
     for order in graphql_orders or ():
         if not isinstance(order, dict):
             continue
-        state_obj = order.get("orderState")
-        state_name = (
-            state_obj.get("__typename")
-            if isinstance(state_obj, dict)
-            else str(state_obj or "")
+        ts = _record_timestamp(
+            order.get("confirmedAt") or order.get("updatedAt") or order.get("placedAt")
         )
-        line_items = order.get("orderLineItems") or []
-        for li in line_items:
+        if not _within_lookback(
+            ts, window_start=window_start, window_end=ref_now, require_timestamp=False
+        ):
+            continue
+        verified_window = ts is not None and _within_lookback(
+            ts, window_start=window_start, window_end=ref_now, require_timestamp=True
+        )
+        state = _classify_graphql_order_state(order)
+        for li in order.get("orderLineItems") or ():
             if not isinstance(li, dict):
                 continue
             source = li.get("lineItem")
@@ -623,37 +785,43 @@ def classify_modern_sold_unsold(
                 if isinstance(item, dict)
                 else None
             )
-            if not listing_id:
-                continue
-            if state_name in _CANCELLED_ORDER_STATES:
-                cancelled_only.add(listing_id)
-            elif state_name in _PAID_ORDER_STATES or not state_name:
-                sold_evidence.add(listing_id)
+            if listing_id:
+                _record_evidence(listing_id, state, verified_window=verified_window)
 
-    # 2. Paid/open orders from REST Fulfillment API
+    # 2. REST Fulfillment Orders
     for order in (rest_orders or {}).values():
         if not isinstance(order, dict):
             continue
-        cancel_status = str(order.get("cancel_status") or "").upper()
-        for lid in order.get("listing_ids") or ():
+        ts = _record_timestamp(order.get("creation_date"))
+        if not _within_lookback(
+            ts, window_start=window_start, window_end=ref_now, require_timestamp=False
+        ):
+            continue
+        verified_window = ts is not None and _within_lookback(
+            ts, window_start=window_start, window_end=ref_now, require_timestamp=True
+        )
+        state = _classify_rest_order_state(order)
+        raw_ids = order.get("listing_ids")
+        if not raw_ids and order.get("listing_id"):
+            raw_ids = [order["listing_id"]]
+        for lid in raw_ids or ():
             listing_id = extract_listing_id(str(lid))
-            if not listing_id:
-                continue
-            if cancel_status in {"CANCELED", "CANCELLED"}:
-                cancelled_only.add(listing_id)
-            else:
-                sold_evidence.add(listing_id)
+            if listing_id:
+                _record_evidence(listing_id, state, verified_window=verified_window)
 
-    # 3. Unpaid commitments from GraphQL Item Commitment API
+    # 3. GraphQL Seller Item Commitments
     for comm in commitments or ():
         if not isinstance(comm, dict):
             continue
-        state_obj = comm.get("state")
-        state_name = (
-            state_obj.get("__typename")
-            if isinstance(state_obj, dict)
-            else str(state_obj or "")
+        ts = _record_timestamp(comm.get("createdAt"))
+        if not _within_lookback(
+            ts, window_start=window_start, window_end=ref_now, require_timestamp=False
+        ):
+            continue
+        verified_window = ts is not None and _within_lookback(
+            ts, window_start=window_start, window_end=ref_now, require_timestamp=True
         )
+        state = _classify_commitment_state(comm)
         line_item = comm.get("lineItem")
         item = line_item.get("item") if isinstance(line_item, dict) else None
         listing_id = (
@@ -661,32 +829,92 @@ def classify_modern_sold_unsold(
             if isinstance(item, dict)
             else None
         )
-        if not listing_id:
+        if listing_id:
+            _record_evidence(listing_id, state, verified_window=verified_window)
+
+    orders_available = (graphql_orders is not None) or (rest_orders is not None)
+    detailed: dict[str, str] = {}
+
+    for listing_id, info in ended_listings.items():
+        if not isinstance(info, dict):
+            detailed[listing_id] = "unknown"
             continue
-        if state_name in _CANCELLED_COMMITMENT_STATES:
-            cancelled_only.add(listing_id)
-        elif state_name in _ACTIVE_COMMITMENT_STATES:
-            sold_evidence.add(listing_id)
+        qty_sold = _to_int(info.get("quantity_sold"))
+        qty_avail = _to_int(info.get("quantity_available"))
+        end_reason = str(info.get("end_listing_reason") or "").strip().upper()
+        if listing_id in completed_evidence:
+            detailed[listing_id] = (
+                "partially_sold"
+                if (qty_avail is not None and qty_avail > 0)
+                else "completed"
+            )
+        elif (
+            qty_sold is not None
+            and qty_sold > 0
+            and listing_id not in cancelled_evidence
+        ):
+            detailed[listing_id] = (
+                "partially_sold"
+                if (qty_avail is not None and qty_avail > 0)
+                else "completed"
+            )
+        elif end_reason in _SOLD_END_REASONS and listing_id not in cancelled_evidence:
+            detailed[listing_id] = "completed"
+        elif listing_id in unpaid_evidence:
+            detailed[listing_id] = "unpaid"
+        elif listing_id in unknown_evidence:
+            detailed[listing_id] = "unknown"
+        elif listing_id in cancelled_evidence:
+            detailed[listing_id] = "cancelled"
+        elif (
+            orders_available
+            and not evidence_truncated
+            and (
+                (qty_sold is not None and qty_sold == 0)
+                or end_reason in _UNSOLD_END_REASONS
+            )
+        ):
+            detailed[listing_id] = "unsold"
+        else:
+            detailed[listing_id] = "unknown"
+
+    # Confirmed sales with verified timestamps within the lookback window that
+    # aged out of ended_listings (or active multi-qty listings with a sale).
+    for listing_id in outside_completed:
+        detailed.setdefault(listing_id, "completed")
 
     classified: dict[str, str] = {}
-    for listing_id, info in ended_listings.items():
-        qty_sold = _to_int(info.get("quantity_sold")) or 0
-        end_reason = str(info.get("end_listing_reason") or "").strip().upper()
-        if listing_id in sold_evidence:
-            classified[listing_id] = "sold"
-        elif qty_sold > 0 or end_reason in _SOLD_END_REASONS:
+    for listing_id, detail_state in detailed.items():
+        if detail_state in {"completed", "partially_sold"}:
             classified[listing_id] = "sold"
         else:
-            classified[listing_id] = "unsold"
-
-    # Also include recently sold IDs from orders/commitments even if listing aged out
-    # of ended_listings search window (mirrors GetMyeBaySelling SoldList).
-    for listing_id in sold_evidence:
-        classified.setdefault(listing_id, "sold")
-    for listing_id in cancelled_only:
-        if listing_id not in sold_evidence and listing_id in ended_listings:
-            classified.setdefault(listing_id, "unsold")
+            classified[listing_id] = detail_state
 
     sold_count = sum(1 for status in classified.values() if status == "sold")
     unsold_count = sum(1 for status in classified.values() if status == "unsold")
+    return classified, detailed, sold_count, unsold_count
+
+
+def classify_modern_sold_unsold(
+    ended_listings: dict[str, dict[str, Any]],
+    *,
+    graphql_orders: list[dict[str, Any]] | None = None,
+    rest_orders: dict[str, dict[str, Any]] | None = None,
+    commitments: list[dict[str, Any]] | None = None,
+    lookback_days: int = 60,
+    now: datetime | None = None,
+    evidence_truncated: bool = False,
+) -> tuple[dict[str, str], int, int]:
+    """Classify ended listings into sold/unsold/unpaid/cancelled/unknown."""
+    classified, _detailed, sold_count, unsold_count = (
+        classify_modern_sold_unsold_detailed(
+            ended_listings,
+            graphql_orders=graphql_orders,
+            rest_orders=rest_orders,
+            commitments=commitments,
+            lookback_days=lookback_days,
+            now=now,
+            evidence_truncated=evidence_truncated,
+        )
+    )
     return classified, sold_count, unsold_count

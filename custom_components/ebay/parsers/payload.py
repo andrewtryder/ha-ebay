@@ -51,25 +51,46 @@ def summarize_payload(
             "url": item.get("url"),
         }
 
+    known_watchers = [
+        item for item in selling_items if item.get("watchers") is not None
+    ]
+    known_views = [item for item in selling_items if item.get("views") is not None]
+    known_offers = [item for item in selling_items if item.get("offers") is not None]
+
     highest_watchers = max(
-        selling_items, key=lambda item: item.get("watchers") or -1, default=None
+        known_watchers, key=lambda item: item["watchers"], default=None
     )
-    highest_views = max(
-        selling_items, key=lambda item: item.get("views") or -1, default=None
-    )
+    highest_views = max(known_views, key=lambda item: item["views"], default=None)
+    selling_total_offers: int | None
+    selling_total_watchers: int | None
+    selling_total_views: int | None
+    if not selling_items:
+        selling_total_offers = 0
+        selling_total_watchers = 0
+        selling_total_views = 0
+    else:
+        selling_total_offers = (
+            sum(int(item["offers"]) for item in known_offers) if known_offers else None
+        )
+        selling_total_watchers = (
+            sum(int(item["watchers"]) for item in known_watchers)
+            if known_watchers
+            else None
+        )
+        selling_total_views = (
+            sum(int(item["views"]) for item in known_views) if known_views else None
+        )
     return {
         "active_selling_items": len(selling),
         "watched_items": len(watched),
         "bidding_items": len(bidding),
         "selling_total_bids": sum(item.get("bid_count") or 0 for item in selling_items),
-        "selling_total_offers": sum(item.get("offers") or 0 for item in selling_items),
+        "selling_total_offers": selling_total_offers,
         "active_listings_quantity_sold": sum(
             item.get("quantity_sold") or 0 for item in selling_items
         ),
-        "selling_total_watchers": sum(
-            item.get("watchers") or 0 for item in selling_items
-        ),
-        "selling_total_views": sum(item.get("views") or 0 for item in selling_items),
+        "selling_total_watchers": selling_total_watchers,
+        "selling_total_views": selling_total_views,
         "watched_ending_soon": len(watched_ending),
         "selling_ending_soon": len(selling_ending),
         "items_ending_soon": [

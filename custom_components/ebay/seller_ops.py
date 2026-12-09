@@ -144,8 +144,24 @@ def normalize_order(
     order_id = str(raw.get("orderId") or "")
     payment_status = str(raw.get("orderPaymentStatus") or "")
     fulfillment_status = str(raw.get("orderFulfillmentStatus") or "")
+    raw_cancel = raw.get("cancelStatus")
+    cancel_state = (
+        str(raw_cancel.get("cancelState") or "").strip().upper()
+        if isinstance(raw_cancel, dict)
+        else ""
+    )
+    cancel_status = cancel_state or None
     line_items = raw.get("lineItems") or []
     first_item = line_items[0] if line_items else {}
+    listing_ids: list[str] = []
+    seen_listing_ids: set[str] = set()
+    for line in line_items:
+        if not isinstance(line, dict):
+            continue
+        lid = str(line.get("legacyItemId") or line.get("listingId") or "").strip()
+        if lid and lid not in seen_listing_ids:
+            seen_listing_ids.add(lid)
+            listing_ids.append(lid)
     listing_id = str(
         first_item.get("legacyItemId")
         or first_item.get("listingId")
@@ -197,9 +213,11 @@ def normalize_order(
         "order_id": order_id,
         "item_id": listing_id or None,
         "listing_id": listing_id or None,
+        "listing_ids": listing_ids,
         "title": title,
         "payment_status": payment_status,
         "fulfillment_status": fulfillment_status,
+        "cancel_status": cancel_status,
         "creation_date": _parse_ebay_datetime(raw.get("creationDate")),
         "ship_by": ship_by,
         "has_tracking": has_tracking,

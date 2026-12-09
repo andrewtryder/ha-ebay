@@ -47,12 +47,15 @@ from .scopes import (
 _LOGGER = logging.getLogger(__name__)
 _MAX_PAGES = 20
 _PAGE_SIZE = 100
-_BIDDING_PAGE_SIZE = 50
+_BIDDING_PAGE_SIZE = 20
 _OFFER_PAGE_SIZE = 50
 _ORDER_PAGE_SIZE = 50
 _DETAIL_CONCURRENCY = 4
-_MAX_DETAIL_CALLS_PER_POLL = 50
+_MAX_DETAIL_CALLS_PER_POLL = 25
 _METADATA_CACHE_TTL_SECONDS = 300.0
+_METADATA_CACHE_MAX_ENTRIES = 500
+_MAX_MODERN_REQUESTS_PER_REFRESH = 60
+_BROWSE_BUDGET_PER_REFRESH = 20
 
 _LISTING_V2_FIELDS = """
 listingId
@@ -207,6 +210,9 @@ query ListingDetails($input: SellerListingsInput!) {{
         }}
         ... on ListingPartialSuccess {{
           listingId
+          listing {{
+{_LISTING_V2_FIELDS}
+          }}
           errors {{ errorCode errorMessage }}
         }}
       }}
@@ -428,8 +434,15 @@ query SellerOrders($input: OrdersInput!) {
         orderId
         orderState {
           __typename
+          ... on OrderConfirmed {
+            fundingState { __typename }
+            cancelState { __typename }
+            fulfillmentState { __typename }
+          }
         }
+        confirmedAt
         placedAt
+        updatedAt
         orderLineItems {
           orderLineItemId
           lineItem {
@@ -460,6 +473,11 @@ query SellerCommitments($input: ItemCommitmentsInput!) {
         itemCommitmentId
         state {
           __typename
+          ... on ItemCommitmentActive {
+            fundingState { __typename }
+            cancelState { __typename }
+            fulfillmentState { __typename }
+          }
         }
         createdAt
         lineItem {
@@ -528,6 +546,24 @@ def _classify_graphql_errors(
     return "execution", None, None
 
 
+def _next_cursor_from_paging(
+    paging: dict[str, Any] | None,
+    seen_cursors: set[str],
+    *,
+    error_label: str,
+) -> str | None:
+    """Validate and return the next pagination cursor, or None when exhausted."""
+    if paging is None:
+        return None
+    cursor = paging.get("nextCursor")
+    if cursor is None or cursor == "":
+        return None
+    if not isinstance(cursor, str) or cursor in seen_cursors:
+        raise EbayParseError(f"Invalid eBay {error_label} pagination cursor")
+    seen_cursors.add(cursor)
+    return cursor
+
+
 class GraphQLClientMixin:
     """Read-only GraphQL transport and normalized buyer/seller/identity queries."""
 
@@ -539,6 +575,39 @@ class GraphQLClientMixin:
             cache = ApiCapabilityCache()
             self._capability_cache = cache
         return cache
+
+    def _begin_modern_refresh_budget(
+        self,
+        *,
+        max_requests: int = _MAX_MODERN_REQUESTS_PER_REFRESH,
+        browse_max: int = _BROWSE_BUDGET_PER_REFRESH,
+    ) -> None:
+        """Initialize per-refresh aggregate GraphQL/Browse request budgets."""
+        self._modern_refresh_budget = {
+            "remaining": max_requests,
+            "browse_remaining": browse_max,
+            "browse_attempted": set(),
+            "exhausted": False,
+        }
+
+    def _end_modern_refresh_budget(self) -> None:
+        """Clear per-refresh request budget state after section refresh."""
+        self._modern_refresh_budget = None
+
+    def _consume_modern_request_budget(self, *, browse: bool = False) -> bool:
+        """Consume one request from the active refresh budget, if configured."""
+        budget = getattr(self, "_modern_refresh_budget", None)
+        if not isinstance(budget, dict):
+            return True
+        if budget.get("remaining", 0) <= 0:
+            budget["exhausted"] = True
+            return False
+        if browse and budget.get("browse_remaining", 0) <= 0:
+            return False
+        budget["remaining"] -= 1
+        if browse:
+            budget["browse_remaining"] -= 1
+        return True
 
     def _metadata_cache_dict(self) -> dict[str, tuple[float, dict[str, Any]]]:
         """Return the per-client short-TTL metadata cache."""
@@ -559,8 +628,17 @@ class GraphQLClientMixin:
         return data
 
     def _set_cached_metadata(self, key: str, data: dict[str, Any]) -> None:
-        self._metadata_cache_dict()[key] = (
-            time.monotonic() + _METADATA_CACHE_TTL_SECONDS,
+        cache = self._metadata_cache_dict()
+        now = time.monotonic()
+        if len(cache) >= _METADATA_CACHE_MAX_ENTRIES:
+            expired = [k for k, (exp, _v) in cache.items() if now >= exp]
+            for k in expired:
+                cache.pop(k, None)
+            while len(cache) >= _METADATA_CACHE_MAX_ENTRIES:
+                oldest_key = next(iter(cache))
+                cache.pop(oldest_key, None)
+        cache[key] = (
+            now + _METADATA_CACHE_TTL_SECONDS,
             data,
         )
 
@@ -587,6 +665,10 @@ class GraphQLClientMixin:
         try:
             async with asyncio.timeout(policy.total_timeout):
                 for attempt in range(policy.max_retries + 1):
+                    if attempt > 0:
+                        self._last_retry_count = (
+                            getattr(self, "_last_retry_count", 0) + 1
+                        )
                     token = await self.async_get_access_token()
                     try:
                         return await self._async_graphql_once(
@@ -731,6 +813,8 @@ class GraphQLClientMixin:
         pagination: dict[str, Any] = {"maxPageSize": _PAGE_SIZE}
         seen_cursors: set[str] = set()
         for page in range(_MAX_PAGES):
+            if not self._consume_modern_request_budget():
+                return listing_ids, True
             data = await self._async_graphql_query(
                 operation, {"input": {"pagination": pagination}}
             )
@@ -743,7 +827,15 @@ class GraphQLClientMixin:
                 raise EbayParseError("Unexpected eBay listing search result")
             listings = result.get("listings")
             paging = result.get("pagination")
-            if not isinstance(listings, list) or not isinstance(paging, dict):
+            if listings is None and paging is None:
+                return listing_ids, False
+            if not isinstance(listings, list):
+                raise EbayParseError("Incomplete eBay listing search result")
+            if paging is None:
+                if listings:
+                    raise EbayParseError("Incomplete eBay listing search result")
+                return listing_ids, False
+            if not isinstance(paging, dict):
                 raise EbayParseError("Incomplete eBay listing search result")
             for listing in listings:
                 item_id = (
@@ -752,15 +844,15 @@ class GraphQLClientMixin:
                 if not isinstance(item_id, str) or not item_id.isdecimal():
                     raise EbayParseError("Invalid eBay listing identifier")
                 listing_ids.add(item_id)
-            cursor = paging.get("nextCursor")
             total = paging.get("totalElements")
-            if type(total) is not int or total < 0:
+            if total is not None and (type(total) is not int or total < 0):
                 raise EbayParseError("Invalid eBay listing total")
+            cursor = _next_cursor_from_paging(
+                paging, seen_cursors, error_label="listing"
+            )
             if cursor is None:
-                return listing_ids, len(listing_ids) != total
-            if not isinstance(cursor, str) or not cursor or cursor in seen_cursors:
-                raise EbayParseError("Invalid eBay listing pagination cursor")
-            seen_cursors.add(cursor)
+                truncated = total is not None and len(listing_ids) != total
+                return listing_ids, truncated
             pagination = {"pageCursor": cursor, "pageIndex": page + 1}
         return listing_ids, True
 
@@ -821,6 +913,9 @@ class GraphQLClientMixin:
         reported_total: int | None = None
 
         for page in range(_MAX_PAGES):
+            if not self._consume_modern_request_budget():
+                truncated = True
+                break
             data = await self._async_graphql_query(
                 ListingQuery.ACTIVE_TELEMETRY,
                 {"input": {"pagination": pagination}},
@@ -838,7 +933,15 @@ class GraphQLClientMixin:
                 raise EbayParseError("Unexpected eBay active listings result")
             listings = result.get("listings")
             paging = result.get("pagination")
-            if not isinstance(listings, list) or not isinstance(paging, dict):
+            if listings is None and paging is None:
+                break
+            if not isinstance(listings, list):
+                raise EbayParseError("Incomplete eBay active listings result")
+            if paging is None:
+                if listings:
+                    raise EbayParseError("Incomplete eBay active listings result")
+                break
+            if not isinstance(paging, dict):
                 raise EbayParseError("Incomplete eBay active listings result")
             for row in listings:
                 if not isinstance(row, dict):
@@ -866,18 +969,17 @@ class GraphQLClientMixin:
                         raw_listings[item_id] = cached
                     else:
                         missing_detail_ids.append(item_id)
-            cursor = paging.get("nextCursor")
             total = paging.get("totalElements")
-            if type(total) is not int or total < 0:
+            if total is not None and (type(total) is not int or total < 0):
                 raise EbayParseError("Invalid eBay listing total")
             reported_total = total
+            cursor = _next_cursor_from_paging(
+                paging, seen_cursors, error_label="listing"
+            )
             if cursor is None:
-                if len(seen_ids) != total:
+                if total is not None and len(seen_ids) != total:
                     truncated = True
                 break
-            if not isinstance(cursor, str) or not cursor or cursor in seen_cursors:
-                raise EbayParseError("Invalid eBay listing pagination cursor")
-            seen_cursors.add(cursor)
             pagination = {"pageCursor": cursor, "pageIndex": page + 1}
         else:
             truncated = True
@@ -890,6 +992,8 @@ class GraphQLClientMixin:
 
             async def _fetch_one(lid: str) -> tuple[str, dict[str, Any] | None]:
                 async with semaphore:
+                    if not self._consume_modern_request_budget():
+                        return lid, None
                     try:
                         detail = await self.async_fetch_modern_listing(lid)
                         self._set_cached_metadata(
@@ -934,6 +1038,8 @@ class GraphQLClientMixin:
         truncated = False
 
         for page in range(_MAX_PAGES):
+            if not self._consume_modern_request_budget():
+                return ended, True
             data = await self._async_graphql_query(
                 ListingQuery.ENDED_TELEMETRY,
                 {
@@ -956,7 +1062,15 @@ class GraphQLClientMixin:
                 raise EbayParseError("Unexpected eBay ended listings result")
             listings = result.get("listings")
             paging = result.get("pagination")
-            if not isinstance(listings, list) or not isinstance(paging, dict):
+            if listings is None and paging is None:
+                return ended, False
+            if not isinstance(listings, list):
+                raise EbayParseError("Incomplete eBay ended listings result")
+            if paging is None:
+                if listings:
+                    raise EbayParseError("Incomplete eBay ended listings result")
+                return ended, False
+            if not isinstance(paging, dict):
                 raise EbayParseError("Incomplete eBay ended listings result")
             for row in listings:
                 if not isinstance(row, dict):
@@ -973,6 +1087,8 @@ class GraphQLClientMixin:
                 ) or {}
                 qty_sold = 0
                 has_qty_sold = False
+                qty_avail = 0
+                has_qty_avail = False
                 for sub_item in listing.get("items") or ():
                     if not isinstance(sub_item, dict):
                         continue
@@ -983,24 +1099,36 @@ class GraphQLClientMixin:
                     if qs is not None:
                         qty_sold += qs
                         has_qty_sold = True
+                    qa = _to_int(avail.get("quantityAvailable"))
+                    if qa is not None:
+                        qty_avail += qa
+                        has_qty_avail = True
                 ended[item_id] = {
                     "listing_id": item_id,
                     "listing_status": lifecycle.get("listingStatus"),
                     "actual_end_at": lifecycle.get("actualEndAt"),
                     "end_listing_reason": lifecycle.get("endListingReason"),
                     "quantity_sold": qty_sold if has_qty_sold else None,
+                    "quantity_available": (
+                        qty_avail
+                        if has_qty_avail
+                        else (
+                            _to_int(terms.get("totalQuantityAvailable"))
+                            if isinstance(terms, dict)
+                            else None
+                        )
+                    ),
                 }
-            cursor = paging.get("nextCursor")
             total = paging.get("totalElements")
-            if type(total) is not int or total < 0:
+            if total is not None and (type(total) is not int or total < 0):
                 raise EbayParseError("Invalid eBay ended listing total")
+            cursor = _next_cursor_from_paging(
+                paging, seen_cursors, error_label="ended listing"
+            )
             if cursor is None:
-                if len(ended) != total:
+                if total is not None and len(ended) != total:
                     truncated = True
                 return ended, truncated
-            if not isinstance(cursor, str) or not cursor or cursor in seen_cursors:
-                raise EbayParseError("Invalid eBay ended listing pagination cursor")
-            seen_cursors.add(cursor)
             pagination = {"pageCursor": cursor, "pageIndex": page + 1}
         return ended, True
 
@@ -1019,6 +1147,9 @@ class GraphQLClientMixin:
         truncated = False
 
         for _ in range(_MAX_PAGES):
+            if not self._consume_modern_request_budget():
+                truncated = True
+                break
             data = await self._async_graphql_query(
                 ListingQuery.USER_WATCH_LIST,
                 {"input": {"pagination": pagination}},
@@ -1052,14 +1183,13 @@ class GraphQLClientMixin:
                     raise EbayParseError("Invalid eBay watched item identifier")
                 raw_entries[lid] = entry
 
-            cursor = paging.get("nextCursor") if isinstance(paging, dict) else None
+            cursor = _next_cursor_from_paging(
+                paging, seen_cursors, error_label="userWatchList"
+            )
             if cursor is None:
                 if len(raw_entries) < expected_total:
                     truncated = True
                 break
-            if not isinstance(cursor, str) or not cursor or cursor in seen_cursors:
-                raise EbayParseError("Invalid eBay userWatchList pagination cursor")
-            seen_cursors.add(cursor)
             pagination = {"maxPageSize": _PAGE_SIZE, "pageCursor": cursor}
         else:
             truncated = True
@@ -1098,6 +1228,9 @@ class GraphQLClientMixin:
         now = datetime.now(timezone.utc)
 
         for _ in range(_MAX_PAGES):
+            if not self._consume_modern_request_budget():
+                truncated = True
+                break
             data = await self._async_graphql_query(
                 ListingQuery.USER_BIDDING_ACTIVITY,
                 {"input": {"filter": {"paginationInput": pagination}}},
@@ -1119,14 +1252,11 @@ class GraphQLClientMixin:
                     raise EbayParseError("Invalid eBay bidding item identifier")
                 raw_items[lid] = item_node
 
-            cursor = paging.get("nextCursor")
+            cursor = _next_cursor_from_paging(
+                paging, seen_cursors, error_label="userBiddingActivity"
+            )
             if cursor is None:
                 break
-            if not isinstance(cursor, str) or not cursor or cursor in seen_cursors:
-                raise EbayParseError(
-                    "Invalid eBay userBiddingActivity pagination cursor"
-                )
-            seen_cursors.add(cursor)
             pagination = {"maxPageSize": _BIDDING_PAGE_SIZE, "pageCursor": cursor}
         else:
             truncated = True
@@ -1189,6 +1319,8 @@ class GraphQLClientMixin:
         now = datetime.now(timezone.utc)
 
         for _ in range(_MAX_PAGES):
+            if not self._consume_modern_request_budget():
+                return counts, True
             data = await self._async_graphql_query(
                 ListingQuery.SELLER_NEGOTIATION_HISTORY,
                 {
@@ -1219,12 +1351,11 @@ class GraphQLClientMixin:
             for lid, count in page_counts.items():
                 counts[lid] = counts.get(lid, 0) + count
 
-            cursor = paging.get("nextCursor")
+            cursor = _next_cursor_from_paging(
+                paging, seen_cursors, error_label="negotiation"
+            )
             if cursor is None:
                 return counts, False
-            if not isinstance(cursor, str) or not cursor or cursor in seen_cursors:
-                raise EbayParseError("Invalid eBay negotiation pagination cursor")
-            seen_cursors.add(cursor)
             pagination = {"maxPageSize": _OFFER_PAGE_SIZE, "pageCursor": cursor}
         return counts, True
 
@@ -1246,7 +1377,7 @@ class GraphQLClientMixin:
                             "startDateTime": start.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
                             "endDateTime": now.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
                         },
-                        "dateType": "CONFIRMED",
+                        "dateType": "UPDATED",
                     },
                     "filter": {
                         "includeAbandoned": False,
@@ -1254,7 +1385,7 @@ class GraphQLClientMixin:
                         "includeConfirmed": True,
                         "includePlaced": True,
                     },
-                    "sort": {"sortField": "CONFIRMED_AT", "sortOrder": "DESC"},
+                    "sort": {"sortField": "UPDATED_AT", "sortOrder": "DESC"},
                 },
                 "maxPageSize": _ORDER_PAGE_SIZE,
             }
@@ -1264,6 +1395,8 @@ class GraphQLClientMixin:
         query_input: dict[str, Any] = first_page_input
 
         for _ in range(_MAX_PAGES):
+            if not self._consume_modern_request_budget():
+                return orders_out, True
             data = await self._async_graphql_query(
                 ListingQuery.SELLER_ORDERS, {"input": query_input}
             )
@@ -1280,12 +1413,11 @@ class GraphQLClientMixin:
             if not isinstance(orders_page, list) or not isinstance(paging, dict):
                 raise EbayParseError("Incomplete eBay sellerOrders result")
             orders_out.extend(o for o in orders_page if isinstance(o, dict))
-            cursor = paging.get("nextCursor")
+            cursor = _next_cursor_from_paging(
+                paging, seen_cursors, error_label="sellerOrders"
+            )
             if cursor is None:
                 return orders_out, False
-            if not isinstance(cursor, str) or not cursor or cursor in seen_cursors:
-                raise EbayParseError("Invalid eBay sellerOrders pagination cursor")
-            seen_cursors.add(cursor)
             query_input = {
                 "ordersPage": {"maxPageSize": _ORDER_PAGE_SIZE, "pageCursor": cursor}
             }
@@ -1323,6 +1455,8 @@ class GraphQLClientMixin:
         seen_cursors: set[str] = set()
 
         for _ in range(_MAX_PAGES):
+            if not self._consume_modern_request_budget():
+                return commitments_out, True
             data = await self._async_graphql_query(
                 ListingQuery.SELLER_COMMITMENTS, {"input": query_input}
             )
@@ -1337,12 +1471,11 @@ class GraphQLClientMixin:
             if not isinstance(rows, list) or not isinstance(paging, dict):
                 raise EbayParseError("Incomplete eBay sellerItemCommitments result")
             commitments_out.extend(c for c in rows if isinstance(c, dict))
-            cursor = paging.get("nextCursor")
+            cursor = _next_cursor_from_paging(
+                paging, seen_cursors, error_label="commitments"
+            )
             if cursor is None:
                 return commitments_out, False
-            if not isinstance(cursor, str) or not cursor or cursor in seen_cursors:
-                raise EbayParseError("Invalid eBay commitments pagination cursor")
-            seen_cursors.add(cursor)
             query_input = {
                 "itemCommitmentsPage": {
                     "maxPageSize": _ORDER_PAGE_SIZE,
@@ -1355,16 +1488,20 @@ class GraphQLClientMixin:
         self, *, lookback_days: int = 60
     ) -> tuple[dict[str, str], int, int, bool]:
         """Classify ended listings into sold/unsold using modern GraphQL/REST surfaces."""
+        now = datetime.now(timezone.utc)
         ended_listings, ended_truncated = await self.async_fetch_modern_ended_listings(
             lookback_days=lookback_days
         )
         granted = getattr(self, "_granted_scopes", set()) or set()
+        enabled_caps = getattr(self, "_enabled_modern_capabilities", None)
+        orders_cap_enabled = enabled_caps is None or "orders" in enabled_caps
+        commitments_cap_enabled = enabled_caps is None or "commitments" in enabled_caps
         graphql_orders: list[dict[str, Any]] | None = None
         rest_orders: dict[str, dict[str, Any]] | None = None
         commitments: list[dict[str, Any]] | None = None
         evidence_truncated = False
 
-        if self.capability_cache.can_use_modern(
+        if orders_cap_enabled and self.capability_cache.can_use_modern(
             ListingQuery.SELLER_ORDERS.value,
             granted_scopes=granted,
             site_id=self.site_id,
@@ -1381,12 +1518,18 @@ class GraphQLClientMixin:
                 evidence_truncated = evidence_truncated or orders_trunc
             except EbayGraphQLPermissionError:
                 graphql_orders = None
-        if graphql_orders is None and SCOPE_FULFILLMENT_READONLY in granted:
-            orders_summary, orders_trunc = await self.async_fetch_orders()
+        if (
+            orders_cap_enabled
+            and graphql_orders is None
+            and SCOPE_FULFILLMENT_READONLY in granted
+        ):
+            orders_summary, orders_trunc = await self.async_fetch_orders(
+                lookback_days=lookback_days
+            )
             rest_orders = orders_summary.get("by_id") or {}
             evidence_truncated = evidence_truncated or orders_trunc
 
-        if self.capability_cache.can_use_modern(
+        if commitments_cap_enabled and self.capability_cache.can_use_modern(
             ListingQuery.SELLER_COMMITMENTS.value,
             granted_scopes=granted,
             site_id=self.site_id,
@@ -1409,6 +1552,9 @@ class GraphQLClientMixin:
             graphql_orders=graphql_orders,
             rest_orders=rest_orders,
             commitments=commitments,
+            lookback_days=lookback_days,
+            now=now,
+            evidence_truncated=evidence_truncated,
         )
         return (
             classified,

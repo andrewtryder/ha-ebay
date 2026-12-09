@@ -275,11 +275,13 @@ class EbayEventMixin:
             or sold_unsold_transition,
             suppress_incomplete=selling_partial or selling_transition,
             suppress_offer_increases=offers_transition,
+            suppress_metric_changes=selling_transition,
         )
         self._detect_watching_events(
             previous["watched"],
             current["watched"],
             suppress_incomplete=watched_partial or watched_transition,
+            suppress_metric_changes=watched_transition,
         )
         self._detect_bidding_events(
             previous["bidding"],
@@ -309,6 +311,7 @@ class EbayEventMixin:
         suppress_incomplete: bool = False,
         suppress_disappearance: bool | None = None,
         suppress_offer_increases: bool = False,
+        suppress_metric_changes: bool = False,
     ) -> None:
         if suppress_disappearance is None:
             suppress_disappearance = suppress_incomplete
@@ -321,6 +324,8 @@ class EbayEventMixin:
             if not old:
                 if not suppress_incomplete:
                     self._emit("selling", "selling_item_added", item)
+                continue
+            if suppress_metric_changes:
                 continue
             self._emit_if_increased(
                 "selling", "bid_count_increased", old, item, "bid_count"
@@ -372,6 +377,7 @@ class EbayEventMixin:
         *,
         suppress_incomplete: bool = False,
         suppress_disappearance: bool | None = None,
+        suppress_metric_changes: bool = False,
     ) -> None:
         if suppress_disappearance is None:
             suppress_disappearance = suppress_incomplete
@@ -380,6 +386,9 @@ class EbayEventMixin:
             if not old:
                 if not suppress_incomplete:
                     self._emit("watching", "watched_item_added", item)
+                self._normalize_price_drop_active_for_item(item)
+                continue
+            if suppress_metric_changes:
                 self._normalize_price_drop_active_for_item(item)
                 continue
             self._detect_watched_price_events(

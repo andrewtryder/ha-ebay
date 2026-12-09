@@ -59,7 +59,7 @@ from ..seller_ops import (
     utc_rolling_days_bounds,
 )
 from .errors import EbayAuthError, EbayError, EbayPartialFailure
-from .scopes import SCOPE_IDENTITY_READONLY
+from .scopes import SCOPE_IDENTITY_READONLY, has_legacy_xml_authorization
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -152,10 +152,12 @@ class RestApisClientMixin:
 
     async def async_fetch_orders(
         self,
+        *,
+        lookback_days: int = ORDERS_LOOKBACK_DAYS,
     ) -> tuple[dict[str, Any], bool]:
         """Fetch open and recent orders; return summary and truncation flag."""
         now = datetime.now(timezone.utc)
-        start = now - timedelta(days=ORDERS_LOOKBACK_DAYS)
+        start = now - timedelta(days=lookback_days)
         filters = [
             encode_fulfillment_status_filter(["NOT_STARTED", "IN_PROGRESS"]),
             encode_creation_date_filter(start, now),
@@ -299,7 +301,16 @@ class RestApisClientMixin:
         """Return the authenticated account username for Feedback API user_id."""
         if self._feedback_user_id:
             return self._feedback_user_id
-        if SCOPE_IDENTITY_READONLY in getattr(self, "_granted_scopes", set()):
+        granted = getattr(self, "_granted_scopes", set()) or set()
+        has_legacy_xml = getattr(self, "_has_legacy_xml", None)
+        if has_legacy_xml is None:
+            has_legacy_xml = (
+                True
+                if not getattr(self, "_granted_scopes_explicit", False)
+                else has_legacy_xml_authorization(granted)
+            )
+        prefer_modern_identity = SCOPE_IDENTITY_READONLY in granted
+        if prefer_modern_identity:
             payload = await self._async_rest_get(
                 self._endpoints.identity,
                 partial_category="feedback_user_lookup",
@@ -318,6 +329,19 @@ class RestApisClientMixin:
                 ebay_category=None,
                 message="missing_username",
                 classification="malformed_request",
+                mapped_category="feedback_user_lookup",
+            )
+            self._raise_partial_failure("feedback_user_lookup", failure=failure)
+        if not has_legacy_xml:
+            failure = ApiFailure(
+                operation="identity.get_user",
+                endpoint_key="/commerce/identity/v1/user/",
+                http_status=403,
+                ebay_error_id=None,
+                ebay_domain=None,
+                ebay_category=None,
+                message="missing_identity_and_legacy_scope",
+                classification="permission",
                 mapped_category="feedback_user_lookup",
             )
             self._raise_partial_failure("feedback_user_lookup", failure=failure)
@@ -649,16 +673,29 @@ class RestApisClientMixin:
         to_fetch: list[tuple[str, str]] = []
         get_cached = getattr(self, "_get_cached_metadata", None)
         set_cached = getattr(self, "_set_cached_metadata", None)
+        consume_budget = getattr(self, "_consume_modern_request_budget", None)
+        budget = getattr(self, "_modern_refresh_budget", None)
+        attempted_in_refresh = (
+            budget.get("browse_attempted") if isinstance(budget, dict) else None
+        )
+        seen_lids: set[str] = set()
         for lid, rest_id in items:
-            if not lid or not rest_id:
+            if not lid or not rest_id or lid in seen_lids:
                 continue
+            seen_lids.add(lid)
             cached = (
                 get_cached(f"browse:{self.environment}:{lid}") if get_cached else None
             )
             if cached is not None:
                 results[lid] = cached
                 continue
+            if isinstance(attempted_in_refresh, set) and lid in attempted_in_refresh:
+                continue
             if len(to_fetch) < max_calls:
+                if consume_budget is not None and not consume_budget(browse=True):
+                    break
+                if isinstance(attempted_in_refresh, set):
+                    attempted_in_refresh.add(lid)
                 to_fetch.append((lid, rest_id))
         if not to_fetch:
             return results
