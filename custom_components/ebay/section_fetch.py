@@ -594,6 +594,12 @@ class SectionFetchMixin:
                                 "Trading GetMyeBayBuying unavailable error=%s",
                                 _safe_exception_context(exc),
                             )
+                            if capability_cache is not None:
+                                reason = getattr(
+                                    exc, "reason", "operation_decommissioned"
+                                )
+                                capability_cache.fallback_reasons["watched"] = reason
+                                capability_cache.fallback_reasons["bidding"] = reason
                             watched_truncated = True
                             bidding_truncated = True
                             partial_failures.append("buying_trading_unavailable")
@@ -687,6 +693,18 @@ class SectionFetchMixin:
                                 "Trading GetMyeBayBuying fallback unavailable error=%s",
                                 _safe_exception_context(exc),
                             )
+                            if capability_cache is not None:
+                                reason = getattr(
+                                    exc, "reason", "operation_decommissioned"
+                                )
+                                if need_xml_watched:
+                                    capability_cache.fallback_reasons["watched"] = (
+                                        reason
+                                    )
+                                if need_xml_bidding:
+                                    capability_cache.fallback_reasons["bidding"] = (
+                                        reason
+                                    )
                             if need_xml_watched:
                                 watched_truncated = True
                                 section_providers["watched"] = "unavailable"
@@ -773,6 +791,10 @@ class SectionFetchMixin:
                                 "Trading GetMyeBaySelling fallback unavailable error=%s",
                                 _safe_exception_context(exc),
                             )
+                            if capability_cache is not None:
+                                capability_cache.fallback_reasons["selling"] = getattr(
+                                    exc, "reason", "operation_decommissioned"
+                                )
                             selling_truncated = True
                             partial_failures.append("selling_trading_unavailable")
                             section_providers["selling"] = "unavailable"
@@ -801,6 +823,10 @@ class SectionFetchMixin:
                             "Trading GetMyeBaySelling unavailable error=%s",
                             _safe_exception_context(exc),
                         )
+                        if capability_cache is not None:
+                            capability_cache.fallback_reasons["selling"] = getattr(
+                                exc, "reason", "operation_decommissioned"
+                            )
                         selling_truncated = True
                         partial_failures.append("selling_trading_unavailable")
                         section_providers["selling"] = "unavailable"

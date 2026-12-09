@@ -46,12 +46,17 @@ For isolated local live verification (keeping test credentials strictly separate
 
 ```bash
 # Phase A (current): prepare consent URL with the 8 available seller/identity/REST scopes
-# (explicitly excludes buy.watchlist.read and buy.auction.read pending ticket 261209-000016)
+# (explicitly excludes buy.watchlist.read and buy.auction.read pending ticket 261209-000016;
+# requires EBAY_CALLBACK_URL in .env or --expected-callback-url for origin verification)
 uv run --locked python scripts/authorize_modern_oauth.py prepare
 
 # Open the generated consent URL from .parity_reports/consent_url.local.txt in your browser,
-# sign in, grant consent, and exchange the redirected callback URL into .env.modern-test:
-uv run --locked python scripts/authorize_modern_oauth.py exchange --callback-url "<redirected-callback-url>"
+# sign in, grant consent, copy the redirected callback URL, and exchange it securely without
+# placing callback URLs or codes in shell history / process arguments (hidden prompt or stdin):
+uv run --locked python scripts/authorize_modern_oauth.py exchange
+# Or pipe via clipboard/stdin: pbpaste | uv run --locked python scripts/authorize_modern_oauth.py exchange
+
+# After consent, verify that your existing running Home Assistant instance continues operating normally.
 
 # Phase B (after eBay approves ticket 261209-000016): include buyer scopes
 uv run --locked python scripts/authorize_modern_oauth.py prepare --include-buyer-scopes
@@ -113,13 +118,14 @@ uv run --locked python scripts/validate_modern_parity.py \
   --operations all \
   --probe-apis \
   --approve-waiver seller_watchers \
+  --approve-waiver seller_questions \
   --approve-waiver lifetime_views
 
 # Individual per-gate checks (one XML operation at a time)
 uv run --locked python scripts/validate_modern_parity.py --environment production --allow-production --operations identity
 uv run --locked python scripts/validate_modern_parity.py --environment production --allow-production --operations watchlist
 uv run --locked python scripts/validate_modern_parity.py --environment production --allow-production --operations bidding
-uv run --locked python scripts/validate_modern_parity.py --environment production --allow-production --operations selling --approve-waiver seller_watchers
+uv run --locked python scripts/validate_modern_parity.py --environment production --allow-production --operations selling --approve-waiver seller_watchers --approve-waiver seller_questions
 uv run --locked python scripts/validate_modern_parity.py --environment production --allow-production --operations sold_unsold
 uv run --locked python scripts/validate_modern_parity.py --environment production --allow-production --operations active_offers
 uv run --locked python scripts/validate_modern_parity.py --environment production --allow-production --operations views --approve-waiver lifetime_views
@@ -140,7 +146,7 @@ Before trusting any `PASS` result for retirement:
 
 1. **Non-empty overlapping records**: Every operation requires `representative_data_available: true` (`compared_records > 0` for collections/classification, at least one listing with offers for `active_offers`, and at least one listing with lifetime views for `views`). Empty `[]` / `{}` responses report `api_access_verified: true` and `schema_compatibility_verified: true`, but `status: "INCONCLUSIVE"` and `xml_retirement_ready: false`.
 2. **Non-null required field coverage**: Fields absent from both XML and modern (`both_absent`) are tracked separately and **never** counted in `matched`. Required fields (`title`, `listing_type`, `current_price`, `currency`, `end_time`, `url`, `max_bid`, `winning`, `quantity`, `quantity_available`, `quantity_sold`) must have `matched > 0` and zero `mismatched`, `modern_missing`, or `xml_missing`.
-3. **Optional vs. unsupported fields**: Optional fields (`bid_count`, `image`, `questions`) are reported separately under `field_coverage.optional` (value mismatches fail parity, while absent optional values are tracked transparently). Known unsupported fields (`selling.watchers`, `views.lifetime_views`) are listed under `unsupported_fields` and block `xml_retirement_ready` unless explicitly waived.
+3. **Optional vs. unsupported fields**: Optional fields (`bid_count`, `image`) are reported separately under `field_coverage.optional` (value mismatches fail parity, while absent optional values are tracked transparently). Known unsupported or semantically distinct fields (`selling.watchers`, `selling.questions`, `views.lifetime_views`) are listed under `unsupported_fields` and block `xml_retirement_ready` unless explicitly approved via `--approve-waiver`. No telemetry waivers are applied automatically without explicit maintainer approval.
 4. **Zero truncation**: Truncated XML or GraphQL pagination (`xml_truncated` or `modern_truncated`) forces `INCONCLUSIVE` and `xml_retirement_ready: false`.
 5. **Failed requests never coerce to empty**: Transport, HTTP, auth, or GraphQL errors fail closed with `FAIL` or `EXTERNALLY_BLOCKED` and populate `errors` without creating synthetic empty datasets.
 
@@ -209,7 +215,7 @@ The CLI prints a single sanitized JSON object containing zero tokens, client sec
 | `PASS` | Required XML + modern scopes verified on the same authenticated account, representative non-empty data compared, zero truncation, required fields verified, and any unsupported fields explicitly waived. |
 | `FAIL` | Item set mismatch, required field missing/mismatched, optional field value mismatch, sold/unsold or offer count mismatch, identity continuity mismatch, or API/schema failure. |
 | `INCONCLUSIVE` | Empty dataset (`representative_data_available: false`), required field absent in both providers (`both_absent`), or truncated pagination (`truncated=True`). |
-| `UNSUPPORTED` | Known schema gap (`selling.watchers` or `views.lifetime_views`) lacking an explicit maintainer `--approve-waiver`. |
+| `UNSUPPORTED` | Known schema gap (`selling.watchers`, `selling.questions`, or `views.lifetime_views`) lacking an explicit maintainer `--approve-waiver`. |
 | `NOT_TESTED` | Operation not executed (`--dry-run` or omitted from `--operations`). |
 | `EXTERNALLY_BLOCKED` | Missing OAuth grant scope(s) (`CORE_SCOPE` or modern read scope) or eBay gateway HTTP 401/403 entitlement denial. |
 
@@ -225,6 +231,7 @@ The CLI prints a single sanitized JSON object containing zero tokens, client sec
 | Waiver ID | Limitation Covered |
 |---|---|
 | `seller_watchers` | Waives unsupported `selling.watchers` (`ListingV2` has no `watchCount`). |
+| `seller_questions` | Waives unsupported `selling.questions` (`ListingV2.unansweredQuestions.count` is semantically distinct from Trading `QuestionCount`). |
 | `lifetime_views` | Waives unsupported `views.lifetime_views` (`GetSellerList.HitCount` has no modern lifetime equivalent; 30-day Sell Analytics is semantically distinct). |
 | `buyer_metadata_without_browse` | Waives buyer `watched`/`bidding` `title` requirement only if maintainer explicitly approves titleless buyer listings without Browse `getItem`. |
 
@@ -235,7 +242,7 @@ No Trading XML operation may be deleted from `custom_components/ebay/` until its
 | Trading XML Operation | `--operations` Target | Required Live Evidence & Waiver Before Deletion |
 |---|---|---|
 | `GetMyeBayBuying` (`WatchList` & `BidList`) | `watchlist`, `bidding` | `PASS` on production account with active watched items and active auctions (`winning`/`outbid`, `max_bid`, `title`, `image`, `url`, `current_price`, `currency`, `end_time`, `truncated=False`). |
-| `GetMyeBaySelling` (`ActiveList`) | `selling` | `PASS` across active FixedPrice, auction, and multi-variation listings + `--approve-waiver seller_watchers` (or maintainer decision on `watchers`). |
+| `GetMyeBaySelling` (`ActiveList`) | `selling` | `PASS` across active FixedPrice, auction, and multi-variation listings + `--approve-waiver seller_watchers --approve-waiver seller_questions` (explicit maintainer decision on `watchers` and total `questions`). |
 | `GetMyeBaySelling` (`SoldList` / `UnsoldList`) | `sold_unsold` | `PASS` with non-empty 60-day history, exact `sold_count`, `unsold_count`, and per-listing `sold`/`unsold`/`unpaid`/`cancelled` parity (`modern_unknown_count == 0`). |
 | `GetBestOffers` | `active_offers` | `PASS` against actual `GetBestOffers` pagination with >= 1 active offer (`mismatched_offer_counts == 0`, zero truncation). |
 | `GetSellerList` (lifetime `HitCount`) | `views` | Non-empty active listings + `--approve-waiver lifetime_views` confirming maintainer approval of lifetime `views` deprecation in favor of `analytics_views_30d`. |

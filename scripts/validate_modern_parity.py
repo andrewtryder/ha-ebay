@@ -97,6 +97,10 @@ KNOWN_WAIVERS: dict[str, str] = {
         "Approve retirement of GetMyeBaySelling WatchCount "
         "(ListingV2 schema does not expose watchCount)."
     ),
+    "seller_questions": (
+        "Approve deprecation of GetMyeBaySelling total QuestionCount "
+        "(ListingV2 unansweredQuestions.count is semantically distinct and omitted when 0)."
+    ),
     "lifetime_views": (
         "Approve retirement of GetSellerList lifetime HitCount "
         "(30-day Sell Analytics traffic_report is semantically distinct)."
@@ -145,13 +149,14 @@ _COLLECTION_FIELD_SPECS: dict[str, dict[str, tuple[str, ...]]] = {
             "quantity_sold",
             "url",
         ),
-        "optional": ("bid_count", "questions", "image"),
-        "unsupported": ("watchers",),
+        "optional": ("bid_count", "image"),
+        "unsupported": ("watchers", "questions"),
     },
 }
 
 _UNSUPPORTED_FIELD_WAIVERS: dict[tuple[str, str], str] = {
     ("selling", "watchers"): "seller_watchers",
+    ("selling", "questions"): "seller_questions",
     ("views", "lifetime_views"): "lifetime_views",
 }
 
@@ -2023,7 +2028,7 @@ async def _run_live_parity(config: dict[str, Any]) -> tuple[dict[str, Any], int]
                     representative_data_available=False,
                     required_field_parity_verified=False,
                     compared_records=0,
-                    unsupported_fields=["watchers"],
+                    unsupported_fields=["watchers", "questions"],
                     approved_waivers=sorted(approved_waivers),
                     unmet_retirement_requirements=["missing_core_scope"],
                     externally_blocked=True,
@@ -2038,7 +2043,7 @@ async def _run_live_parity(config: dict[str, Any]) -> tuple[dict[str, Any], int]
                     representative_data_available=False,
                     required_field_parity_verified=False,
                     compared_records=0,
-                    unsupported_fields=["watchers"],
+                    unsupported_fields=["watchers", "questions"],
                     approved_waivers=sorted(approved_waivers),
                     unmet_retirement_requirements=["missing_sell_listing_read_scope"],
                     externally_blocked=True,
@@ -2065,7 +2070,7 @@ async def _run_live_parity(config: dict[str, Any]) -> tuple[dict[str, Any], int]
                         representative_data_available=False,
                         required_field_parity_verified=False,
                         compared_records=0,
-                        unsupported_fields=["watchers"],
+                        unsupported_fields=["watchers", "questions"],
                         approved_waivers=sorted(approved_waivers),
                         unmet_retirement_requirements=["selling_xml_request_failed"],
                         externally_blocked=(
@@ -2107,7 +2112,7 @@ async def _run_live_parity(config: dict[str, Any]) -> tuple[dict[str, Any], int]
                             representative_data_available=bool(xml_selling),
                             required_field_parity_verified=False,
                             compared_records=0,
-                            unsupported_fields=["watchers"],
+                            unsupported_fields=["watchers", "questions"],
                             approved_waivers=sorted(approved_waivers),
                             unmet_retirement_requirements=[
                                 "selling_modern_request_failed"

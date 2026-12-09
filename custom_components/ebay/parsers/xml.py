@@ -122,31 +122,109 @@ def _rate_limit_error(root: ET.Element) -> bool:
     return False
 
 
-_DECOMMISSIONED_MARKERS = (
+_CONFIRMED_DECOMMISSIONED_MARKERS = (
     "decommissioned",
     "retired",
+    "discontinued",
     "no longer supported",
+    "no longer available",
+    "end of life",
+    "permanently removed",
+    "has been sunset",
+)
+
+_MALFORMED_XML_MARKERS = (
+    "xml parse error",
+    "xml error text",
+    "malformed xml",
+    "invalid xml",
+)
+
+_UNSUPPORTED_OPERATION_MARKERS = (
+    "unsupported api call",
     "unsupported verb",
     "call is not supported",
     "operation is not supported",
-    "call has been deprecated",
+)
+
+_TRANSIENT_XML_ERROR_CODES = frozenset({"10007"})
+
+_TRANSIENT_XML_MARKERS = (
+    "internal error",
+    "temporarily unavailable",
+    "service unavailable",
+    "try again later",
 )
 
 
-def _decommissioned_error(root: ET.Element) -> bool:
-    """Return whether a Trading API XML failure indicates a decommissioned call."""
-    for error in root.findall("e:Errors", namespaces=NS):
+def classify_trading_xml_error(root: ET.Element) -> str:
+    """Classify a Trading API XML failure into an explicit failure category.
+
+    Distinguishes rate limits, auth failures, malformed XML requests (ErrorCode 5),
+    confirmed API retirement/decommissioning, ambiguous unsupported-call errors
+    (ErrorCode 2 without retirement markers), transient server errors, and generic
+    API errors so malformed requests or transient glitches never permanently disable
+    working capabilities.
+    """
+    if _rate_limit_error(root):
+        return "rate_limit"
+    if _auth_like_error(root):
+        return "auth"
+
+    errors = root.findall("e:Errors", namespaces=NS)
+    # 1. Malformed XML / parse error (ErrorCode 5) must never trigger decommission.
+    for error in errors:
         code = _text(error, "e:ErrorCode")
-        if code in {"2", "5"}:
-            return True
-        fields = [
-            _text(error, "e:ShortMessage"),
-            _text(error, "e:LongMessage"),
-        ]
-        haystack = " ".join(value for value in fields if value).lower()
-        if any(marker in haystack for marker in _DECOMMISSIONED_MARKERS):
-            return True
-    return False
+        haystack = " ".join(
+            value
+            for value in (_text(error, "e:ShortMessage"), _text(error, "e:LongMessage"))
+            if value
+        ).lower()
+        if code == "5" or any(marker in haystack for marker in _MALFORMED_XML_MARKERS):
+            return "malformed_request"
+
+    # 2. Confirmed operation retirement / decommissioning.
+    for error in errors:
+        haystack = " ".join(
+            value
+            for value in (_text(error, "e:ShortMessage"), _text(error, "e:LongMessage"))
+            if value
+        ).lower()
+        if any(marker in haystack for marker in _CONFIRMED_DECOMMISSIONED_MARKERS):
+            return "decommissioned"
+
+    # 3. Unsupported API call (ErrorCode 2) may be invalid header/request or retired verb.
+    for error in errors:
+        code = _text(error, "e:ErrorCode")
+        haystack = " ".join(
+            value
+            for value in (_text(error, "e:ShortMessage"), _text(error, "e:LongMessage"))
+            if value
+        ).lower()
+        if code == "2" or any(
+            marker in haystack for marker in _UNSUPPORTED_OPERATION_MARKERS
+        ):
+            return "unsupported_operation"
+
+    # 4. Transient server-side XML failures.
+    for error in errors:
+        code = _text(error, "e:ErrorCode")
+        haystack = " ".join(
+            value
+            for value in (_text(error, "e:ShortMessage"), _text(error, "e:LongMessage"))
+            if value
+        ).lower()
+        if code in _TRANSIENT_XML_ERROR_CODES or any(
+            marker in haystack for marker in _TRANSIENT_XML_MARKERS
+        ):
+            return "transient"
+
+    return "api_error"
+
+
+def _decommissioned_error(root: ET.Element) -> bool:
+    """Return whether a Trading API XML failure indicates confirmed decommissioning."""
+    return classify_trading_xml_error(root) == "decommissioned"
 
 
 def _sanitize_warning_text(value: str | None) -> str | None:

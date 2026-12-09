@@ -93,6 +93,18 @@
           "manual_authorization": "Enable only if your Home Assistant instance cannot receive automatic browser OAuth redirects."
         }
       },
+      "reauth_partial_grant": {
+        "title": "Confirm partial eBay API grant",
+        "description": "eBay granted only a subset of the requested OAuth scopes.\n\nEffective mode: **{target_mode}**\nUnavailable capabilities: `{unavailable_capabilities}`\n\n{limitations_summary}\n\nYour existing account identity and previously granted optional REST permissions are preserved. Confirm to apply this limited configuration, or cancel to keep your previous setup unchanged.",
+        "menu_options": {
+          "reauth_confirm_partial_grant": "Apply limited configuration",
+          "reauth_cancel_partial_grant": "Cancel and keep existing setup"
+        },
+        "menu_option_descriptions": {
+          "reauth_confirm_partial_grant": "Commit the granted scopes and adjust options to avoid unavailable capabilities.",
+          "reauth_cancel_partial_grant": "Abort the upgrade and preserve your existing tokens and configuration."
+        }
+      },
       "oauth": {
         "title": "Authorize eBay manually",
         "description": "Manual authorization is intended only when the automatic browser callback does not complete.\n\n1. Open the consent URL below.\n2. Sign into the regular eBay account you want Home Assistant to monitor.\n3. Approve read-only access.\n4. Paste the complete final callback URL below.\n5. Paste only the authorization code if the full URL is unavailable.\n\nPasting the full callback URL allows Home Assistant to validate OAuth state.\n\nThis consent requests the scopes required for currently enabled features (core buying/selling by default). Enabling optional seller-operation modules later may prompt reauthorization for additional scopes. Disabling a feature stops its API calls but does not revoke granted scopes.\n\n{consent_url}\n\nDetailed guide: {oauth_setup_guide_url}",
@@ -127,6 +139,7 @@
       "invalid_site_id": "Select a supported eBay marketplace.",
       "invalid_state": "The callback URL state does not match this setup session.",
       "modern_capabilities_required": "Select at least one modern capability when using Modern APIs only.",
+      "modern_only_missing_required_capabilities": "Modern APIs only requires the capabilities needed by your enabled Buying/Selling features (watchlist and bidding for Buying; listings for Selling).",
       "required": "This field is required.",
       "unsupported_scope_retry": "eBay rejected one or more requested scopes or denied consent. Uncheck any unsupported capability below (such as buyer watchlist/bidding) and retry authorization."
     },
@@ -137,9 +150,11 @@
       "already_configured": "An eBay integration entry is already configured with these credentials.",
       "cannot_connect": "Could not connect to eBay or verify the authenticated account.",
       "insufficient_scopes": "The granted eBay OAuth scopes are insufficient for the requested mode. Your existing credentials and configuration were preserved.",
+      "missing_existing_permissions": "The new OAuth grant did not include permissions required by your already enabled optional REST modules. Your existing credentials and configuration were preserved.",
       "oauth_failed": "Could not authorize with eBay.",
       "oauth_timeout": "Timed out while authorizing with eBay.",
       "oauth_unauthorized": "eBay rejected the OAuth credentials. Confirm your App ID, Cert ID, and RuName belong to the selected environment.",
+      "partial_grant_cancelled": "Partial-grant upgrade was cancelled. Your existing credentials and configuration were preserved.",
       "user_rejected_authorize": "Authorization was rejected: {error}",
       "wrong_account": "The reauthorized eBay account does not match this configured entry."
     }
@@ -320,6 +335,7 @@
       "invalid_auth_mode": "Select a supported API authorization mode.",
       "legacy_mode_conflicts_with_modern_api": "Compatibility mode cannot be combined with 'Prefer modern eBay APIs'. Switch authorization mode to Modern API upgrade or Modern APIs only.",
       "modern_capabilities_required": "Select at least one modern capability when using Modern APIs only.",
+      "modern_only_missing_required_capabilities": "Modern APIs only requires the capabilities needed by your enabled Buying/Selling features (watchlist and bidding for Buying; listings for Selling).",
       "modern_only_requires_modern_api": "Modern APIs only authorization requires 'Prefer modern eBay APIs' to remain enabled.",
       "required": "This field is required.",
       "invalid_price_target": "Enter a nonnegative amount and a currency code for a pinned item.",

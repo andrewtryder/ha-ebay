@@ -619,7 +619,7 @@ async def test_unsupported_buyer_scope_retry_and_partial_grant_loop_prevention(
         "custom_components.ebay.config_flow.async_verify_authenticated_account",
         AsyncMock(return_value=dual_identity),
     ):
-        res = await flow.async_oauth_create_entry(
+        partial_menu = await flow.async_oauth_create_entry(
             {
                 "auth_implementation": f"{DOMAIN}:{ENV_PRODUCTION}:v130-client-id",
                 "token": {
@@ -630,6 +630,15 @@ async def test_unsupported_buyer_scope_retry_and_partial_grant_loop_prevention(
                 },
             }
         )
+    # Must present limitations to user BEFORE committing partial grant.
+    assert partial_menu["type"] == "menu"
+    assert partial_menu["step_id"] == "reauth_partial_grant"
+    assert (
+        "offers" in partial_menu["description_placeholders"]["unavailable_capabilities"]
+    )
+    assert entry.data["token"]["refresh_token"] == "legacy-refresh-token"
+
+    res = await flow.async_step_reauth_confirm_partial_grant()
     assert res["type"] == "abort"
     assert res["reason"] == "reauth_successful"
     # Narrowed to granted capabilities -> zero missing scope reauth loop!
@@ -637,6 +646,65 @@ async def test_unsupported_buyer_scope_retry_and_partial_grant_loop_prevention(
     assert (
         missing_scopes_for_options(entry.data[CONF_OAUTH_SCOPES], entry.options) == {}
     )
+
+    # Cancelling partial-grant confirmation preserves original state untouched.
+    cancel_entry = MockConfigEntry(
+        domain=DOMAIN,
+        entry_id="v130_retry_cancel",
+        unique_id="production:EIAS-LEGACY-1",
+        version=5,
+        data=_v130_entry_data(),
+        options={**DEFAULT_OPTIONS, CONF_AUTH_MODE: AUTH_MODE_LEGACY},
+    )
+    cancel_entry.add_to_hass(hass)
+    cancel_flow = EbayConfigFlow()
+    cancel_flow.hass = hass
+    cancel_flow.context = {
+        "source": config_entries.SOURCE_REAUTH,
+        "entry_id": cancel_entry.entry_id,
+    }
+    cancel_flow._get_reauth_entry = lambda: cancel_entry  # type: ignore[method-assign]
+    cancel_flow._data = {
+        CONF_ENVIRONMENT: ENV_PRODUCTION,
+        CONF_CLIENT_ID: "v130-client-id",
+        CONF_CLIENT_SECRET: "v130-client-secret",
+        CONF_RUNAME: "v130-Test-Runame-PRD-123",
+        CONF_SITE_ID: "0",
+        CONF_AUTH_MODE: AUTH_MODE_DUAL,
+        CONF_MODERN_CAPABILITIES: [
+            MODERN_CAPABILITY_LISTINGS,
+            MODERN_CAPABILITY_OFFERS,
+        ],
+    }
+    cancel_flow._requested_scopes = join_scopes(
+        [
+            CORE_SCOPE,
+            SCOPE_IDENTITY_READONLY,
+            SCOPE_SELL_LISTING_READ,
+            SCOPE_SELL_OFFER_READ,
+        ]
+    )
+    with patch(
+        "custom_components.ebay.config_flow.async_verify_authenticated_account",
+        AsyncMock(return_value=dual_identity),
+    ):
+        menu_2 = await cancel_flow.async_oauth_create_entry(
+            {
+                "auth_implementation": f"{DOMAIN}:{ENV_PRODUCTION}:v130-client-id",
+                "token": {
+                    "access_token": "new-tok",
+                    "refresh_token": "new-ref",
+                    "expires_in": 7200,
+                    "scope": partial_granted,
+                },
+            }
+        )
+    assert menu_2["step_id"] == "reauth_partial_grant"
+    abort_cancel = await cancel_flow.async_step_reauth_cancel_partial_grant()
+    assert abort_cancel["type"] == "abort"
+    assert abort_cancel["reason"] == "partial_grant_cancelled"
+    assert cancel_entry.data["token"]["refresh_token"] == "legacy-refresh-token"
+    assert cancel_entry.options[CONF_AUTH_MODE] == AUTH_MODE_LEGACY
 
 
 async def test_reauth_aborts_and_cancel_preserve_credentials_and_options(
@@ -1133,7 +1201,7 @@ async def test_xml_decommissioned_selling_and_zero_xml_identity_guard() -> None:
     err_xml = ET.fromstring(
         '<GetMyeBaySellingResponse xmlns="urn:ebay:apis:eBLBaseComponents">'
         "<Ack>Failure</Ack>"
-        "<Errors><ErrorCode>2</ErrorCode><ShortMessage>Unsupported verb</ShortMessage></Errors>"
+        "<Errors><ErrorCode>2</ErrorCode><ShortMessage>API call has been decommissioned</ShortMessage></Errors>"
         "</GetMyeBaySellingResponse>"
     )
     assert _decommissioned_error(err_xml) is True
@@ -1337,14 +1405,14 @@ async def test_guided_upgrade_validation_and_http_410_decommission_branches(
     assert manual_next["type"] == "form"
     assert manual_next["step_id"] == "manual"
 
-    # 4. Real _async_call_trading_api_once HTTP 410 & XML ErrorCode 2 decommission detection
+    # 4. Real _async_call_trading_api_once HTTP 410 & confirmed retirement XML detection
     for resp_status, resp_body in (
         (410, ""),
         (
             200,
             '<GetMyeBayBuyingResponse xmlns="urn:ebay:apis:eBLBaseComponents">'
             "<Ack>Failure</Ack>"
-            "<Errors><ErrorCode>2</ErrorCode><ShortMessage>Unsupported verb</ShortMessage></Errors>"
+            "<Errors><ErrorCode>2</ErrorCode><ShortMessage>GetMyeBayBuying has been retired</ShortMessage></Errors>"
             "</GetMyeBayBuyingResponse>",
         ),
     ):
@@ -1382,3 +1450,933 @@ async def test_guided_upgrade_validation_and_http_410_decommission_branches(
             environment=ENV_PRODUCTION,
             site_id="0",
         )
+
+
+async def test_trading_error_classification_never_permanently_disables_on_malformed_xml(
+    hass: HomeAssistant,
+) -> None:
+    """ErrorCode 5 and bare ErrorCode 2 must not permanently disable working Trading capabilities."""
+    import xml.etree.ElementTree as ET
+
+    from custom_components.ebay.clients.errors import EbayApiError, EbayAuthError
+    from custom_components.ebay.parsers.xml import (
+        _decommissioned_error,
+        classify_trading_xml_error,
+    )
+
+    xml_code_5 = ET.fromstring(
+        '<GetMyeBaySellingResponse xmlns="urn:ebay:apis:eBLBaseComponents">'
+        "<Ack>Failure</Ack>"
+        "<Errors><ErrorCode>5</ErrorCode><ShortMessage>XML parse error</ShortMessage>"
+        "<LongMessage>XML Error Text: malformed tag</LongMessage></Errors>"
+        "</GetMyeBaySellingResponse>"
+    )
+    assert classify_trading_xml_error(xml_code_5) == "malformed_request"
+    assert _decommissioned_error(xml_code_5) is False
+
+    xml_code_2_bare = ET.fromstring(
+        '<GetMyeBaySellingResponse xmlns="urn:ebay:apis:eBLBaseComponents">'
+        "<Ack>Failure</Ack>"
+        "<Errors><ErrorCode>2</ErrorCode><ShortMessage>Unsupported API call</ShortMessage></Errors>"
+        "</GetMyeBaySellingResponse>"
+    )
+    assert classify_trading_xml_error(xml_code_2_bare) == "unsupported_operation"
+    assert _decommissioned_error(xml_code_2_bare) is False
+
+    xml_code_2_retired = ET.fromstring(
+        '<GetMyeBaySellingResponse xmlns="urn:ebay:apis:eBLBaseComponents">'
+        "<Ack>Failure</Ack>"
+        "<Errors><ErrorCode>2</ErrorCode><ShortMessage>API call has been decommissioned</ShortMessage></Errors>"
+        "</GetMyeBaySellingResponse>"
+    )
+    assert classify_trading_xml_error(xml_code_2_retired) == "decommissioned"
+    assert _decommissioned_error(xml_code_2_retired) is True
+
+    xml_transient = ET.fromstring(
+        '<GetMyeBaySellingResponse xmlns="urn:ebay:apis:eBLBaseComponents">'
+        "<Ack>Failure</Ack>"
+        "<Errors><ErrorCode>10007</ErrorCode><ShortMessage>Internal error</ShortMessage></Errors>"
+        "</GetMyeBaySellingResponse>"
+    )
+    assert classify_trading_xml_error(xml_transient) == "transient"
+
+    xml_auth = ET.fromstring(
+        '<GetMyeBaySellingResponse xmlns="urn:ebay:apis:eBLBaseComponents">'
+        "<Ack>Failure</Ack>"
+        "<Errors><ErrorCode>931</ErrorCode><ShortMessage>Auth token invalid</ShortMessage></Errors>"
+        "</GetMyeBaySellingResponse>"
+    )
+    assert classify_trading_xml_error(xml_auth) == "auth"
+
+    # 1. Malformed XML (ErrorCode 5) raises EbayApiError(400), never caches denial, and next valid call succeeds.
+    success_xml = (
+        '<GetMyeBaySellingResponse xmlns="urn:ebay:apis:eBLBaseComponents">'
+        "<Ack>Success</Ack><ActiveList><PaginationResult><TotalNumberOfPages>1</TotalNumberOfPages></PaginationResult></ActiveList>"
+        "</GetMyeBaySellingResponse>"
+    )
+    err5_xml = (
+        '<GetMyeBaySellingResponse xmlns="urn:ebay:apis:eBLBaseComponents">'
+        "<Ack>Failure</Ack>"
+        "<Errors><ErrorCode>5</ErrorCode><ShortMessage>XML parse error</ShortMessage></Errors>"
+        "</GetMyeBaySellingResponse>"
+    )
+    err2_bare_xml = (
+        '<GetMyeBaySellingResponse xmlns="urn:ebay:apis:eBLBaseComponents">'
+        "<Ack>Failure</Ack>"
+        "<Errors><ErrorCode>2</ErrorCode><ShortMessage>Unsupported API call</ShortMessage></Errors>"
+        "</GetMyeBaySellingResponse>"
+    )
+
+    def _mock_post(bodies: list[str]) -> MagicMock:
+        ctxs = []
+        for body in bodies:
+            resp = MagicMock(status=200, headers={}, text=AsyncMock(return_value=body))
+            ctxs.append(
+                MagicMock(
+                    __aenter__=AsyncMock(return_value=resp),
+                    __aexit__=AsyncMock(return_value=None),
+                )
+            )
+        sess = MagicMock()
+        sess.post = MagicMock(side_effect=ctxs)
+        return sess
+
+    client5 = EbayApiClient(
+        _mock_post([err5_xml, success_xml]),
+        environment=ENV_PRODUCTION,
+        client_id="cid-err5",
+        client_secret="sec",
+        runame="runame",
+        refresh_token="ref",
+        site_id="0",
+    )
+    client5._access_token = "tok"
+    client5._access_token_expires_at = datetime.now(timezone.utc) + timedelta(hours=1)
+
+    with pytest.raises(EbayApiError) as exc_info:
+        await client5._async_call_trading_api_once(
+            "GetMyeBaySelling", "<GetMyeBaySellingRequest/>"
+        )
+    assert exc_info.value.status == 400
+    assert not isinstance(exc_info.value, EbayTradingOperationUnavailableError)
+    assert not client5.capability_cache.is_denied(
+        "trading:GetMyeBaySelling", environment=ENV_PRODUCTION, site_id="0"
+    )
+    root_ok = await client5._async_call_trading_api_once(
+        "GetMyeBaySelling", "<GetMyeBaySellingRequest/>"
+    )
+    assert root_ok.findtext("{urn:ebay:apis:eBLBaseComponents}Ack") == "Success"
+
+    # 2. Bare ErrorCode 2 degrades one poll via permanent=False without caching denial, and next poll recovers.
+    client2 = EbayApiClient(
+        _mock_post([err2_bare_xml, success_xml]),
+        environment=ENV_PRODUCTION,
+        client_id="cid-err2",
+        client_secret="sec",
+        runame="runame",
+        refresh_token="ref",
+        site_id="0",
+    )
+    client2._access_token = "tok"
+    client2._access_token_expires_at = datetime.now(timezone.utc) + timedelta(hours=1)
+    client2._fetch_buying_pages = AsyncMock(return_value=({}, {}, False, False))
+    client2.async_fetch_sold_unsold_classification = AsyncMock(
+        return_value=({}, 0, 0, False)
+    )
+    client2._fetch_seller_list_views = AsyncMock(return_value=({}, False))
+    client2._fetch_legacy_best_offers_into = AsyncMock()
+    previous = _sample_legacy_payload()
+
+    payload_degraded = await client2.async_fetch_data(
+        buying_enabled=True,
+        selling_enabled=True,
+        analytics_enabled=False,
+        auth_mode=AUTH_MODE_LEGACY,
+        ending_soon_threshold_seconds=3600,
+        granted_scopes=CORE_SCOPE,
+        sections={SECTION_BUYING, SECTION_SELLING},
+        previous=previous,
+    )
+    assert "selling_trading_unavailable" in payload_degraded["partial_failures"]
+    assert not client2.capability_cache.is_denied(
+        "trading:GetMyeBaySelling", environment=ENV_PRODUCTION, site_id="0"
+    )
+
+    payload_recovered = await client2.async_fetch_data(
+        buying_enabled=True,
+        selling_enabled=True,
+        analytics_enabled=False,
+        auth_mode=AUTH_MODE_LEGACY,
+        ending_soon_threshold_seconds=3600,
+        granted_scopes=CORE_SCOPE,
+        sections={SECTION_BUYING, SECTION_SELLING},
+        previous=payload_degraded,
+    )
+    assert payload_recovered["section_providers"]["selling"] == "trading_xml"
+    assert "selling_trading_unavailable" not in payload_recovered["partial_failures"]
+
+    # 3. Auth XML ErrorCode 931 raises EbayAuthError without marking denial.
+    client_auth = EbayApiClient(
+        _mock_post(
+            [
+                '<GetMyeBaySellingResponse xmlns="urn:ebay:apis:eBLBaseComponents">'
+                "<Ack>Failure</Ack><Errors><ErrorCode>931</ErrorCode></Errors>"
+                "</GetMyeBaySellingResponse>"
+            ]
+        ),
+        environment=ENV_PRODUCTION,
+        client_id="cid-auth",
+        client_secret="sec",
+        runame="runame",
+        refresh_token="ref",
+        site_id="0",
+    )
+    client_auth._access_token = "tok"
+    client_auth._access_token_expires_at = datetime.now(timezone.utc) + timedelta(
+        hours=1
+    )
+    with pytest.raises(EbayAuthError):
+        await client_auth._async_call_trading_api_once(
+            "GetMyeBaySelling", "<GetMyeBaySellingRequest/>"
+        )
+    assert not client_auth.capability_cache.is_denied(
+        "trading:GetMyeBaySelling", environment=ENV_PRODUCTION, site_id="0"
+    )
+
+
+async def test_partial_grant_preserves_rest_permissions_and_blocks_incomplete_modern_only(
+    hass: HomeAssistant,
+) -> None:
+    """Partial grants cannot drop optional REST scopes, force incomplete modern_only, or auto-promote legacy."""
+    # 1. Options flow & adjust_capabilities reject modern_only missing required enabled capabilities.
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        entry_id="partial_guard_1",
+        unique_id="production:EIAS-LEGACY-1",
+        version=5,
+        data=_v130_entry_data(),
+        options=_v130_options(),
+    )
+    entry.add_to_hass(hass)
+
+    opt_flow = EbayOptionsFlow(entry)
+    opt_flow.hass = hass
+    bad_opt = await opt_flow.async_step_api_authorization(
+        {
+            CONF_AUTH_MODE: AUTH_MODE_MODERN_ONLY,
+            CONF_MODERN_CAPABILITIES: [
+                MODERN_CAPABILITY_LISTINGS
+            ],  # missing buying watchlist/bidding
+        }
+    )
+    assert bad_opt["errors"] == {
+        CONF_MODERN_CAPABILITIES: "modern_only_missing_required_capabilities"
+    }
+    bad_gen = await opt_flow.async_step_general(
+        {
+            CONF_POLL_INTERVAL: 15,
+            CONF_AUTH_MODE: AUTH_MODE_MODERN_ONLY,
+            CONF_MODERN_API_ENABLED: True,
+            CONF_MODERN_CAPABILITIES: [MODERN_CAPABILITY_LISTINGS],
+        }
+    )
+    assert bad_gen["errors"] == {
+        CONF_MODERN_CAPABILITIES: "modern_only_missing_required_capabilities"
+    }
+
+    adj_flow = EbayConfigFlow()
+    adj_flow.hass = hass
+    adj_flow.context = {
+        "source": config_entries.SOURCE_REAUTH,
+        "entry_id": entry.entry_id,
+    }
+    adj_flow._get_reauth_entry = lambda: entry  # type: ignore[method-assign]
+    bad_adj = await adj_flow.async_step_adjust_capabilities(
+        {
+            CONF_AUTH_MODE: AUTH_MODE_MODERN_ONLY,
+            CONF_MODERN_CAPABILITIES: [MODERN_CAPABILITY_LISTINGS],
+        }
+    )
+    assert bad_adj["errors"] == {
+        CONF_MODERN_CAPABILITIES: "modern_only_missing_required_capabilities"
+    }
+
+    dual_identity = AccountIdentity(
+        environment=ENV_PRODUCTION,
+        client_id="v130-client-id",
+        account_id="EIAS-LEGACY-1",
+        identifier_type=AccountIdentifierType.EIASTOKEN,
+        username="legacy_seller",
+        binding_state=AccountBindingState.VERIFIED,
+        provenance=AccountIdentityProvenance.DUAL_VERIFIED,
+        eias_token="EIAS-LEGACY-1",
+        modern_user_id="MOD-USER-99",
+    )
+
+    # 2. Dropping an already-enabled optional REST permission (e.g. sell.analytics.readonly) aborts safely.
+    drop_rest_flow = EbayConfigFlow()
+    drop_rest_flow.hass = hass
+    drop_rest_flow.context = {
+        "source": config_entries.SOURCE_REAUTH,
+        "entry_id": entry.entry_id,
+    }
+    drop_rest_flow._get_reauth_entry = lambda: entry  # type: ignore[method-assign]
+    drop_rest_flow._data = {
+        CONF_ENVIRONMENT: ENV_PRODUCTION,
+        CONF_CLIENT_ID: "v130-client-id",
+        CONF_CLIENT_SECRET: "v130-client-secret",
+        CONF_RUNAME: "v130-Test-Runame-PRD-123",
+        CONF_SITE_ID: "0",
+        CONF_AUTH_MODE: AUTH_MODE_DUAL,
+    }
+    drop_rest_flow._requested_scopes = join_scopes(
+        [
+            CORE_SCOPE,
+            SCOPE_IDENTITY_READONLY,
+            SCOPE_SELL_LISTING_READ,
+            SCOPE_ANALYTICS_READONLY,
+            SCOPE_FULFILLMENT_READONLY,
+        ]
+    )
+    with patch(
+        "custom_components.ebay.config_flow.async_verify_authenticated_account",
+        AsyncMock(return_value=dual_identity),
+    ):
+        drop_res = await drop_rest_flow.async_oauth_create_entry(
+            {
+                "auth_implementation": f"{DOMAIN}:{ENV_PRODUCTION}:v130-client-id",
+                "token": {
+                    "access_token": "tok-drop",
+                    "refresh_token": "ref-drop",
+                    "expires_in": 7200,
+                    "scope": join_scopes(
+                        [
+                            CORE_SCOPE,
+                            SCOPE_IDENTITY_READONLY,
+                            SCOPE_SELL_LISTING_READ,
+                            SCOPE_FULFILLMENT_READONLY,
+                        ]
+                    ),
+                },
+            }
+        )
+    assert drop_res["type"] == "abort"
+    assert drop_res["reason"] == "missing_existing_permissions"
+    assert entry.data["token"]["refresh_token"] == "legacy-refresh-token"
+    assert SCOPE_ANALYTICS_READONLY in entry.data[CONF_OAUTH_SCOPES]
+
+    # 3. Reauth requesting modern_only when eBay omits buyer scopes downgrades to dual via confirmation menu.
+    mod_flow = EbayConfigFlow()
+    mod_flow.hass = hass
+    mod_flow.context = {
+        "source": config_entries.SOURCE_REAUTH,
+        "entry_id": entry.entry_id,
+    }
+    mod_flow._get_reauth_entry = lambda: entry  # type: ignore[method-assign]
+    mod_flow._data = {
+        CONF_ENVIRONMENT: ENV_PRODUCTION,
+        CONF_CLIENT_ID: "v130-client-id",
+        CONF_CLIENT_SECRET: "v130-client-secret",
+        CONF_RUNAME: "v130-Test-Runame-PRD-123",
+        CONF_SITE_ID: "0",
+        CONF_AUTH_MODE: AUTH_MODE_MODERN_ONLY,
+    }
+    mod_flow._requested_scopes = join_scopes(
+        [
+            CORE_SCOPE,
+            SCOPE_IDENTITY_READONLY,
+            SCOPE_BUY_WATCHLIST_READ,
+            SCOPE_BUY_AUCTION_READ,
+            SCOPE_SELL_LISTING_READ,
+            SCOPE_ANALYTICS_READONLY,
+            SCOPE_FULFILLMENT_READONLY,
+            SCOPE_PAYMENT_DISPUTE,
+        ]
+    )
+    with patch(
+        "custom_components.ebay.config_flow.async_verify_authenticated_account",
+        AsyncMock(return_value=dual_identity),
+    ):
+        mod_menu = await mod_flow.async_oauth_create_entry(
+            {
+                "auth_implementation": f"{DOMAIN}:{ENV_PRODUCTION}:v130-client-id",
+                "token": {
+                    "access_token": "tok-mod",
+                    "refresh_token": "ref-mod",
+                    "expires_in": 7200,
+                    "scope": join_scopes(
+                        [
+                            CORE_SCOPE,
+                            SCOPE_IDENTITY_READONLY,
+                            SCOPE_SELL_LISTING_READ,
+                            SCOPE_ANALYTICS_READONLY,
+                            SCOPE_FULFILLMENT_READONLY,
+                            SCOPE_PAYMENT_DISPUTE,
+                        ]
+                    ),
+                },
+            }
+        )
+    assert mod_menu["step_id"] == "reauth_partial_grant"
+    assert (
+        "Modern-only mode was not activated"
+        in mod_menu["description_placeholders"]["limitations_summary"]
+    )
+    confirmed = await mod_flow.async_step_reauth_confirm_partial_grant()
+    assert confirmed["reason"] == "reauth_successful"
+    assert entry.options[CONF_AUTH_MODE] == AUTH_MODE_DUAL
+    assert entry.data[CONF_AUTH_MODE] == AUTH_MODE_DUAL
+
+    # 4. Legacy entry reauth without modern request does NOT auto-activate modern providers.
+    leg_entry = MockConfigEntry(
+        domain=DOMAIN,
+        entry_id="legacy_no_autopromo",
+        unique_id="production:EIAS-LEGACY-1",
+        version=5,
+        data=_v130_entry_data(),
+        options={**DEFAULT_OPTIONS, CONF_AUTH_MODE: AUTH_MODE_LEGACY},
+    )
+    leg_entry.add_to_hass(hass)
+    leg_flow = EbayConfigFlow()
+    leg_flow.hass = hass
+    leg_flow.context = {
+        "source": config_entries.SOURCE_REAUTH,
+        "entry_id": leg_entry.entry_id,
+    }
+    leg_flow._get_reauth_entry = lambda: leg_entry  # type: ignore[method-assign]
+    leg_flow._data = {
+        CONF_ENVIRONMENT: ENV_PRODUCTION,
+        CONF_CLIENT_ID: "v130-client-id",
+        CONF_CLIENT_SECRET: "v130-client-secret",
+        CONF_RUNAME: "v130-Test-Runame-PRD-123",
+        CONF_SITE_ID: "0",
+    }
+    leg_flow._requested_scopes = CORE_SCOPE
+    with patch(
+        "custom_components.ebay.config_flow.async_verify_authenticated_account",
+        AsyncMock(return_value=dual_identity),
+    ):
+        leg_res = await leg_flow.async_oauth_create_entry(
+            {
+                "auth_implementation": f"{DOMAIN}:{ENV_PRODUCTION}:v130-client-id",
+                "token": {
+                    "access_token": "tok-leg",
+                    "refresh_token": "ref-leg",
+                    "expires_in": 7200,
+                    "scope": join_scopes(
+                        [CORE_SCOPE, SCOPE_IDENTITY_READONLY, SCOPE_SELL_LISTING_READ]
+                    ),
+                },
+            }
+        )
+    assert leg_res["reason"] == "reauth_successful"
+    assert leg_entry.data.get(CONF_AUTH_MODE) != AUTH_MODE_DUAL
+    assert leg_entry.options[CONF_AUTH_MODE] == AUTH_MODE_LEGACY
+
+
+async def test_cumulative_operation_budgets_shared_keyset_and_distinct_quotas() -> None:
+    """Cumulative hourly/daily per-operation budgets enforce shared-keyset and distinct quotas."""
+    from custom_components.ebay.clients.errors import (
+        EbayApiError,
+        EbayGraphQLRateLimitError,
+        EbayPartialFailure,
+    )
+    from custom_components.ebay.clients.resilience import (
+        DEFAULT_OPERATION_BUDGETS,
+        OperationBudgetLimit,
+        RateLimitTracker,
+    )
+
+    # Verify distinct official-aligned operation ceilings
+    assert DEFAULT_OPERATION_BUDGETS["analytics.traffic_report"].daily_limit == 80
+    assert DEFAULT_OPERATION_BUDGETS["seller_standards.profile"].daily_limit == 80
+    assert DEFAULT_OPERATION_BUDGETS["seller_standards.metric"].daily_limit == 320
+    assert DEFAULT_OPERATION_BUDGETS["fulfillment"].daily_limit == 80000
+    assert DEFAULT_OPERATION_BUDGETS["browse.get_item"].daily_limit == 4000
+    assert DEFAULT_OPERATION_BUDGETS["graphql:ListingDetails"].daily_limit == 4000
+    assert (
+        DEFAULT_OPERATION_BUDGETS["graphql:ActiveListingsTelemetry"].hourly_limit == 400
+    )
+    assert DEFAULT_OPERATION_BUDGETS["trading"].daily_limit == 4000
+
+    # Shared tracker across two accounts using the same user-owned client_id
+    shared_tracker = RateLimitTracker(
+        operation_budgets={
+            "graphql:ActiveListingsTelemetry": OperationBudgetLimit(
+                daily_limit=3, hourly_limit=2
+            ),
+            "browse.get_item": OperationBudgetLimit(daily_limit=3, hourly_limit=2),
+            "analytics.traffic_report": OperationBudgetLimit(
+                daily_limit=2, hourly_limit=2
+            ),
+            "trading": OperationBudgetLimit(daily_limit=3, hourly_limit=2),
+            "fulfillment": OperationBudgetLimit(daily_limit=100, hourly_limit=50),
+        }
+    )
+
+    gql_ok = MagicMock(
+        status=200,
+        headers={},
+        json=AsyncMock(
+            return_value={
+                "data": {
+                    "sellerListingSearch": {
+                        "activeListings": {
+                            "__typename": "SellerListings",
+                            "listings": [],
+                            "pagination": {"nextCursor": None},
+                        }
+                    }
+                }
+            }
+        ),
+    )
+    gql_500 = MagicMock(status=500, headers={}, json=AsyncMock(return_value={}))
+    sess_shared = MagicMock()
+    sess_shared.post = MagicMock(
+        side_effect=[
+            MagicMock(
+                __aenter__=AsyncMock(return_value=gql_500),
+                __aexit__=AsyncMock(return_value=None),
+            ),
+            MagicMock(
+                __aenter__=AsyncMock(return_value=gql_ok),
+                __aexit__=AsyncMock(return_value=None),
+            ),
+        ]
+    )
+
+    acct_a = EbayApiClient(
+        sess_shared,
+        environment=ENV_PRODUCTION,
+        client_id="shared-keyset-1",
+        client_secret="sec-a",
+        runame="runame-a",
+        refresh_token="ref-a",
+        site_id="0",
+        rate_limit_tracker=shared_tracker,
+    )
+    acct_a._access_token = "tok-a"
+    acct_a._access_token_expires_at = datetime.now(timezone.utc) + timedelta(hours=1)
+    # 1 retry (2 HTTP POSTs) consumes the hourly limit=2 for ActiveListingsTelemetry!
+    await acct_a.async_fetch_modern_selling_listings()
+
+    from custom_components.ebay.clients.graphql import ListingQuery
+
+    acct_b = EbayApiClient(
+        MagicMock(),
+        environment=ENV_PRODUCTION,
+        client_id="shared-keyset-1",
+        client_secret="sec-b",
+        runame="runame-b",
+        refresh_token="ref-b",
+        site_id="0",
+        rate_limit_tracker=shared_tracker,
+    )
+    acct_b._access_token = "tok-b"
+    acct_b._access_token_expires_at = datetime.now(timezone.utc) + timedelta(hours=1)
+    # High-level listing fetcher stops pagination cleanly without hitting the network.
+    items_b, trunc_b = await acct_b.async_fetch_modern_selling_listings()
+    assert items_b == {}
+    assert trunc_b is True
+    acct_b._session.post.assert_not_called()
+    # Direct GraphQL query enforces the shared cumulative budget explicitly.
+    with pytest.raises(EbayGraphQLRateLimitError, match="hourly_budget_exceeded"):
+        await acct_b._async_graphql_query(ListingQuery.ACTIVE_TELEMETRY, {})
+
+    # Different user-owned client_id remains strictly isolated.
+    sess_other = MagicMock()
+    sess_other.post = MagicMock(
+        return_value=MagicMock(
+            __aenter__=AsyncMock(return_value=gql_ok),
+            __aexit__=AsyncMock(return_value=None),
+        )
+    )
+    acct_other = EbayApiClient(
+        sess_other,
+        environment=ENV_PRODUCTION,
+        client_id="other-keyset-2",
+        client_secret="sec-c",
+        runame="runame-c",
+        refresh_token="ref-c",
+        site_id="0",
+        rate_limit_tracker=shared_tracker,
+    )
+    acct_other._access_token = "tok-c"
+    acct_other._access_token_expires_at = datetime.now(timezone.utc) + timedelta(
+        hours=1
+    )
+    await acct_other.async_fetch_modern_selling_listings()
+
+    # REST Browse & Analytics enforce their own independent budgets, while fulfillment stays high.
+    rest_ok = MagicMock(
+        status=200, headers={}, text=AsyncMock(return_value='{"orders": []}')
+    )
+    sess_rest = MagicMock()
+    sess_rest.get = MagicMock(
+        return_value=MagicMock(
+            __aenter__=AsyncMock(return_value=rest_ok),
+            __aexit__=AsyncMock(return_value=None),
+        )
+    )
+    acct_a._session = sess_rest
+    await acct_a.async_fetch_browse_item_summary("v1|100|0")
+    await acct_a.async_fetch_browse_item_summary("v1|101|0")
+    with pytest.raises(EbayPartialFailure):
+        await acct_a.async_fetch_browse_item_summary("v1|102|0")
+    # Fulfillment bucket is unaffected by Browse exhaustion.
+    orders_summary, _ = await acct_a.async_fetch_orders()
+    assert isinstance(orders_summary, dict)
+
+    # Trading XML enforces cumulative budget on shared keyset.
+    xml_ok = MagicMock(
+        status=200,
+        headers={},
+        text=AsyncMock(
+            return_value='<GetMyeBayBuyingResponse xmlns="urn:ebay:apis:eBLBaseComponents"><Ack>Success</Ack></GetMyeBayBuyingResponse>'
+        ),
+    )
+    sess_xml = MagicMock()
+    sess_xml.post = MagicMock(
+        return_value=MagicMock(
+            __aenter__=AsyncMock(return_value=xml_ok),
+            __aexit__=AsyncMock(return_value=None),
+        )
+    )
+    acct_a._session = sess_xml
+    await acct_a._async_call_trading_api_once(
+        "GetMyeBayBuying", "<GetMyeBayBuyingRequest/>"
+    )
+    await acct_a._async_call_trading_api_once(
+        "GetMyeBayBuying", "<GetMyeBayBuyingRequest/>"
+    )
+    with pytest.raises(EbayApiError) as exc_tr:
+        await acct_a._async_call_trading_api_once(
+            "GetMyeBayBuying", "<GetMyeBayBuyingRequest/>"
+        )
+    assert exc_tr.value.status == 429
+
+    # Diagnostics reports sanitized budget_usage without leaking client_id/secrets.
+    diag = acct_a.get_rate_limiting_diagnostics()
+    assert "budget_usage" in diag
+    assert diag["budget_usage"]["graphql:ActiveListingsTelemetry"]["hourly_used"] == 2
+    assert "shared-keyset-1" not in str(diag)
+
+
+async def test_telemetry_questions_not_substituted_for_unanswered_and_browse_retained(
+    hass: HomeAssistant,
+) -> None:
+    """unansweredQuestions.count is kept separate from questions; lifetime views stay separate."""
+    from custom_components.ebay.coordinator import EbayDataUpdateCoordinator
+    from custom_components.ebay.parsers.modern_items import (
+        normalize_modern_selling_listing,
+    )
+
+    future_end = (datetime.now(timezone.utc) + timedelta(hours=6)).strftime(
+        "%Y-%m-%dT%H:%M:%S.000Z"
+    )
+    item = normalize_modern_selling_listing(
+        {
+            "listingId": "777000777",
+            "sellerProduct": {"title": "Telemetry Item", "images": []},
+            "unansweredQuestions": {"count": 3},
+            "listingTerms": {
+                "listingFormat": "FIXED_PRICE",
+                "totalQuantityAvailable": 2,
+                "lifecycleTerms": {
+                    "listingStatus": "ACTIVE",
+                    "scheduledEndAt": future_end,
+                },
+            },
+            "items": [
+                {
+                    "itemId": "777000777",
+                    "itemTerms": {
+                        "availability": {"quantityAvailable": 2, "quantitySold": 0},
+                        "pricingTerms": {
+                            "fixedPrice": {
+                                "original": {"value": "30.00", "currency": "USD"}
+                            }
+                        },
+                    },
+                }
+            ],
+        }
+    )
+    assert item is not None
+    assert item["questions"] is None
+    assert item["unanswered_questions"] == 3
+    assert item["views"] is None
+    assert item["analytics_views_30d"] is None
+
+    from custom_components.ebay.parsers.payload import summarize_payload
+
+    summary = summarize_payload(
+        {},
+        {},
+        {"777000777": item},
+        3600,
+        section_providers={"selling": "graphql", "views": "unavailable"},
+    )
+    assert summary["items_with_questions"] == []
+    assert summary["selling_total_views"] is None
+
+    # question_received must not fire when questions remains None.
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        entry_id="telemetry_events_1",
+        unique_id="production:EIAS-LEGACY-1",
+        version=5,
+        data=_v130_entry_data(),
+        options={**DEFAULT_OPTIONS, CONF_AUTH_MODE: AUTH_MODE_MODERN_ONLY},
+    )
+    coordinator = EbayDataUpdateCoordinator(
+        hass, entry, MagicMock(), dict(entry.options)
+    )
+    emitted: list[str] = []
+    coordinator.register_event_callback(
+        "selling", lambda etype, _data: emitted.append(etype)
+    )
+    p1 = _sample_legacy_payload()
+    p1["section_providers"]["selling"] = "graphql"
+    p1["selling"]["222000222"]["questions"] = None
+    p2 = _sample_legacy_payload()
+    p2["section_providers"]["selling"] = "graphql"
+    p2["selling"]["222000222"]["questions"] = None
+    p2["selling"]["222000222"]["unanswered_questions"] = 3
+    coordinator._detect_transition_events(p1, p2)
+    assert "question_received" not in emitted
+
+
+async def test_budget_tracker_windows_and_partial_grant_edge_branches(
+    hass: HomeAssistant,
+) -> None:
+    """Cover daily/hourly pruning, bucket resolution, and partial-grant edge guards."""
+    from custom_components.ebay.clients.resilience import (
+        OperationBudgetLimit,
+        RateLimitTracker,
+        rest_budget_bucket,
+    )
+    from custom_components.ebay.clients.scopes import (
+        SCOPE_FEEDBACK,
+        lost_enabled_rest_module_scopes,
+        missing_required_modern_capabilities,
+    )
+    from custom_components.ebay.const import (
+        CONF_FEEDBACK_ENABLED,
+        CONF_SELLING_ENABLED,
+    )
+
+    assert rest_budget_bucket("identity.get_user", "feedback") == "identity"
+    assert rest_budget_bucket("trading.get_user", "feedback") == "trading"
+    assert rest_budget_bucket(None, "unknown_cat") == "unknown_cat"
+    assert missing_required_modern_capabilities({}, None) == []
+
+    lost_none = lost_enabled_rest_module_scopes(
+        {
+            CONF_ANALYTICS_ENABLED: True,
+            CONF_SELLING_ENABLED: False,
+            CONF_FULFILLMENT_ENABLED: True,
+        },
+        None,
+        {CORE_SCOPE},
+    )
+    assert CONF_ANALYTICS_ENABLED not in lost_none
+    assert CONF_FULFILLMENT_ENABLED in lost_none
+
+    tracker = RateLimitTracker(
+        operation_budgets={
+            "analytics.traffic_report": OperationBudgetLimit(
+                daily_limit=3, hourly_limit=2
+            )
+        }
+    )
+    assert tracker.can_consume_budget("analytics.traffic_report", "k1", cost=0) is True
+    assert tracker.try_consume_budget("analytics.traffic_report", "k1", cost=0) == (
+        True,
+        None,
+    )
+    assert tracker.can_consume_budget("unmapped_bucket", "k1") is True
+    assert tracker.try_consume_budget("unmapped_bucket", "k1") == (True, None)
+
+    t0 = 100000.0
+    assert tracker.try_consume_budget("analytics.traffic_report", "k1", now=t0) == (
+        True,
+        None,
+    )
+    assert tracker.try_consume_budget("analytics.traffic_report", "k1", now=t0 + 1) == (
+        True,
+        None,
+    )
+    assert tracker.try_consume_budget("analytics.traffic_report", "k1", now=t0 + 2) == (
+        False,
+        "hourly_budget_exceeded",
+    )
+    # 2 hours later: hourly resets, 3rd daily succeeds, 4th hits daily_budget_exceeded
+    assert tracker.try_consume_budget(
+        "analytics.traffic_report", "k1", now=t0 + 7200
+    ) == (True, None)
+    assert tracker.try_consume_budget(
+        "analytics.traffic_report", "k1", now=t0 + 7201
+    ) == (False, "daily_budget_exceeded")
+    # 25 hours later: 24h window prunes completely
+    assert (
+        tracker.can_consume_budget("analytics.traffic_report", "k1", now=t0 + 94000)
+        is True
+    )
+    assert tracker.budget_usage_snapshot("k1", now=t0 + 94000) == {}
+
+    # Partial-grant edge branches in EbayConfigFlow
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        entry_id="partial_edge_1",
+        unique_id="production:EIAS-LEGACY-1",
+        version=5,
+        data=_v130_entry_data(),
+        options={
+            **_v130_options(),
+            CONF_PENDING_OPTIONS: None,
+        },
+    )
+    entry.add_to_hass(hass)
+    dual_identity = AccountIdentity(
+        environment=ENV_PRODUCTION,
+        client_id="v130-client-id",
+        account_id="EIAS-LEGACY-1",
+        identifier_type=AccountIdentifierType.EIASTOKEN,
+        username="legacy_seller",
+        binding_state=AccountBindingState.VERIFIED,
+        provenance=AccountIdentityProvenance.DUAL_VERIFIED,
+        eias_token="EIAS-LEGACY-1",
+        modern_user_id="MOD-USER-99",
+    )
+
+    # 1. Missing commit in reauth_partial_grant / confirm_partial_grant aborts cleanly
+    empty_flow = EbayConfigFlow()
+    empty_flow.hass = hass
+    empty_flow.context = {
+        "source": config_entries.SOURCE_REAUTH,
+        "entry_id": entry.entry_id,
+    }
+    empty_flow._get_reauth_entry = lambda: entry  # type: ignore[method-assign]
+    r_none1 = await empty_flow.async_step_reauth_partial_grant()
+    assert r_none1["reason"] == "cannot_connect"
+    r_none2 = await empty_flow.async_step_reauth_confirm_partial_grant()
+    assert r_none2["reason"] == "cannot_connect"
+
+    # 2. Legacy mode missing CORE_SCOPE or Dual mode missing required caps without CORE_SCOPE abort
+    for mode_arg, granted_arg in (
+        (
+            AUTH_MODE_LEGACY,
+            join_scopes([SCOPE_IDENTITY_READONLY, SCOPE_SELL_LISTING_READ]),
+        ),
+        (
+            AUTH_MODE_DUAL,
+            join_scopes([SCOPE_IDENTITY_READONLY, SCOPE_SELL_LISTING_READ]),
+        ),
+    ):
+        bad_flow = EbayConfigFlow()
+        bad_flow.hass = hass
+        bad_flow.context = {
+            "source": config_entries.SOURCE_REAUTH,
+            "entry_id": entry.entry_id,
+        }
+        bad_flow._get_reauth_entry = lambda: entry  # type: ignore[method-assign]
+        bad_flow._data = {
+            CONF_ENVIRONMENT: ENV_PRODUCTION,
+            CONF_CLIENT_ID: "v130-client-id",
+            CONF_CLIENT_SECRET: "v130-client-secret",
+            CONF_RUNAME: "v130-Test-Runame-PRD-123",
+            CONF_SITE_ID: "0",
+            CONF_AUTH_MODE: mode_arg,
+        }
+        bad_flow._requested_scopes = granted_arg
+        bad_res = await bad_flow.async_oauth_create_entry(
+            {
+                "auth_implementation": f"{DOMAIN}:{ENV_PRODUCTION}:v130-client-id",
+                "token": {
+                    "access_token": "tok",
+                    "refresh_token": "ref",
+                    "expires_in": 7200,
+                    "scope": granted_arg,
+                },
+            }
+        )
+        assert bad_res["reason"] == "insufficient_scopes"
+
+    # 3. Browse unavailable + unavailable newly enabled module -> shown in partial grant, kept False on confirm
+    hass.config_entries.async_update_entry(
+        entry,
+        data={
+            **_v130_entry_data(),
+            CONF_PENDING_OPTIONS: {
+                **_v130_options(),
+                CONF_AUTH_MODE: AUTH_MODE_MODERN_ONLY,
+                CONF_BROWSE_ENRICHMENT_ENABLED: True,
+                CONF_FEEDBACK_ENABLED: True,
+            },
+        },
+    )
+    all_req_caps_scopes = join_scopes(
+        [
+            CORE_SCOPE,
+            SCOPE_IDENTITY_READONLY,
+            SCOPE_BUY_WATCHLIST_READ,
+            SCOPE_BUY_AUCTION_READ,
+            SCOPE_SELL_LISTING_READ,
+            SCOPE_ANALYTICS_READONLY,
+            SCOPE_FULFILLMENT_READONLY,
+            SCOPE_PAYMENT_DISPUTE,
+            SCOPE_FEEDBACK,
+        ]
+    )
+    granted_without_core_or_feedback = join_scopes(
+        [
+            SCOPE_IDENTITY_READONLY,
+            SCOPE_BUY_WATCHLIST_READ,
+            SCOPE_BUY_AUCTION_READ,
+            SCOPE_SELL_LISTING_READ,
+            SCOPE_ANALYTICS_READONLY,
+            SCOPE_FULFILLMENT_READONLY,
+            SCOPE_PAYMENT_DISPUTE,
+        ]
+    )
+    mod_edge_flow = EbayConfigFlow()
+    mod_edge_flow.hass = hass
+    mod_edge_flow.context = {
+        "source": config_entries.SOURCE_REAUTH,
+        "entry_id": entry.entry_id,
+    }
+    mod_edge_flow._get_reauth_entry = lambda: entry  # type: ignore[method-assign]
+    mod_edge_flow._data = {
+        CONF_ENVIRONMENT: ENV_PRODUCTION,
+        CONF_CLIENT_ID: "v130-client-id",
+        CONF_CLIENT_SECRET: "v130-client-secret",
+        CONF_RUNAME: "v130-Test-Runame-PRD-123",
+        CONF_SITE_ID: "0",
+        CONF_AUTH_MODE: AUTH_MODE_MODERN_ONLY,
+    }
+    mod_edge_flow._requested_scopes = all_req_caps_scopes
+    with patch(
+        "custom_components.ebay.config_flow.async_verify_authenticated_account",
+        AsyncMock(return_value=dual_identity),
+    ):
+        edge_menu = await mod_edge_flow.async_oauth_create_entry(
+            {
+                "auth_implementation": f"{DOMAIN}:{ENV_PRODUCTION}:v130-client-id",
+                "token": {
+                    "access_token": "tok-edge",
+                    "refresh_token": "ref-edge",
+                    "expires_in": 7200,
+                    "scope": granted_without_core_or_feedback,
+                },
+            }
+        )
+    assert edge_menu["step_id"] == "reauth_partial_grant"
+    summary_text = edge_menu["description_placeholders"]["limitations_summary"]
+    assert "REST Browse buyer enrichment is unavailable" in summary_text
+    assert "feedback_enabled" in summary_text
+    edge_done = await mod_edge_flow.async_step_reauth_confirm_partial_grant()
+    assert edge_done["reason"] == "reauth_successful"
+    assert entry.options[CONF_FEEDBACK_ENABLED] is False
+    assert entry.options[CONF_BROWSE_ENRICHMENT_ENABLED] is False

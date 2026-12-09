@@ -152,34 +152,35 @@ Per eBay Developers Program documentation (check live usage per keyset via eBay'
 | **REST Commerce (`identity`, `feedback`, `message`)** | **5,000 calls/day** | `identity` is cached per client; `feedback` runs hourly; `message` runs at `2 * poll_interval`. |
 | **Legacy Trading XML (`/ws/api.dll`)** | **5,000 calls/day** (keyset-level) | Used only in `legacy` / `dual` compatibility mode; zero calls in `modern_only` mode. |
 
-### Worst-Case Daily Request Consumption (Per Account & Multi-Account)
+### Worst-Case Daily & Hourly Request Consumption (Per Account & Multi-Account)
 
-Let $P$ be scheduled polls/day (`48` at default `30 min`, `288` at minimum `5 min`). Auction ending-soon notifications are driven by local Home Assistant UTC timers (`async_track_point_in_utc_time`), **not** an expedited sub-minute polling loop; manual refreshes are throttled by `MANUAL_REFRESH_COOLDOWN_SECONDS = 60` (at most `1` burst/min). Transient `5xx` retries are capped at `3` attempts (`max_retries = 2`), while `429` and `403` perform **0** retries. GraphQL + Browse calls share an aggregate per-refresh ceiling of `_MAX_MODERN_REQUESTS_PER_REFRESH = 60`.
+Let $P$ be scheduled polls/day (`48` at default `30 min`, `288` at minimum `5 min`). Auction ending-soon notifications are driven by local Home Assistant UTC timers (`async_track_point_in_utc_time`), **not** an expedited sub-minute polling loop; manual refreshes are throttled by `MANUAL_REFRESH_COOLDOWN_SECONDS = 60` (at most `1` burst/min). Transient `5xx` retries are capped at `3` attempts (`max_retries = 2`), while `429` and `403` perform **0** retries. GraphQL + Browse calls share an aggregate per-refresh ceiling of `_MAX_MODERN_REQUESTS_PER_REFRESH = 60`, AND `RateLimitTracker` enforces **cumulative sliding-window hourly and daily per-operation budgets** (`DEFAULT_OPERATION_BUDGETS`) shared across all Home Assistant accounts configured under the same user-owned `client_id` keyset (including retries and manual refreshes):
 
-| Operation / Section | Cadence | Typical Calls / Refresh | Worst-Case Calls / Refresh (Full Pagination / Cap) | Typical / Day (30m) | Worst-Case / Day (30m, 1 Acct) | Worst-Case / Day (5m, 1 Acct) |
-|---|---|---|---|---|---|---|
-| `ActiveListingsTelemetry` | Every poll | 1 | `<=20` pages (`_PAGE_SIZE=100`) | 48 | 960 (3x retry: 2,880) | 5,760 (exceeds 5k if >100 items rotate pages) |
-| `ListingDetails` (`sellerListings`) | Only on missing inline projection | 0 | `<=25` (`_MAX_DETAIL_CALLS_PER_POLL=25`, 300s cache) | 0 | 1,200 | 7,200 (capped by `_MAX_MODERN_REQUESTS_PER_REFRESH=60`) |
-| `EndedListingsTelemetry`, `SellerOrders`, `SellerCommitments` | Every 6h (`4/day`) or listing end | 1 each | `<=20` pages each (`<=60` aggregate) | 4 each | ~80 each | ~80 each (+ listing-end triggers) |
-| `SellerNegotiationHistory` | Every poll | 1 | `<=20` pages (`_OFFER_PAGE_SIZE=50`) | 48 | 960 | 5,760 (if >50 active offers) |
-| `UserWatchList` | Every poll | 1 | `<=20` pages (`_PAGE_SIZE=100`) | 48 | 960 | 5,760 (if >100 watched) |
-| `UserBiddingActivity` | Every poll | 1 | `<=20` pages (`_BIDDING_PAGE_SIZE=20`) | 48 | 960 | 5,760 (if >20 active bids) |
-| `CurrentUser` (GraphQL) | Onboarding / reauth only | 0 | 0 steady-state | 0 | 0 | 0 |
-| REST Browse `getItem` | Every poll (buyer items, uncached) | 0–20 (cached 300s) | `<=20` (`_BROWSE_BUDGET_PER_REFRESH=20`) | 0–960 | 960 | 5,760 (if 20 items expire cache every 5m) |
-| REST Identity `getUser` | First feedback lookup + auth | 0–1 (cached) | 1 | ~1 | ~1 | ~1 |
-| REST Analytics `traffic_report` | Every 6h (`4/day`) | 1 / 100 active items | `ceil(items / 100)` x 4/day | 4 | 4–20 (<=500 items) | 4–20 (fixed 6h schedule) |
-| REST Seller Standards | Daily (`1/day`) | 3 (`profile` + 2 `metric`) | 3 | 3 | 3 | 3 |
-| REST Fulfillment (`order` + `disputes`) | Every poll | 3 | `2 * 10 + 5 = 25` | 144 | 1,200 | 7,200 (well under 100k/day) |
-| REST Feedback | Hourly (`24/day`) | 3 | `1 + 4 + 1 = 6` | 72 | 144 | 144 |
-| REST Messages | `2 * poll_interval` | 1 | 5 (`CONVERSATIONS_MAX_PAGES=5`) | 24 | 120 | 720 |
-| REST Account `privilege` | Every 6h (`4/day`) | 1 | 1 | 4 | 4 | 4 |
-| REST Finances | Hourly (`24/day`) | 10 | 10 | 240 | 240 | 240 |
+| Operation / Section | Cadence | Enforced Local Ceiling (Shared Keyset) | Worst-Case Uncapped Theoretical (5m) | Enforced Max / Day (All Intervals, Incl. Retries & Multi-Account) | Official Baseline Reference |
+|---|---|---|---|---|---|
+| `ActiveListingsTelemetry` | Every poll | `400/hr`, `4,000/day` | 5,760 (20 pages x 288) | **<=4,000/day** (`<=400/hr`) | 5,000/day (~10%/hr) |
+| `ListingDetails` (`sellerListings`) | Only on missing inline projection | `400/hr`, `4,000/day` (+ 25/poll, 300s cache) | 7,200 (25 x 288) | **<=4,000/day** (`<=400/hr`) | 5,000/day (~10%/hr) |
+| `EndedListingsTelemetry`, `SellerOrders`, `SellerCommitments` | Every 6h (`4/day`) or listing end | `400/hr`, `4,000/day` each | ~80 each (+ triggers) | **<=4,000/day** (`<=400/hr`) each | 5,000/day (~10%/hr) |
+| `SellerNegotiationHistory` | Every poll | `400/hr`, `4,000/day` | 5,760 (20 pages x 288) | **<=4,000/day** (`<=400/hr`) | 5,000/day (~10%/hr) |
+| `UserWatchList` | Every poll | `400/hr`, `4,000/day` | 5,760 (20 pages x 288) | **<=4,000/day** (`<=400/hr`) | 5,000/day (~10%/hr) |
+| `UserBiddingActivity` | Every poll | `400/hr`, `4,000/day` | 5,760 (20 pages x 288) | **<=4,000/day** (`<=400/hr`) | 5,000/day (~10%/hr) |
+| `CurrentUser` (GraphQL) | Onboarding / reauth only | `400/hr`, `4,000/day` | 0 steady-state | **<=4,000/day** (`<=400/hr`) | 5,000/day |
+| REST Browse `getItem` | Every poll (buyer items, uncached) | `400/hr`, `4,000/day` (+ 20/refresh, 300s cache) | 5,760 (20 x 288) | **<=4,000/day** (`<=400/hr`) | 5,000/day |
+| REST Identity `getUser` | First feedback lookup + auth | `400/hr`, `4,000/day` (cached) | ~1 | **<=4,000/day** (`<=400/hr`) | 5,000/day |
+| REST Analytics `traffic_report` | Every 6h (`4/day`) | `20/hr`, `80/day` | 4–20 (+ manual bursts) | **<=80/day** (`<=20/hr`) | 100/day |
+| REST Seller Standards (`profile` / `metric`) | Daily (`1/day`) | `profile`: `20/hr`, `80/day`; `metric`: `60/hr`, `320/day` | 3 | **<=80/day** (`profile`), **<=320/day** (`metric`) | 100/day (`profile`), 400/day (`metric`) |
+| REST Fulfillment (`order` + `disputes`) | Every poll | `8,000/hr`, `80,000/day` | 7,200 | **<=80,000/day** (`<=8,000/hr`) | 100,000/day |
+| REST Feedback | Hourly (`24/day`) | `400/hr`, `4,000/day` | 144 | **<=4,000/day** (`<=400/hr`) | 5,000/day |
+| REST Messages | `2 * poll_interval` | `400/hr`, `4,000/day` | 720 | **<=4,000/day** (`<=400/hr`) | 5,000/day |
+| REST Account `privilege` | Every 6h (`4/day`) | `2,000/hr`, `20,000/day` | 4 | **<=20,000/day** (`<=2,000/hr`) | 25,000/day |
+| REST Finances | Hourly (`24/day`) | `1,200/hr`, `12,000/day` | 240 | **<=12,000/day** (`<=1,200/hr`) | 15,000/day |
+| Legacy Trading XML (`/ws/api.dll`) | `legacy` / `dual` only | `400/hr`, `4,000/day` (keyset-wide) | 5,760+ (20 pages x 288) | **<=4,000/day** (`<=400/hr`) | 5,000/day |
 
 ### Key Takeaways & Multi-Account Recommendations
 
-1. **Multi-Account Scaling**: With $N$ configured eBay accounts sharing one user-owned keyset, daily consumption scales linearly ($N \times \text{per-account}$). At the default `30 min` poll interval, a typical account uses ~48 calls/day per core GraphQL operation — leaving comfortable headroom for `5+` accounts on a single keyset.
-2. **Tightest Quota — Sell Analytics (`traffic_report`, 100/day)**: Because `traffic_report` runs every 6 hours (`4/day`) at 100 items/batch, `1` account with `<=2,500` active listings uses at most `100` calls/day. Accounts with very large inventories, frequent manual `Refresh analytics` button presses, or `>=3` active selling accounts on one keyset should keep manual analytics refreshes infrequent or request an eBay Application Growth Check.
-3. **Aggressive `5 min` Polling (`288/day`)**: With `5 min` polling and multiple accounts (or >20 active bids / uncached Browse enrichment), individual GraphQL operations or Browse `getItem` can approach `5,000/day`. Use `>=15–30 min` when monitoring multiple accounts or large lists on a default keyset.
+1. **Multi-Account Scaling**: Because `RateLimitTracker` is keyed per `(environment, sha256(client_id)[:12])` in `hass.data[DOMAIN]["rate_limit_trackers"]`, multiple Home Assistant accounts sharing one user-owned developer keyset share cumulative hourly and daily budgets automatically while preserving strict bring-your-own-developer-key isolation across distinct keysets. At the default `30 min` poll interval, a typical account uses ~48 calls/day per core operation — leaving comfortable headroom for `5+` accounts on a single keyset.
+2. **Tightest Quota — Sell Analytics (`traffic_report`, 100/day)**: Because `traffic_report` runs every 6 hours (`4/day`) at 100 items/batch and is locally capped at `80/day` (`20/hr`), `1` account with `<=2,000` active listings or multiple accounts sharing one keyset will fail fast locally as a partial failure rather than burning through eBay's 100/day quota.
+3. **Aggressive `5 min` Polling (`288/day`)**: Even at `5 min` polling with 20-page pagination, uncached Browse enrichment, or `ListingDetails` fallbacks, the per-operation sliding-window ceilings (`400/hr`, `4,000/day`) prevent exhausting default 5,000/day quotas (including retries and manual refreshes). Use `>=15–30 min` when monitoring multiple accounts or large lists on a default keyset so pagination does not hit local hourly/daily caps.
 4. **Transitional Dual Fallback Cost**: In `dual` mode, a permanent `HTTP 403` / `FORBIDDEN` entitlement denial is cached in `ApiCapabilityCache` per `(environment, site_id, operation)` — so an unentitled GraphQL operation is probed **at most once** per client lifecycle/restart rather than every poll.
 
 ---

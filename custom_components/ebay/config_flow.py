@@ -44,6 +44,9 @@ from .clients.scopes import (
     has_core_scope,
     has_modern_core_scopes,
     infer_auth_mode,
+    lost_enabled_rest_module_scopes,
+    missing_required_modern_capabilities,
+    module_scopes,
     normalize_modern_capabilities,
     parse_scope_set,
     resolve_granted_scopes,
@@ -58,6 +61,7 @@ from .const import (
     CONF_ACCOUNT_ID,
     CONF_ACCOUNT_IDENTITY,
     CONF_ACCOUNT_USERNAME,
+    CONF_ANALYTICS_ENABLED,
     CONF_AUTH_MODE,
     CONF_BROWSE_ENRICHMENT_ENABLED,
     CONF_BUYING_ENABLED,
@@ -107,6 +111,7 @@ class EbayConfigFlow(config_entry_oauth2_flow.AbstractOAuth2FlowHandler, domain=
         self._oauth_mode = OAUTH_MODE_CALLBACK
         self._requested_scopes = CORE_SCOPE
         self._retry_error: str | None = None
+        self._pending_reauth_commit: dict[str, Any] | None = None
 
     @property
     def logger(self) -> logging.Logger:
@@ -241,39 +246,97 @@ class EbayConfigFlow(config_entry_oauth2_flow.AbstractOAuth2FlowHandler, domain=
         # Authenticate and verify account identity with the freshly obtained access token
         access_token = token.get("access_token", "")
         granted_scopes_str = entry_data[CONF_OAUTH_SCOPES]
+        granted_set = parse_scope_set(granted_scopes_str)
         granted_legacy = has_core_scope(granted_scopes_str)
         granted_modern = has_modern_core_scopes(granted_scopes_str)
         requested_mode = self._data.get(CONF_AUTH_MODE)
-        if requested_mode is None and self.source == config_entries.SOURCE_REAUTH:
+        target_opts: dict[str, Any] = dict(DEFAULT_OPTIONS)
+        existing_opts: dict[str, Any] = dict(DEFAULT_OPTIONS)
+        if self.source == config_entries.SOURCE_REAUTH:
             reauth_entry = self._get_reauth_entry()
+            raw_existing_opts = getattr(reauth_entry, "options", None)
+            if isinstance(raw_existing_opts, Mapping):
+                existing_opts.update(raw_existing_opts)
             pending_opts = reauth_entry.data.get(CONF_PENDING_OPTIONS)
-            if (
-                isinstance(pending_opts, Mapping)
-                and pending_opts.get(CONF_AUTH_MODE) in AUTH_MODES
-            ):
-                requested_mode = pending_opts.get(CONF_AUTH_MODE)
+            if isinstance(pending_opts, Mapping):
+                target_opts.update(pending_opts)
             else:
-                requested_mode = (getattr(reauth_entry, "options", {}) or {}).get(
-                    CONF_AUTH_MODE
-                ) or reauth_entry.data.get(CONF_AUTH_MODE)
+                target_opts.update(existing_opts)
+            if requested_mode is None:
+                if (
+                    isinstance(pending_opts, Mapping)
+                    and pending_opts.get(CONF_AUTH_MODE) in AUTH_MODES
+                ):
+                    requested_mode = pending_opts.get(CONF_AUTH_MODE)
+                else:
+                    requested_mode = (
+                        raw_existing_opts.get(CONF_AUTH_MODE)
+                        if isinstance(raw_existing_opts, Mapping)
+                        else None
+                    ) or reauth_entry.data.get(CONF_AUTH_MODE)
+        if CONF_BROWSE_ENRICHMENT_ENABLED in self._data:
+            target_opts[CONF_BROWSE_ENRICHMENT_ENABLED] = bool(
+                self._data[CONF_BROWSE_ENRICHMENT_ENABLED]
+            )
+        if CONF_MODERN_CAPABILITIES in self._data:
+            target_opts[CONF_MODERN_CAPABILITIES] = self._data[CONF_MODERN_CAPABILITIES]
+
+        granted_caps = [
+            cap
+            for cap, scope in MODERN_CAPABILITY_SCOPES.items()
+            if scope in granted_set
+        ]
+        missing_req_modern = missing_required_modern_capabilities(
+            target_opts, granted_caps
+        )
+        downgraded_from_modern_only = False
+
         if not granted_legacy and not granted_modern:
             self._clear_pending_options_on_reauth_entry()
             return self.async_abort(reason="insufficient_scopes")
-        if requested_mode == AUTH_MODE_MODERN_ONLY and not granted_modern:
+
+        if requested_mode == AUTH_MODE_MODERN_ONLY:
+            if not granted_modern:
+                self._clear_pending_options_on_reauth_entry()
+                return self.async_abort(reason="insufficient_scopes")
+            if missing_req_modern:
+                if self.source != config_entries.SOURCE_REAUTH:
+                    return self.async_abort(reason="insufficient_scopes")
+                if not granted_legacy:
+                    self._clear_pending_options_on_reauth_entry()
+                    return self.async_abort(reason="insufficient_scopes")
+                downgraded_from_modern_only = True
+                effective_auth_mode = AUTH_MODE_DUAL
+            else:
+                effective_auth_mode = AUTH_MODE_MODERN_ONLY
+        elif requested_mode == AUTH_MODE_LEGACY:
+            if not granted_legacy:
+                self._clear_pending_options_on_reauth_entry()
+                return self.async_abort(reason="insufficient_scopes")
+            effective_auth_mode = AUTH_MODE_LEGACY
+        elif requested_mode == AUTH_MODE_DUAL:
+            if granted_legacy and granted_modern:
+                effective_auth_mode = AUTH_MODE_DUAL
+            elif granted_legacy:
+                effective_auth_mode = AUTH_MODE_LEGACY
+            elif not missing_req_modern:
+                effective_auth_mode = AUTH_MODE_MODERN_ONLY
+            else:
+                self._clear_pending_options_on_reauth_entry()
+                return self.async_abort(reason="insufficient_scopes")
+        elif granted_legacy:
+            # Never auto-activate production-unverified modern providers when not requested.
+            effective_auth_mode = AUTH_MODE_LEGACY
+        elif granted_modern and not missing_req_modern:
+            effective_auth_mode = AUTH_MODE_MODERN_ONLY
+        else:
             self._clear_pending_options_on_reauth_entry()
             return self.async_abort(reason="insufficient_scopes")
-        if requested_mode == AUTH_MODE_MODERN_ONLY and granted_modern:
-            effective_auth_mode = AUTH_MODE_MODERN_ONLY
-        elif not granted_legacy and granted_modern:
-            effective_auth_mode = AUTH_MODE_MODERN_ONLY
-        elif granted_legacy and granted_modern:
-            effective_auth_mode = AUTH_MODE_DUAL
-        elif granted_legacy:
-            effective_auth_mode = AUTH_MODE_LEGACY
-        else:
-            effective_auth_mode = str(requested_mode or AUTH_MODE_LEGACY)
+
         if CONF_AUTH_MODE in self._data or effective_auth_mode != AUTH_MODE_LEGACY:
             entry_data[CONF_AUTH_MODE] = effective_auth_mode
+        else:
+            entry_data.pop(CONF_AUTH_MODE, None)
 
         session = async_get_clientsession(self.hass)
         account_identity = await async_verify_authenticated_account(
@@ -350,6 +413,87 @@ class EbayConfigFlow(config_entry_oauth2_flow.AbstractOAuth2FlowHandler, domain=
                 if is_displayable_username(merged_identity.username)
                 else None
             )
+
+            # A partial grant must never silently drop permissions required by
+            # existing enabled optional REST modules.
+            lost_rest = lost_enabled_rest_module_scopes(
+                existing_opts, entry.data.get(CONF_OAUTH_SCOPES), granted_set
+            )
+            if lost_rest:
+                _LOGGER.warning(
+                    "Reauthorization aborted: partial grant dropped existing optional REST permissions (%s) for entry_id=%s",
+                    ", ".join(sorted(lost_rest)),
+                    entry_id,
+                )
+                self._clear_pending_options_on_reauth_entry()
+                return self.async_abort(reason="missing_existing_permissions")
+
+            requested_scope_set = parse_scope_set(self._requested_scopes)
+            requested_caps = [
+                cap
+                for cap, scope in MODERN_CAPABILITY_SCOPES.items()
+                if scope in requested_scope_set
+            ]
+            if not requested_caps and (
+                requested_mode in (AUTH_MODE_DUAL, AUTH_MODE_MODERN_ONLY)
+                or effective_auth_mode in (AUTH_MODE_DUAL, AUTH_MODE_MODERN_ONLY)
+            ):
+                opt_caps = normalize_modern_capabilities(
+                    target_opts.get(CONF_MODERN_CAPABILITIES)
+                )
+                if opt_caps is not None:
+                    requested_caps = opt_caps
+                else:
+                    requested_caps = [
+                        cap
+                        for cap in ALL_MODERN_CAPABILITIES
+                        if (
+                            cap in ("watchlist", "bidding")
+                            and bool(target_opts.get(CONF_BUYING_ENABLED, True))
+                        )
+                        or (
+                            cap not in ("watchlist", "bidding")
+                            and bool(target_opts.get(CONF_SELLING_ENABLED, True))
+                        )
+                    ]
+
+            unavailable_caps = [
+                cap for cap in requested_caps if cap not in granted_caps
+            ]
+            browse_unavailable = (
+                bool(target_opts.get(CONF_BROWSE_ENRICHMENT_ENABLED))
+                and CORE_SCOPE not in granted_set
+            )
+            unavailable_new_modules = [
+                opt_key
+                for opt_key, req_scopes in module_scopes().items()
+                if not (
+                    opt_key == CONF_ANALYTICS_ENABLED
+                    and not target_opts.get(CONF_SELLING_ENABLED, True)
+                )
+                and bool(target_opts.get(opt_key))
+                and not bool(existing_opts.get(opt_key))
+                and all(scope in requested_scope_set for scope in req_scopes)
+                and any(scope not in granted_set for scope in req_scopes)
+            ]
+
+            if (
+                downgraded_from_modern_only
+                or unavailable_caps
+                or browse_unavailable
+                or unavailable_new_modules
+            ):
+                self._pending_reauth_commit = {
+                    "entry_data": entry_data,
+                    "title": new_title,
+                    "effective_auth_mode": effective_auth_mode,
+                    "downgraded_from_modern_only": downgraded_from_modern_only,
+                    "unavailable_caps": unavailable_caps,
+                    "missing_req_modern": missing_req_modern,
+                    "browse_unavailable": browse_unavailable,
+                    "unavailable_new_modules": unavailable_new_modules,
+                }
+                return await self.async_step_reauth_partial_grant()
 
             return self._finish_reauth(
                 entry_data,
@@ -464,6 +608,7 @@ class EbayConfigFlow(config_entry_oauth2_flow.AbstractOAuth2FlowHandler, domain=
         title: str | None = None,
         *,
         effective_auth_mode: str | None = None,
+        unavailable_new_modules: list[str] | None = None,
     ) -> config_entries.ConfigFlowResult:
         """Update the reauth entry, committing pending options and reconciling partial grants."""
         entry = self._get_reauth_entry()
@@ -496,7 +641,10 @@ class EbayConfigFlow(config_entry_oauth2_flow.AbstractOAuth2FlowHandler, domain=
             for cap, scope in MODERN_CAPABILITY_SCOPES.items()
             if scope in granted_set
         ]
-        existing_opts = dict(getattr(entry, "options", {}) or {})
+        raw_entry_opts = getattr(entry, "options", None)
+        existing_opts = (
+            dict(raw_entry_opts) if isinstance(raw_entry_opts, Mapping) else {}
+        )
         committed: dict[str, Any] | None = (
             dict(pending) if isinstance(pending, Mapping) else None
         )
@@ -508,6 +656,8 @@ class EbayConfigFlow(config_entry_oauth2_flow.AbstractOAuth2FlowHandler, domain=
             committed = dict(existing_opts)
 
         if committed is not None:
+            for opt_key in unavailable_new_modules or ():
+                committed[opt_key] = False
             if CONF_BROWSE_ENRICHMENT_ENABLED in self._data:
                 committed[CONF_BROWSE_ENRICHMENT_ENABLED] = bool(
                     self._data[CONF_BROWSE_ENRICHMENT_ENABLED]
@@ -537,8 +687,91 @@ class EbayConfigFlow(config_entry_oauth2_flow.AbstractOAuth2FlowHandler, domain=
                     and CORE_SCOPE not in granted_set
                 ):
                     committed[CONF_BROWSE_ENRICHMENT_ENABLED] = False
+            elif effective_auth_mode == AUTH_MODE_LEGACY and (
+                CONF_AUTH_MODE in committed or CONF_MODERN_API_ENABLED in committed
+            ):
+                committed[CONF_AUTH_MODE] = AUTH_MODE_LEGACY
+                committed[CONF_MODERN_API_ENABLED] = False
             kwargs["options"] = committed
         return self.async_update_and_abort(entry, **kwargs)
+
+    async def async_step_reauth_partial_grant(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        """Present limitations of a partial OAuth grant before committing reauth."""
+        _ = user_input
+        commit = self._pending_reauth_commit
+        if commit is None:
+            self._clear_pending_options_on_reauth_entry()
+            return self.async_abort(reason="cannot_connect")
+
+        effective_mode = str(commit["effective_auth_mode"])
+        unavailable_caps = list(commit.get("unavailable_caps") or [])
+        missing_req = list(commit.get("missing_req_modern") or [])
+        downgraded = bool(commit.get("downgraded_from_modern_only"))
+        browse_unavail = bool(commit.get("browse_unavailable"))
+        unavail_modules = list(commit.get("unavailable_new_modules") or [])
+
+        limitation_notes: list[str] = []
+        if downgraded:
+            req_text = ", ".join(missing_req) or "required modern capabilities"
+            limitation_notes.append(
+                f"Modern-only mode was not activated because required enabled capabilities ({req_text}) were not granted; falling back to {_AUTH_MODE_LABELS.get(effective_mode, effective_mode)}."
+            )
+        if unavailable_caps:
+            limitation_notes.append(
+                "Unavailable modern capabilities: " + ", ".join(unavailable_caps) + "."
+            )
+        if browse_unavail:
+            limitation_notes.append(
+                "REST Browse buyer enrichment is unavailable without api_scope."
+            )
+        if unavail_modules:
+            limitation_notes.append(
+                "Newly enabled optional modules lacking granted scopes will stay disabled: "
+                + ", ".join(unavail_modules)
+                + "."
+            )
+
+        return self.async_show_menu(
+            step_id="reauth_partial_grant",
+            menu_options=[
+                "reauth_confirm_partial_grant",
+                "reauth_cancel_partial_grant",
+            ],
+            description_placeholders={
+                "target_mode": _AUTH_MODE_LABELS.get(effective_mode, effective_mode),
+                "unavailable_capabilities": ", ".join(unavailable_caps) or "None",
+                "limitations_summary": " ".join(limitation_notes)
+                or "Some requested scopes were not granted.",
+            },
+        )
+
+    async def async_step_reauth_confirm_partial_grant(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        """Commit the verified partial-grant upgrade after user confirmation."""
+        _ = user_input
+        commit = self._pending_reauth_commit
+        self._pending_reauth_commit = None
+        if commit is None:
+            self._clear_pending_options_on_reauth_entry()
+            return self.async_abort(reason="cannot_connect")
+        return self._finish_reauth(
+            commit["entry_data"],
+            title=commit["title"],
+            effective_auth_mode=commit["effective_auth_mode"],
+            unavailable_new_modules=commit.get("unavailable_new_modules"),
+        )
+
+    async def async_step_reauth_cancel_partial_grant(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        """Abort partial-grant upgrade, leaving existing setup untouched."""
+        _ = user_input
+        self._pending_reauth_commit = None
+        self._clear_pending_options_on_reauth_entry()
+        return self.async_abort(reason="partial_grant_cancelled")
 
     async def async_step_reauth(
         self, entry_data: dict[str, Any]
@@ -694,15 +927,16 @@ class EbayConfigFlow(config_entry_oauth2_flow.AbstractOAuth2FlowHandler, domain=
                 )
             if raw_mode not in AUTH_MODES:
                 errors[CONF_AUTH_MODE] = "invalid_auth_mode"
-            elif (
-                raw_mode == AUTH_MODE_MODERN_ONLY
-                and not caps
-                and (
+            elif raw_mode == AUTH_MODE_MODERN_ONLY:
+                if not caps and (
                     bool(opts.get(CONF_BUYING_ENABLED, True))
                     or bool(opts.get(CONF_SELLING_ENABLED, True))
-                )
-            ):
-                errors[CONF_MODERN_CAPABILITIES] = "modern_capabilities_required"
+                ):
+                    errors[CONF_MODERN_CAPABILITIES] = "modern_capabilities_required"
+                elif missing_required_modern_capabilities(opts, caps):
+                    errors[CONF_MODERN_CAPABILITIES] = (
+                        "modern_only_missing_required_capabilities"
+                    )
 
             if not errors:
                 self._data[CONF_AUTH_MODE] = raw_mode

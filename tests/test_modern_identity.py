@@ -25,6 +25,7 @@ from custom_components.ebay.account_identity import (
 )
 from custom_components.ebay.clients.scopes import (
     CORE_SCOPE,
+    SCOPE_BUY_AUCTION_READ,
     SCOPE_BUY_WATCHLIST_READ,
     SCOPE_IDENTITY_READONLY,
     SCOPE_SELL_LISTING_READ,
@@ -496,7 +497,14 @@ def test_modern_only_config_flow_onboarding_and_setup_entry(hass: Any) -> None:
         CONF_SITE_ID: "0",
     }
     flow._requested_scopes = CORE_SCOPE
-    modern_scopes = join_scopes((SCOPE_IDENTITY_READONLY, SCOPE_BUY_WATCHLIST_READ))
+    modern_scopes = join_scopes(
+        (
+            SCOPE_IDENTITY_READONLY,
+            SCOPE_BUY_WATCHLIST_READ,
+            SCOPE_BUY_AUCTION_READ,
+            SCOPE_SELL_LISTING_READ,
+        )
+    )
     modern_identity = AccountIdentity(
         environment="production",
         client_id="app-1",
@@ -531,6 +539,8 @@ def test_modern_only_config_flow_onboarding_and_setup_entry(hass: Any) -> None:
     assert set(result["data"][CONF_OAUTH_SCOPES].split()) == {
         SCOPE_IDENTITY_READONLY,
         SCOPE_BUY_WATCHLIST_READ,
+        SCOPE_BUY_AUCTION_READ,
+        SCOPE_SELL_LISTING_READ,
     }
 
     # Also verify async_setup_entry accepts modern-only scopes without CORE_SCOPE
@@ -704,7 +714,10 @@ def test_modern_only_and_dual_auth_modes_and_impossible_config_guards(
                         "access_token": "acc",
                         "refresh_token": "ref",
                         "expires_in": 7200,
-                        "scope": f"{SCOPE_IDENTITY_READONLY} {SCOPE_BUY_WATCHLIST_READ}",
+                        "scope": (
+                            f"{SCOPE_IDENTITY_READONLY} {SCOPE_BUY_WATCHLIST_READ} "
+                            f"{SCOPE_BUY_AUCTION_READ} {SCOPE_SELL_LISTING_READ}"
+                        ),
                     },
                 }
             )
@@ -713,6 +726,28 @@ def test_modern_only_and_dual_auth_modes_and_impossible_config_guards(
     assert created["data"][CONF_AUTH_MODE] == AUTH_MODE_MODERN_ONLY
     assert created["options"][CONF_AUTH_MODE] == AUTH_MODE_MODERN_ONLY
     assert created["options"][CONF_MODERN_API_ENABLED] is True
+
+    # Partial modern_only setup missing required enabled capabilities aborts with insufficient_scopes
+    partial_flow = EbayConfigFlow()
+    partial_flow.hass = hass
+    partial_flow.context = {"source": "user"}
+    partial_flow._data = dict(flow._data)
+    partial_flow._requested_scopes = flow._requested_scopes
+    partial_created = asyncio.run(
+        partial_flow.async_oauth_create_entry(
+            {
+                "auth_implementation": "ebay:sandbox:cid",
+                "token": {
+                    "access_token": "acc",
+                    "refresh_token": "ref",
+                    "expires_in": 7200,
+                    "scope": f"{SCOPE_IDENTITY_READONLY} {SCOPE_BUY_WATCHLIST_READ}",
+                },
+            }
+        )
+    )
+    assert partial_created["type"] == "abort"
+    assert partial_created["reason"] == "insufficient_scopes"
 
     # 4. Options flow rejects impossible configurations cleanly
     opt_entry = MockConfigEntry(

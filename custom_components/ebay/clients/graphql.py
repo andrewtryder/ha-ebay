@@ -594,19 +594,39 @@ class GraphQLClientMixin:
         """Clear per-refresh request budget state after section refresh."""
         self._modern_refresh_budget = None
 
-    def _consume_modern_request_budget(self, *, browse: bool = False) -> bool:
-        """Consume one request from the active refresh budget, if configured."""
+    def _consume_modern_request_budget(
+        self,
+        *,
+        operation: ListingQuery | None = None,
+        browse: bool = False,
+    ) -> bool:
+        """Consume one request from active refresh and cumulative hourly/daily budgets."""
         budget = getattr(self, "_modern_refresh_budget", None)
-        if not isinstance(budget, dict):
-            return True
-        if budget.get("remaining", 0) <= 0:
-            budget["exhausted"] = True
-            return False
-        if browse and budget.get("browse_remaining", 0) <= 0:
-            return False
-        budget["remaining"] -= 1
-        if browse:
-            budget["browse_remaining"] -= 1
+        if isinstance(budget, dict):
+            if budget.get("remaining", 0) <= 0:
+                budget["exhausted"] = True
+                return False
+            if browse and budget.get("browse_remaining", 0) <= 0:
+                return False
+        tracker = getattr(self, "rate_limit_tracker", None)
+        if tracker is not None and callable(
+            getattr(tracker, "can_consume_budget", None)
+        ):
+            bucket = (
+                "browse.get_item"
+                if browse
+                else (f"graphql:{operation.value}" if operation is not None else None)
+            )
+            if bucket and not tracker.can_consume_budget(
+                bucket, getattr(self, "client_id", None)
+            ):
+                if isinstance(budget, dict):
+                    budget["exhausted"] = True
+                return False
+        if isinstance(budget, dict):
+            budget["remaining"] -= 1
+            if browse:
+                budget["browse_remaining"] -= 1
         return True
 
     def _metadata_cache_dict(self) -> dict[str, tuple[float, dict[str, Any]]]:
@@ -716,6 +736,16 @@ class GraphQLClientMixin:
         accept_lang = getattr(self, "_accept_language", None)
         if accept_lang:
             headers["Accept-Language"] = accept_lang
+        tracker = self.rate_limit_tracker
+        if callable(getattr(tracker, "try_consume_budget", None)):
+            allowed, reason = tracker.try_consume_budget(
+                f"graphql:{operation.value}", getattr(self, "client_id", None)
+            )
+            if not allowed:
+                raise EbayGraphQLRateLimitError(
+                    f"eBay GraphQL local {reason} for {operation.value}",
+                    retry_after=60.0,
+                )
         async with self._session.post(
             self._endpoints.graphql,
             headers=headers,
@@ -813,7 +843,7 @@ class GraphQLClientMixin:
         pagination: dict[str, Any] = {"maxPageSize": _PAGE_SIZE}
         seen_cursors: set[str] = set()
         for page in range(_MAX_PAGES):
-            if not self._consume_modern_request_budget():
+            if not self._consume_modern_request_budget(operation=operation):
                 return listing_ids, True
             data = await self._async_graphql_query(
                 operation, {"input": {"pagination": pagination}}
@@ -913,7 +943,9 @@ class GraphQLClientMixin:
         reported_total: int | None = None
 
         for page in range(_MAX_PAGES):
-            if not self._consume_modern_request_budget():
+            if not self._consume_modern_request_budget(
+                operation=ListingQuery.ACTIVE_TELEMETRY
+            ):
                 truncated = True
                 break
             data = await self._async_graphql_query(
@@ -992,7 +1024,9 @@ class GraphQLClientMixin:
 
             async def _fetch_one(lid: str) -> tuple[str, dict[str, Any] | None]:
                 async with semaphore:
-                    if not self._consume_modern_request_budget():
+                    if not self._consume_modern_request_budget(
+                        operation=ListingQuery.DETAILS
+                    ):
                         return lid, None
                     try:
                         detail = await self.async_fetch_modern_listing(lid)
@@ -1038,7 +1072,9 @@ class GraphQLClientMixin:
         truncated = False
 
         for page in range(_MAX_PAGES):
-            if not self._consume_modern_request_budget():
+            if not self._consume_modern_request_budget(
+                operation=ListingQuery.ENDED_TELEMETRY
+            ):
                 return ended, True
             data = await self._async_graphql_query(
                 ListingQuery.ENDED_TELEMETRY,
@@ -1147,7 +1183,9 @@ class GraphQLClientMixin:
         truncated = False
 
         for _ in range(_MAX_PAGES):
-            if not self._consume_modern_request_budget():
+            if not self._consume_modern_request_budget(
+                operation=ListingQuery.USER_WATCH_LIST
+            ):
                 truncated = True
                 break
             data = await self._async_graphql_query(
@@ -1228,7 +1266,9 @@ class GraphQLClientMixin:
         now = datetime.now(timezone.utc)
 
         for _ in range(_MAX_PAGES):
-            if not self._consume_modern_request_budget():
+            if not self._consume_modern_request_budget(
+                operation=ListingQuery.USER_BIDDING_ACTIVITY
+            ):
                 truncated = True
                 break
             data = await self._async_graphql_query(
@@ -1321,7 +1361,9 @@ class GraphQLClientMixin:
         now = datetime.now(timezone.utc)
 
         for _ in range(_MAX_PAGES):
-            if not self._consume_modern_request_budget():
+            if not self._consume_modern_request_budget(
+                operation=ListingQuery.SELLER_NEGOTIATION_HISTORY
+            ):
                 return counts, True
             data = await self._async_graphql_query(
                 ListingQuery.SELLER_NEGOTIATION_HISTORY,
@@ -1397,7 +1439,9 @@ class GraphQLClientMixin:
         query_input: dict[str, Any] = first_page_input
 
         for _ in range(_MAX_PAGES):
-            if not self._consume_modern_request_budget():
+            if not self._consume_modern_request_budget(
+                operation=ListingQuery.SELLER_ORDERS
+            ):
                 return orders_out, True
             data = await self._async_graphql_query(
                 ListingQuery.SELLER_ORDERS, {"input": query_input}
@@ -1457,7 +1501,9 @@ class GraphQLClientMixin:
         seen_cursors: set[str] = set()
 
         for _ in range(_MAX_PAGES):
-            if not self._consume_modern_request_budget():
+            if not self._consume_modern_request_budget(
+                operation=ListingQuery.SELLER_COMMITMENTS
+            ):
                 return commitments_out, True
             data = await self._async_graphql_query(
                 ListingQuery.SELLER_COMMITMENTS, {"input": query_input}

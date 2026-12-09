@@ -40,6 +40,7 @@ from .resilience import (
     EndpointFamily,
     RateLimitTracker,
     parse_retry_after,
+    rest_budget_bucket,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -214,12 +215,19 @@ class RestClientMixin:
         trading_remaining = tracker.cooldown_remaining(
             EndpointFamily.TRADING, getattr(self, "client_id", None)
         )
-        return {
+        diag: dict[str, Any] = {
             "throttled": (rest_remaining > 0.0 or trading_remaining > 0.0),
             "rest_cooldown_remaining_seconds": round(rest_remaining, 1),
             "trading_cooldown_remaining_seconds": round(trading_remaining, 1),
             "last_retry_count": getattr(self, "_last_retry_count", 0),
         }
+        if callable(getattr(tracker, "budget_usage_snapshot", None)):
+            budget_usage = tracker.budget_usage_snapshot(
+                getattr(self, "client_id", None)
+            )
+            if budget_usage:
+                diag["budget_usage"] = budget_usage
+        return diag
 
     async def async_refresh_access_token(
         self, *, failed_token: str | None = None
@@ -554,6 +562,20 @@ class RestClientMixin:
             headers["Accept-Language"] = language
         if extra_headers:
             headers.update(extra_headers)
+
+        if callable(getattr(tracker, "try_consume_budget", None)):
+            bucket = rest_budget_bucket(op, partial_category)
+            allowed, reason = tracker.try_consume_budget(bucket, client_id)
+            if not allowed:
+                failure = build_api_failure(
+                    op,
+                    url,
+                    429,
+                    {"error": reason or "local_budget_exceeded"},
+                    partial_category,
+                    "transient",
+                )
+                self._raise_partial_failure(partial_category, failure=failure)
 
         try:
             async with self._session.get(

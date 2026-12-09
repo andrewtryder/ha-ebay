@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import json
+from pathlib import Path
 from unittest.mock import patch
+
+import pytest
 
 from custom_components.ebay.account_identity import (
     AccountBindingState,
@@ -348,7 +351,11 @@ def test_parity_cli_auth_validation_and_live_orchestration(
                         "active_offers",
                         "views",
                     ],
-                    "approved_waivers": ["seller_watchers", "lifetime_views"],
+                    "approved_waivers": [
+                        "seller_watchers",
+                        "seller_questions",
+                        "lifetime_views",
+                    ],
                     "no_browse": False,
                     "allow_production": False,
                     "access_token": "live-secret-access",
@@ -374,6 +381,7 @@ def test_parity_cli_auth_validation_and_live_orchestration(
     assert report["operation_statuses"]["views"] == ParityStatus.PASS.value
     assert report["retirement_readiness"]["xml_retirement_ready"] is True
     assert report["retirement_readiness"]["approved_feature_limitations"] == [
+        "selling.questions",
         "selling.watchers",
         "views.lifetime_views",
     ]
@@ -779,6 +787,14 @@ def test_strict_parity_waivers_empty_collections_and_failed_requests() -> None:
         )
     )
     assert (
+        "waiver_required:seller_questions"
+        in (
+            unwaived_rep["operation_assessments"]["selling"][
+                "unmet_retirement_requirements"
+            ]
+        )
+    )
+    assert (
         "waiver_required:lifetime_views"
         in (
             unwaived_rep["operation_assessments"]["views"][
@@ -838,7 +854,7 @@ def test_strict_parity_waivers_empty_collections_and_failed_requests() -> None:
                         "sold_unsold",
                         "active_offers",
                     ],
-                    "approved_waivers": ["seller_watchers"],
+                    "approved_waivers": ["seller_watchers", "seller_questions"],
                     "no_browse": True,
                     "allow_production": False,
                     "access_token": "tok",
@@ -904,6 +920,8 @@ def test_authorize_modern_oauth_prepare_and_exchange_isolated(
     monkeypatch.delenv("EBAY_CLIENT_SECRET", raising=False)
     monkeypatch.delenv("EBAY_CERT_ID", raising=False)
     monkeypatch.delenv("EBAY_RUNAME", raising=False)
+    monkeypatch.delenv("EBAY_CALLBACK_URL", raising=False)
+    monkeypatch.delenv("EBAY_REDIRECT_URL", raising=False)
     monkeypatch.delenv("EBAY_ENV", raising=False)
     monkeypatch.delenv("EBAY_ENVIRONMENT", raising=False)
 
@@ -912,7 +930,8 @@ def test_authorize_modern_oauth_prepare_and_exchange_isolated(
         "EBAY_ENV=production\n"
         "EBAY_APP_ID=RealAppId12345\n"
         "EBAY_CERT_ID=RealCertSecret999\n"
-        "EBAY_RUNAME=Real-App-Runame-PRD-123\n",
+        "EBAY_RUNAME=Real-App-Runame-PRD-123\n"
+        "EBAY_CALLBACK_URL=https://example.invalid/callback\n",
         encoding="utf-8",
     )
     original_env_text = source_env.read_text(encoding="utf-8")
@@ -926,13 +945,22 @@ def test_authorize_modern_oauth_prepare_and_exchange_isolated(
         consent_file=consent_file,
     )
     assert prep["environment"] == "production"
+    assert prep["expected_callback_origin"] == "https://example.invalid"
+    assert prep["expected_callback_path"] == "/callback"
     assert prep["requested_scopes"] == list(SELLER_AVAILABLE_SCOPES)
     assert prep["excluded_scopes"] == list(BUYER_PENDING_SCOPES)
     assert "RealAppId12345" not in json.dumps(prep)
     assert "RealCertSecret999" not in json.dumps(prep)
     assert source_env.read_text(encoding="utf-8") == original_env_text
 
+    import stat
+
+    assert stat.S_IMODE(state_file.stat().st_mode) == 0o600
+    assert stat.S_IMODE(consent_file.stat().st_mode) == 0o600
+
     state_payload = json.loads(state_file.read_text(encoding="utf-8"))
+    assert len(state_payload["state"]) >= 40
+    assert state_payload["used"] is False
     consent_url = consent_file.read_text(encoding="utf-8").strip()
     assert f"state={state_payload['state']}" in consent_url
     assert "buy.watchlist.read" not in consent_url
@@ -960,6 +988,7 @@ def test_authorize_modern_oauth_prepare_and_exchange_isolated(
                 source_env=source_env,
                 state_file=state_file,
                 output_env=output_env,
+                consent_file=consent_file,
             )
         )
     assert res["status"] == "exchanged"
@@ -968,9 +997,279 @@ def test_authorize_modern_oauth_prepare_and_exchange_isolated(
     assert "tok-access-123" not in json.dumps(res)
     assert "tok-refresh-456" not in json.dumps(res)
     assert source_env.read_text(encoding="utf-8") == original_env_text
+    assert not state_file.exists()
+    assert not consent_file.exists()
+    assert stat.S_IMODE(output_env.stat().st_mode) == 0o600
     out_text = output_env.read_text(encoding="utf-8")
     assert "tok-access-123" in out_text
     assert "tok-refresh-456" in out_text
+
+
+def test_authorize_modern_oauth_security_hardening(
+    tmp_path, capsys, monkeypatch
+) -> None:
+    """Verify state TTL, single-use, origin checks, input hardening, and zero secret leaks."""
+    import asyncio
+    from datetime import datetime, timedelta, timezone
+    import io
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    from custom_components.ebay.clients.errors import EbayAuthError
+    from scripts.authorize_modern_oauth import (
+        OAuthHelperConfigError,
+        _ensure_gitignored_if_in_repo,
+        exchange_callback_async,
+        main as oauth_main,
+        prepare_consent,
+    )
+
+    for key in (
+        "EBAY_CLIENT_ID",
+        "EBAY_APP_ID",
+        "EBAY_CLIENT_SECRET",
+        "EBAY_CERT_ID",
+        "EBAY_RUNAME",
+        "EBAY_CALLBACK_URL",
+        "EBAY_REDIRECT_URL",
+        "EBAY_ENV",
+        "EBAY_ENVIRONMENT",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+    source_env = tmp_path / ".env"
+    source_env.write_text(
+        "EBAY_ENV=production\n"
+        "EBAY_APP_ID=RealAppIdSecret999\n"
+        "EBAY_CERT_ID=RealCertSecret999\n"
+        "EBAY_RUNAME=Real-App-Runame-PRD-999\n"
+        "EBAY_CALLBACK_URL=https://ha.example.invalid/auth/ebay/callback\n",
+        encoding="utf-8",
+    )
+    state_file = tmp_path / ".env.modern-test.state"
+    consent_file = tmp_path / "consent_url.local.txt"
+    output_env = tmp_path / ".env.modern-test"
+
+    # 1. Missing callback URL fails closed; CLI --callback-url and --skip-state-check are rejected.
+    no_cb_env = tmp_path / ".env.no_cb"
+    no_cb_env.write_text(
+        "EBAY_ENV=production\nEBAY_APP_ID=Cid123\nEBAY_CERT_ID=Sec123\nEBAY_RUNAME=Run-1\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(OAuthHelperConfigError, match="EBAY_CALLBACK_URL"):
+        prepare_consent(
+            source_env=no_cb_env,
+            state_file=state_file,
+            consent_file=consent_file,
+        )
+    with pytest.raises(SystemExit):
+        oauth_main(["exchange", "--callback-url", "https://example.invalid/?code=1"])
+    with pytest.raises(SystemExit):
+        oauth_main(["exchange", "--skip-state-check"])
+
+    # 2. Origin mismatch, path mismatch, state mismatch, and raw non-URL code all fail closed.
+    prepare_consent(
+        source_env=source_env,
+        state_file=state_file,
+        consent_file=consent_file,
+    )
+    state_val = json.loads(state_file.read_text(encoding="utf-8"))["state"]
+
+    for bad_cb in (
+        f"https://evil.invalid/auth/ebay/callback?code=secret-code-1&state={state_val}",
+        f"http://ha.example.invalid/auth/ebay/callback?code=secret-code-1&state={state_val}",
+        f"https://ha.example.invalid/wrong/path?code=secret-code-1&state={state_val}",
+        "https://ha.example.invalid/auth/ebay/callback?code=secret-code-1&state=wrong-state",
+        "raw-code-without-callback-url",
+    ):
+        with pytest.raises(OAuthHelperConfigError):
+            asyncio.run(
+                exchange_callback_async(
+                    bad_cb,
+                    source_env=source_env,
+                    state_file=state_file,
+                    output_env=output_env,
+                )
+            )
+
+    # 3. Expired state is rejected and cleaned up.
+    expired_payload = json.loads(state_file.read_text(encoding="utf-8"))
+    expired_payload["expires_at"] = (
+        datetime.now(timezone.utc) - timedelta(seconds=5)
+    ).isoformat()
+    state_file.write_text(json.dumps(expired_payload), encoding="utf-8")
+    with pytest.raises(OAuthHelperConfigError, match="expired"):
+        asyncio.run(
+            exchange_callback_async(
+                f"https://ha.example.invalid/auth/ebay/callback?code=c1&state={state_val}",
+                source_env=source_env,
+                state_file=state_file,
+                output_env=output_env,
+            )
+        )
+    assert not state_file.exists()
+
+    # 4. Single-use state: consumed before token exchange so failure cannot replay.
+    prepare_consent(
+        source_env=source_env,
+        state_file=state_file,
+        consent_file=consent_file,
+    )
+    state_val = json.loads(state_file.read_text(encoding="utf-8"))["state"]
+    failing_client = MagicMock()
+    failing_client.async_exchange_authorization_code = AsyncMock(
+        side_effect=EbayAuthError("raw_secret_token_error_leak_check")
+    )
+    cb_file = tmp_path / "cb.local.txt"
+    cb_file.write_text(
+        f"https://ha.example.invalid/auth/ebay/callback?code=secret-code-999&state={state_val}\n",
+        encoding="utf-8",
+    )
+    # Permissive 0o644 code-file must be rejected before reading.
+    cb_file.chmod(0o644)
+    rc_perm = oauth_main(
+        [
+            "exchange",
+            "--source-env",
+            str(source_env),
+            "--state-file",
+            str(state_file),
+            "--output-env",
+            str(output_env),
+            "--code-file",
+            str(cb_file),
+        ]
+    )
+    assert rc_perm == 2
+    capsys.readouterr()
+
+    cb_file.chmod(0o600)
+    with patch(
+        "scripts.authorize_modern_oauth.EbayApiClient", return_value=failing_client
+    ):
+        rc_fail = oauth_main(
+            [
+                "exchange",
+                "--source-env",
+                str(source_env),
+                "--state-file",
+                str(state_file),
+                "--output-env",
+                str(output_env),
+                "--code-file",
+                str(cb_file),
+                "--delete-code-file",
+            ]
+        )
+    assert rc_fail == 2
+    assert not cb_file.exists()
+    captured_fail = capsys.readouterr()
+    for secret_str in (
+        "RealAppIdSecret999",
+        "RealCertSecret999",
+        "Real-App-Runame-PRD-999",
+        "secret-code-999",
+        state_val,
+        "raw_secret_token_error_leak_check",
+    ):
+        assert secret_str not in captured_fail.out
+        assert secret_str not in captured_fail.err
+
+    # Replaying the same state must fail closed because state was marked used.
+    with pytest.raises(OAuthHelperConfigError, match="already been used"):
+        asyncio.run(
+            exchange_callback_async(
+                f"https://ha.example.invalid/auth/ebay/callback?code=secret-code-999&state={state_val}",
+                source_env=source_env,
+                state_file=state_file,
+                output_env=output_env,
+            )
+        )
+
+    # 5. Interactive hidden prompt (getpass) and stdin pipe work cleanly without leaks.
+    prepare_consent(
+        source_env=source_env,
+        state_file=state_file,
+        consent_file=consent_file,
+    )
+    state_tty = json.loads(state_file.read_text(encoding="utf-8"))["state"]
+    ok_client = MagicMock()
+    ok_client.async_exchange_authorization_code = AsyncMock(
+        return_value={
+            "access_token": "tok-tty-secret",
+            "refresh_token": "ref-tty-secret",
+            "expires_in": 7200,
+            "scope": "https://api.ebay.com/oauth/api_scope",
+        }
+    )
+    tty_cb = f"https://ha.example.invalid/auth/ebay/callback?code=code-tty-secret&state={state_tty}"
+    with (
+        patch("scripts.authorize_modern_oauth.EbayApiClient", return_value=ok_client),
+        patch("sys.stdin", new=MagicMock(isatty=MagicMock(return_value=True))),
+        patch("getpass.getpass", return_value=tty_cb) as mock_getpass,
+    ):
+        rc_tty = oauth_main(
+            [
+                "exchange",
+                "--source-env",
+                str(source_env),
+                "--state-file",
+                str(state_file),
+                "--output-env",
+                str(output_env),
+            ]
+        )
+    assert rc_tty == 0
+    mock_getpass.assert_called_once()
+    tty_out = capsys.readouterr()
+    for secret_str in (
+        "tok-tty-secret",
+        "ref-tty-secret",
+        "code-tty-secret",
+        state_tty,
+    ):
+        assert secret_str not in tty_out.out
+        assert secret_str not in tty_out.err
+
+    # Stdin pipe path
+    prepare_consent(
+        source_env=source_env,
+        state_file=state_file,
+        consent_file=consent_file,
+    )
+    state_pipe = json.loads(state_file.read_text(encoding="utf-8"))["state"]
+    pipe_cb = f"https://ha.example.invalid/auth/ebay/callback?code=code-pipe-secret&state={state_pipe}\n"
+    fake_stdin = io.StringIO(pipe_cb)
+    fake_stdin.isatty = lambda: False  # type: ignore[method-assign]
+    with (
+        patch("scripts.authorize_modern_oauth.EbayApiClient", return_value=ok_client),
+        patch("sys.stdin", new=fake_stdin),
+    ):
+        rc_pipe = oauth_main(
+            [
+                "exchange",
+                "--source-env",
+                str(source_env),
+                "--state-file",
+                str(state_file),
+                "--output-env",
+                str(output_env),
+            ]
+        )
+    assert rc_pipe == 0
+    capsys.readouterr()
+
+    # 6. Symlink writes and non-gitignored repo paths are refused.
+    symlink_target = tmp_path / "sym_state"
+    symlink_target.symlink_to(tmp_path / "other")
+    with pytest.raises(OAuthHelperConfigError, match="symbolic link"):
+        prepare_consent(
+            source_env=source_env,
+            state_file=symlink_target,
+            consent_file=consent_file,
+        )
+    repo_root = Path(__file__).resolve().parent.parent
+    with pytest.raises(OAuthHelperConfigError, match="non-gitignored"):
+        _ensure_gitignored_if_in_repo(repo_root / "custom_components" / "leak.txt")
 
 
 def test_validate_modern_parity_env_file_and_individual_probes(

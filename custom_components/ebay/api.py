@@ -131,6 +131,11 @@ class EbayApiClient(
             "denied_operations": self.capability_cache.denied_operations(),
             "fallback_reasons": dict(self.capability_cache.fallback_reasons),
             "graphql_cooldowns_seconds": graphql_cooldowns,
+            "budget_usage": (
+                tracker.budget_usage_snapshot(self.client_id)
+                if callable(getattr(tracker, "budget_usage_snapshot", None))
+                else {}
+            ),
             "granted_modern_scopes": sorted(
                 scope for scope in MODERN_READ_SCOPES if scope in granted
             ),

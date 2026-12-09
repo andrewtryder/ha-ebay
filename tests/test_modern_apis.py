@@ -489,7 +489,8 @@ def test_graphql_modern_selling_inline_and_variation_normalization() -> None:
     assert item["listing_type"] == "FixedPriceItem"
     assert item["current_price"] == 19.99
     assert item["currency"] == "USD"
-    assert item["questions"] == 2
+    assert item["questions"] is None
+    assert item["unanswered_questions"] == 2
     assert item["quantity_available"] == 8
     assert item["quantity_sold"] == 3
     assert item["quantity"] == 11

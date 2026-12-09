@@ -38,8 +38,9 @@ All GraphQL operations, input/output types, unions, and OAuth `@authorize` scope
    - `ListingV2` does not expose `watchCount` (`SellerListingSortFieldEnum.WATCH_COUNT` is sort-only). In GraphQL mode, `watchers`, `selling_total_watchers`, and `highest_watcher_count_item` report `None` (`unknown`) rather than returning `0`, and `watcher_count_increased` never fires on `None`.
 3. **Buyer item display metadata (`title`, `image`, `price`, `url`)**:
    - `UserWatchList` and `UserBiddingActivity` return `Item` nodes without `title` or gallery image URLs. When `CORE_SCOPE` (`https://api.ebay.com/oauth/api_scope`) is granted and Browse enrichment is enabled, `ha-ebay` enriches buyer items via bounded, cached REST Browse `getItem` calls (`GET /buy/browse/v1/item/{item_id}` without `fieldgroups=COMPACT`, capped at 20 lookups/refresh), preserving buyer `title`, `image`, `current_price`, and `itemWebUrl` with zero Trading XML calls. If HTTP 403 is returned, Browse calls are suppressed for that account/site.
-4. **Question counts (`unansweredQuestions.count` / `QuestionCount`)**:
-   - `ListingV2.unansweredQuestions { count }` (under `sell.listing.read`) provides per-listing unanswered question counts when unanswered questions exist (`eBay_Graph.graphqls` returns `unansweredQuestions` only when there are unanswered questions on the listing, so `0` questions may appear as `None`/`null` in GraphQL vs explicit `0` in Trading XML `QuestionCount`). Unread buyer question conversations (`buyer_question_conversations` + `new_buyer_question` events) are served via Commerce Message REST (`commerce.message`).
+4. **Question counts (`unansweredQuestions.count` vs. `QuestionCount`)**:
+   - `ListingV2.unansweredQuestions { count }` (under `sell.listing.read`) reports only **unanswered** questions (and is omitted/`null` when zero unanswered questions exist), which is semantically distinct from Trading XML `QuestionCount` (total active/historical questions).
+   - `ha-ebay` preserves `questions` as `None` (`unknown`) in GraphQL mode — **never** silently substituting `unansweredQuestions.count` for total `questions` — and exposes `unanswered_questions` separately. Unread buyer question conversations (`buyer_question_conversations` + `new_buyer_question` events) continue to be served via Commerce Message REST (`commerce.message`).
 
 ### Telemetry Deprecation Decision Table
 
@@ -48,7 +49,7 @@ All GraphQL operations, input/output types, unions, and OAuth `@authorize` scope
 | `sensor.*_views`, `sensor.ebay_selling_total_views`, `highest_view_count_item` | Cumulative lifetime listing hit count (`GetSellerList.HitCount` / `GetMyeBaySelling.HitCount`) | REST Sell Analytics `traffic_report` (`analytics_views_30d`, requires `sell.analytics.readonly`) | Rolling 30-day Pacific-time window only; no modern API exposes lifetime hit count | Approve permanent retirement of lifetime `views` sensors/attributes in favor of `analytics_views_30d` (or keep `unknown` until removal) |
 | `sensor.*_watchers`, `sensor.ebay_selling_total_watchers`, `highest_watcher_count_item` | Active seller listing watcher count (`GetMyeBaySelling.WatchCount`) | None in `eBay_Graph.graphqls` (`WATCH_COUNT` is sort-only on `SellerListingSortFieldEnum`) | No documented GraphQL/REST read field exposes seller listing watch count | Approve permanent deprecation of seller `watchers` sensors/attributes and `watcher_count_increased` event before deleting `GetMyeBaySelling` XML |
 | Buyer `watched` / `bidding` `title`, `image`, `current_price`, `url` | Full listing title, gallery image, price, and URL from `GetMyeBayBuying` | GraphQL `userWatchList` / `userBiddingActivity` (`current_price`, `url`, auction data) + REST Browse `getItem` (`title`, `image`, `itemWebUrl`, fallback `price`) | Browse `getItem` requires `CORE_SCOPE` (`api_scope`) and is subject to Browse rate/budget caps (`20`/refresh); without `CORE_SCOPE`, buyer items have `url` and prices but `title=None`, `image=None` | Confirm retaining `CORE_SCOPE` solely for Browse enrichment in `modern_only` mode (via `browse_enrichment_enabled`), or approve titleless/imageless UX when `CORE_SCOPE` is omitted |
-| `sensor.*_questions`, `items_with_questions`, `question_received` | Total/active buyer questions on selling listing (`GetMyeBaySelling.QuestionCount`) | GraphQL `ListingV2.unansweredQuestions { count }` (`sell.listing.read`) + Commerce Message REST (`buyer_question_conversations`, `new_buyer_question`) | `unansweredQuestions` is omitted (`null`) when 0 unanswered questions exist (no distinction between `0` and unavailable in GraphQL alone) and does not count already-answered historical questions | Approve mapping `unansweredQuestions` as replacement semantics for `questions` (and decide whether `questions` defaults to `unknown` vs `0` when omitted, plus Commerce Message REST for alerts) |
+| `sensor.*_questions`, `items_with_questions`, `question_received` | Total/active buyer questions on selling listing (`GetMyeBaySelling.QuestionCount`) | `unanswered_questions` from `ListingV2.unansweredQuestions { count }` (`sell.listing.read`) + Commerce Message REST (`buyer_question_conversations`, `new_buyer_question`) | `unansweredQuestions.count` counts only unanswered questions (omitted when 0) and is never silently substituted for `questions` | Approve deprecating total `questions` (`--approve-waiver seller_questions`) in favor of `unanswered_questions` + Commerce Message REST before retiring `GetMyeBaySelling` XML |
 
 ## Authorized live parity validation
 
@@ -71,7 +72,7 @@ uv run --locked python scripts/validate_modern_parity.py --allow-production --op
 - **Zero forced reauthorization on upgrade**: Existing v1.3.0 installations keep `modern_api_enabled = False` by default and continue using Trading XML with zero forced reauthorization, preserving all config entry IDs, entity unique IDs, dashboards, automations, pinned items, calendars, event entities, and recorder history.
 - **Guided upgrade & partial-grant reconciliation**: Users can upgrade from **Configure -> API authorization & modern upgrade** without re-entering credentials. If eBay denies or omits specific capabilities (such as buyer GraphQL scopes), `ha-ebay` lets users retry without those capabilities and reconciles granted scopes so no reauth loop occurs.
 - **Automatic dual-mode fallback**: If a user opts into **Modern API upgrade** (`dual`) and eBay denies a GraphQL operation (`HTTP 403` / `FORBIDDEN`), `ApiCapabilityCache` records the permanent denial for that account/environment/marketplace and automatically routes back to Trading XML when `api_scope` is present, with transition-tick event suppression preventing spurious notifications.
-- **Graceful handling of decommissioned Trading operations**: If eBay decommissions a Trading XML operation (`HTTP 410` or XML `ErrorCode` `2` / `5` / unsupported-call error) before modern buyer access is enabled, `TradingClientMixin` caches the denial and `SectionFetchMixin` marks only that section `unavailable`, preserves prior items (no false zeros or disappearance events), and keeps all other sections (selling, seller ops, analytics) running normally.
+- **Graceful handling of decommissioned Trading operations**: If eBay permanently decommissions a Trading XML operation (`HTTP 410` or XML failure with an explicit retirement message, excluding `ErrorCode` `5` XML parse errors and ambiguous `ErrorCode` `2` unsupported-call errors) before modern buyer access is enabled, `TradingClientMixin` caches the denial and `SectionFetchMixin` marks only that section `unavailable`, preserves prior items (no false zeros or disappearance events), and keeps all other sections (selling, seller ops, analytics) running normally. Ambiguous `ErrorCode` `2` errors degrade the single refresh safely without permanently caching a denial, and `ErrorCode` `5` XML parse errors raise a `malformed_request` error without disabling capabilities.
 
 ---
 
@@ -88,9 +89,9 @@ uv run --locked python scripts/validate_modern_parity.py --allow-production --op
    ```bash
    uv run --locked python scripts/authorize_modern_oauth.py prepare --include-buyer-scopes
    ```
-3. Complete browser OAuth consent and exchange the callback URL into `.env.modern-test`:
+3. Complete browser OAuth consent and exchange the redirected callback URL into `.env.modern-test` via hidden prompt or stdin (never pass callback URLs in CLI arguments):
    ```bash
-   uv run --locked python scripts/authorize_modern_oauth.py exchange --callback-url "<redirected-url>"
+   uv run --locked python scripts/authorize_modern_oauth.py exchange
    ```
 4. Execute read-only live production parity validation for buyer operations (with and without `--no-browse`) and the full parity suite:
    ```bash
@@ -108,7 +109,7 @@ uv run --locked python scripts/validate_modern_parity.py --allow-production --op
 - [x] Zero-XML policy decoupling (`modern_only` retains `api_scope` for REST Browse without Trading XML)
 - [x] Guided existing-user upgrade (`Options -> API authorization & modern upgrade`, credential reuse, safe scope retry, loop-free partial-grant reconciliation)
 - [x] Account identity continuity (`EIASToken` -> `DUAL_VERIFIED` -> `modern_user_id` + atomic reauth guards)
-- [x] Graceful degradation for decommissioned Trading XML operations (`HTTP 410` / XML `ErrorCode` `2`/`5`)
+- [x] Graceful degradation for confirmed decommissioned Trading XML operations (`HTTP 410` / explicit retirement XML messages; never `ErrorCode` `5` XML parse errors)
 - [x] Per-operation & multi-account quota audit documented in [Reliability & Rate Limits](reliability-and-rate-limits.md)
 - [x] Full automated regression + isolated HA 2026.10.4 staging upgrade suite (`tests/test_v2_upgrade_experience.py`)
 - [ ] Live production seller & identity parity verification (awaiting maintainer OAuth consent via `scripts/authorize_modern_oauth.py`)

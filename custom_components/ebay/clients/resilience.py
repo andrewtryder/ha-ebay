@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
+from dataclasses import dataclass
 import email.utils
 from enum import StrEnum
 import logging
@@ -47,6 +49,77 @@ class EndpointFamily(StrEnum):
     OAUTH = "oauth"
 
 
+@dataclass(frozen=True)
+class OperationBudgetLimit:
+    """Cumulative hourly and daily request ceilings for an API operation bucket."""
+
+    daily_limit: int
+    hourly_limit: int
+
+
+# Conservative cumulative ceilings calibrated below published eBay default
+# developer-keyset quotas so 5-minute polling, retries, and manual refreshes
+# across shared-keyset accounts cannot silently exceed official daily/hourly caps.
+DEFAULT_OPERATION_BUDGETS: dict[str, OperationBudgetLimit] = {
+    "graphql:ActiveListingsTelemetry": OperationBudgetLimit(
+        daily_limit=4000, hourly_limit=400
+    ),
+    "graphql:ActiveListings": OperationBudgetLimit(daily_limit=4000, hourly_limit=400),
+    "graphql:EndedListingsTelemetry": OperationBudgetLimit(
+        daily_limit=4000, hourly_limit=400
+    ),
+    "graphql:EndedListings": OperationBudgetLimit(daily_limit=4000, hourly_limit=400),
+    "graphql:ListingDetails": OperationBudgetLimit(daily_limit=4000, hourly_limit=400),
+    "graphql:UserWatchList": OperationBudgetLimit(daily_limit=4000, hourly_limit=400),
+    "graphql:UserBiddingActivity": OperationBudgetLimit(
+        daily_limit=4000, hourly_limit=400
+    ),
+    "graphql:SellerNegotiationHistory": OperationBudgetLimit(
+        daily_limit=4000, hourly_limit=400
+    ),
+    "graphql:SellerOrders": OperationBudgetLimit(daily_limit=4000, hourly_limit=400),
+    "graphql:SellerCommitments": OperationBudgetLimit(
+        daily_limit=4000, hourly_limit=400
+    ),
+    "graphql:CurrentUser": OperationBudgetLimit(daily_limit=4000, hourly_limit=400),
+    "browse.get_item": OperationBudgetLimit(daily_limit=4000, hourly_limit=400),
+    "analytics.traffic_report": OperationBudgetLimit(daily_limit=80, hourly_limit=20),
+    "seller_standards.profile": OperationBudgetLimit(daily_limit=80, hourly_limit=20),
+    "seller_standards.metric": OperationBudgetLimit(daily_limit=320, hourly_limit=60),
+    "fulfillment": OperationBudgetLimit(daily_limit=80000, hourly_limit=8000),
+    "account_privileges": OperationBudgetLimit(daily_limit=20000, hourly_limit=2000),
+    "finances": OperationBudgetLimit(daily_limit=12000, hourly_limit=1200),
+    "feedback": OperationBudgetLimit(daily_limit=4000, hourly_limit=400),
+    "messages": OperationBudgetLimit(daily_limit=4000, hourly_limit=400),
+    "identity": OperationBudgetLimit(daily_limit=4000, hourly_limit=400),
+    "trading": OperationBudgetLimit(daily_limit=4000, hourly_limit=400),
+}
+
+_REST_CATEGORY_TO_BUDGET_BUCKET: dict[str, str] = {
+    "analytics_views": "analytics.traffic_report",
+    "browse_item": "browse.get_item",
+    "orders": "fulfillment",
+    "payment_disputes": "fulfillment",
+    "seller_standards": "seller_standards.profile",
+    "feedback": "feedback",
+    "feedback_user_lookup": "identity",
+    "messages": "messages",
+    "account_privileges": "account_privileges",
+    "finances": "finances",
+}
+
+
+def rest_budget_bucket(operation: str | None, partial_category: str) -> str:
+    """Resolve the cumulative quota bucket for a REST GET operation."""
+    if operation in DEFAULT_OPERATION_BUDGETS:
+        return str(operation)
+    if operation == "identity.get_user":
+        return "identity"
+    if operation == "trading.get_user":
+        return "trading"
+    return _REST_CATEGORY_TO_BUDGET_BUCKET.get(partial_category, partial_category)
+
+
 def parse_retry_after(
     header: str | None,
     default_delay: float = 1.0,
@@ -78,19 +151,123 @@ def parse_retry_after(
 
 
 class RateLimitTracker:
-    """Thread-safe, bounded, in-memory rate-limit and cooldown tracker.
+    """Thread-safe, bounded, in-memory rate-limit, cooldown, and budget tracker.
 
-    Tracks observed provider throttling without assuming global 5,000-call limits.
-    Scoped per endpoint family and optional client_id to prevent cross-account
-    interference while allowing single-keyset multi-account cooldown sharing where appropriate.
+    Tracks observed provider throttling AND cumulative sliding-window request
+    counts (hourly and daily) per operation bucket. Scoped per optional client_id
+    so multiple Home Assistant accounts sharing one user-owned developer keyset
+    share cumulative quotas while distinct keysets remain strictly isolated.
     """
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        operation_budgets: dict[str, OperationBudgetLimit] | None = None,
+    ) -> None:
         """Initialize tracker."""
         # key -> monotonic timestamp until which the endpoint is in cooldown
         self._cooldowns: dict[str, float] = {}
         # key -> count of observed 429s in recent window
         self._throttle_counts: dict[str, int] = {}
+        # bucket_key -> sliding window of monotonic request timestamps (last 24h)
+        self._request_windows: dict[str, deque[float]] = {}
+        self._operation_budgets: dict[str, OperationBudgetLimit] = (
+            dict(operation_budgets)
+            if operation_budgets is not None
+            else dict(DEFAULT_OPERATION_BUDGETS)
+        )
+
+    def _prune_window(self, window: deque[float], now: float) -> None:
+        """Drop request timestamps older than 24 hours."""
+        cutoff = now - 86400.0
+        while window and window[0] <= cutoff:
+            window.popleft()
+
+    def _counts_for_bucket(
+        self, bucket: str, scope_key: str | None = None, *, now: float | None = None
+    ) -> tuple[int, int, OperationBudgetLimit | None]:
+        """Return (hourly_used, daily_used, limit) for a budget bucket."""
+        limit = self._operation_budgets.get(bucket)
+        if limit is None:
+            return 0, 0, None
+        current = time.monotonic() if now is None else now
+        key = self._key(bucket, scope_key)
+        window = self._request_windows.get(key)
+        if not window:
+            return 0, 0, limit
+        self._prune_window(window, current)
+        if not window:
+            self._request_windows.pop(key, None)
+            return 0, 0, limit
+        hour_cutoff = current - 3600.0
+        hourly = sum(1 for ts in window if ts > hour_cutoff)
+        return hourly, len(window), limit
+
+    def can_consume_budget(
+        self,
+        bucket: str,
+        scope_key: str | None = None,
+        *,
+        cost: int = 1,
+        now: float | None = None,
+    ) -> bool:
+        """Return True if consuming ``cost`` requests stays within hourly and daily limits."""
+        if cost <= 0:
+            return True
+        hourly, daily, limit = self._counts_for_bucket(bucket, scope_key, now=now)
+        if limit is None:
+            return True
+        return (hourly + cost <= limit.hourly_limit) and (
+            daily + cost <= limit.daily_limit
+        )
+
+    def try_consume_budget(
+        self,
+        bucket: str,
+        scope_key: str | None = None,
+        *,
+        cost: int = 1,
+        now: float | None = None,
+    ) -> tuple[bool, str | None]:
+        """Atomically reserve ``cost`` requests in the bucket's sliding windows."""
+        if cost <= 0:
+            return True, None
+        current = time.monotonic() if now is None else now
+        hourly, daily, limit = self._counts_for_bucket(bucket, scope_key, now=current)
+        if limit is None:
+            return True, None
+        if hourly + cost > limit.hourly_limit:
+            return False, "hourly_budget_exceeded"
+        if daily + cost > limit.daily_limit:
+            return False, "daily_budget_exceeded"
+        key = self._key(bucket, scope_key)
+        window = self._request_windows.setdefault(key, deque())
+        for _ in range(cost):
+            window.append(current)
+        return True, None
+
+    def budget_usage_snapshot(
+        self,
+        scope_key: str | None = None,
+        *,
+        now: float | None = None,
+    ) -> dict[str, dict[str, int]]:
+        """Return sanitized cumulative hourly/daily usage for active buckets."""
+        current = time.monotonic() if now is None else now
+        snapshot: dict[str, dict[str, int]] = {}
+        for bucket in sorted(self._operation_budgets):
+            hourly, daily, limit = self._counts_for_bucket(
+                bucket, scope_key, now=current
+            )
+            if limit is None or daily == 0:
+                continue
+            snapshot[bucket] = {
+                "hourly_used": hourly,
+                "hourly_limit": limit.hourly_limit,
+                "daily_used": daily,
+                "daily_limit": limit.daily_limit,
+            }
+        return snapshot
 
     def _key(self, family: str | EndpointFamily, scope_key: str | None = None) -> str:
         """Format an internal cooldown key without exposing raw secrets."""
@@ -158,9 +335,10 @@ class RateLimitTracker:
         return max(0.0, max(matching_untils) - now)
 
     def clear(self) -> None:
-        """Clear all cooldowns (used in tests and entry teardown)."""
+        """Clear all cooldowns and request windows (used in tests and entry teardown)."""
         self._cooldowns.clear()
         self._throttle_counts.clear()
+        self._request_windows.clear()
 
 
 class BoundedRetryPolicy:

@@ -13,6 +13,7 @@ from .clients.scopes import (
     has_core_scope,
     has_modern_core_scopes,
     infer_auth_mode,
+    missing_required_modern_capabilities,
     missing_scopes_for_options,
     normalize_modern_capabilities,
     parse_scope_set,
@@ -255,15 +256,20 @@ class EbayOptionsFlow(config_entries.OptionsFlow):
             else:
                 candidate[CONF_AUTH_MODE] = auth_mode
                 candidate[CONF_MODERN_API_ENABLED] = auth_mode != AUTH_MODE_LEGACY
-                if (
-                    auth_mode == AUTH_MODE_MODERN_ONLY
-                    and not candidate[CONF_MODERN_CAPABILITIES]
-                    and (
+                if auth_mode == AUTH_MODE_MODERN_ONLY:
+                    if not candidate[CONF_MODERN_CAPABILITIES] and (
                         bool(candidate.get(CONF_BUYING_ENABLED, True))
                         or bool(candidate.get(CONF_SELLING_ENABLED, True))
-                    )
-                ):
-                    errors[CONF_MODERN_CAPABILITIES] = "modern_capabilities_required"
+                    ):
+                        errors[CONF_MODERN_CAPABILITIES] = (
+                            "modern_capabilities_required"
+                        )
+                    elif missing_required_modern_capabilities(
+                        candidate, candidate[CONF_MODERN_CAPABILITIES]
+                    ):
+                        errors[CONF_MODERN_CAPABILITIES] = (
+                            "modern_only_missing_required_capabilities"
+                        )
 
             if not errors:
                 draft.update(candidate)
@@ -315,6 +321,22 @@ class EbayOptionsFlow(config_entries.OptionsFlow):
                 errors[CONF_MODERN_API_ENABLED] = (
                     "legacy_mode_conflicts_with_modern_api"
                 )
+            elif auth_mode == AUTH_MODE_MODERN_ONLY:
+                selected_caps = normalize_modern_capabilities(
+                    candidate.get(CONF_MODERN_CAPABILITIES)
+                )
+                if selected_caps is not None:
+                    if not selected_caps and (
+                        bool(candidate.get(CONF_BUYING_ENABLED, True))
+                        or bool(candidate.get(CONF_SELLING_ENABLED, True))
+                    ):
+                        errors[CONF_MODERN_CAPABILITIES] = (
+                            "modern_capabilities_required"
+                        )
+                    elif missing_required_modern_capabilities(candidate, selected_caps):
+                        errors[CONF_MODERN_CAPABILITIES] = (
+                            "modern_only_missing_required_capabilities"
+                        )
             if not errors:
                 draft.update(candidate)
                 return await self.async_step_init()

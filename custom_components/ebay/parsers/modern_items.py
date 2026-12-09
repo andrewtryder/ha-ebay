@@ -314,7 +314,7 @@ def normalize_modern_selling_listing(
         quantity = quantity_available
 
     unanswered = listing.get("unansweredQuestions")
-    questions = (
+    unanswered_questions = (
         _to_int(unanswered.get("count")) if isinstance(unanswered, dict) else None
     )
 
@@ -329,13 +329,16 @@ def normalize_modern_selling_listing(
         "current_price": price,
         "currency": currency,
         "bid_count": bid_count,
-        # ListingV2 schema does not expose watchCount or lifetime hitCount;
-        # represent unavailable telemetry honestly as None (never 0).
+        # ListingV2 schema does not expose watchCount, lifetime hitCount, or total
+        # QuestionCount (unansweredQuestions.count is semantically distinct and
+        # omitted when zero). Keep unavailable legacy telemetry as None (never 0 or
+        # silent substitution) unless explicitly retired with maintainer approval.
         "watchers": None,
         "views": None,
         "analytics_views_30d": None,
         "offers": None,
-        "questions": questions,
+        "questions": None,
+        "unanswered_questions": unanswered_questions,
         "quantity": quantity,
         "quantity_available": quantity_available,
         "quantity_sold": quantity_sold,

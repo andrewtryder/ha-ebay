@@ -29,13 +29,11 @@ from ..parsers.trading_items import (
 )
 from ..parsers.xml import (
     MAX_PAGES,
-    _auth_like_error,
-    _decommissioned_error,
     _duration_ms,
     _page_number_from_xml,
-    _rate_limit_error,
     _reported_total_pages,
     _text,
+    classify_trading_xml_error,
     extract_trading_warnings,
 )
 from .errors import (
@@ -189,6 +187,14 @@ class TradingClientMixin:
             "X-EBAY-API-IAF-TOKEN": access_token,
         }
 
+        if callable(getattr(tracker, "try_consume_budget", None)):
+            allowed, reason = tracker.try_consume_budget("trading", client_id)
+            if not allowed:
+                raise EbayApiError(
+                    f"eBay Trading API local {reason} for {call_name}",
+                    status=429,
+                )
+
         try:
             async with self._session.post(
                 self._endpoints.trading,
@@ -251,6 +257,8 @@ class TradingClientMixin:
                         f"eBay Trading API operation {call_name} is decommissioned (HTTP 410)",
                         status=410,
                         call_name=call_name,
+                        permanent=True,
+                        reason="operation_decommissioned",
                     )
                 if response.status >= 400:
                     _LOGGER.debug(
@@ -295,18 +303,24 @@ class TradingClientMixin:
                 ack,
                 _duration_ms(start),
             )
-            if _rate_limit_error(root):
+            err_kind = classify_trading_xml_error(root)
+            if err_kind == "rate_limit":
                 tracker.record_throttled(EndpointFamily.TRADING, 60.0, client_id)
                 raise EbayApiError(
                     f"eBay Trading API returned Ack={ack!r} (rate limited)",
                     status=429,
                 )
-            if _auth_like_error(root):
+            if err_kind == "auth":
                 raise EbayAuthError(
                     f"eBay Trading API returned Ack={ack!r}",
                     failed_token=access_token,
                 )
-            if _decommissioned_error(root):
+            if err_kind == "malformed_request":
+                raise EbayApiError(
+                    f"eBay Trading API malformed request for {call_name} (Ack={ack!r})",
+                    status=400,
+                )
+            if err_kind == "decommissioned":
                 cache = getattr(self, "capability_cache", None)
                 if cache is not None:
                     cache.mark_denied(
@@ -319,6 +333,21 @@ class TradingClientMixin:
                     f"eBay Trading API operation {call_name} is unavailable or decommissioned",
                     status=410,
                     call_name=call_name,
+                    permanent=True,
+                    reason="operation_decommissioned",
+                )
+            if err_kind == "unsupported_operation":
+                raise EbayTradingOperationUnavailableError(
+                    f"eBay Trading API operation {call_name} reported unsupported (Ack={ack!r})",
+                    status=400,
+                    call_name=call_name,
+                    permanent=False,
+                    reason="unsupported_operation",
+                )
+            if err_kind == "transient":
+                raise EbayApiError(
+                    f"eBay Trading API transient error for {call_name} (Ack={ack!r})",
+                    status=503,
                 )
             raise EbayApiError(f"eBay Trading API returned Ack={ack!r}")
         if ack == "Warning":

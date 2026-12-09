@@ -3,11 +3,20 @@
 
 Prepares an OAuth Authorization Code consent URL for the maintainer's own eBay
 developer application (without touching Home Assistant storage or mutating
-`.env`) and exchanges the returned authorization code / callback URL into an
-isolated gitignored `.env.modern-test` file.
+`.env`) and exchanges the returned callback URL into an isolated gitignored
+`.env.modern-test` file.
 
-Never prints client secrets, client IDs, RuNames, authorization codes,
-access tokens, or refresh tokens to stdout.
+Security invariants:
+- OAuth state is cryptographically random (256-bit), time-limited, validated in
+  constant time, and strictly single-use (consumed before token exchange).
+- Callback origin and redirect path are verified against the configured redirect
+  URL before token exchange.
+- Callback URLs and authorization codes are accepted only via hidden TTY prompt,
+  stdin pipe, or a 0600 local file (never via CLI process arguments).
+- Secrets, authorization codes, state tokens, and raw OAuth responses are never
+  printed to stdout or stderr.
+- State and credential files are verified gitignored when inside the repository
+  and created atomically with 0600 permissions.
 """
 
 from __future__ import annotations
@@ -15,12 +24,18 @@ from __future__ import annotations
 import argparse
 import asyncio
 from datetime import datetime, timedelta, timezone
+import getpass
+import hmac
 import json
 import os
 from pathlib import Path
 import secrets
+import stat
+import subprocess
 import sys
 from typing import Any
+import unicodedata
+from urllib.parse import parse_qs, urlparse
 
 import aiohttp
 
@@ -31,8 +46,6 @@ if _REPO_ROOT not in sys.path:
 from custom_components.ebay.api import EbayApiClient  # noqa: E402
 from custom_components.ebay.clients.endpoints import (  # noqa: E402
     build_consent_url,
-    extract_authorization_code,
-    extract_oauth_callback_params,
 )
 from custom_components.ebay.clients.errors import EbayError  # noqa: E402
 from custom_components.ebay.clients.scopes import (  # noqa: E402
@@ -76,6 +89,10 @@ DEFAULT_SOURCE_ENV = Path(".env")
 DEFAULT_STATE_FILE = Path(".env.modern-test.state")
 DEFAULT_CONSENT_FILE = Path(".parity_reports/consent_url.local.txt")
 DEFAULT_OUTPUT_ENV = Path(".env.modern-test")
+DEFAULT_STATE_TTL_SECONDS = 600
+MAX_STATE_TTL_SECONDS = 3600
+
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 _PLACEHOLDER_MARKERS = frozenset(
     {
@@ -100,6 +117,54 @@ class OAuthHelperConfigError(ValueError):
 def _is_placeholder(value: str) -> bool:
     clean = value.strip().lower()
     return not clean or clean in _PLACEHOLDER_MARKERS or clean.startswith("your_")
+
+
+def _has_disallowed_identifier_chars(value: str) -> bool:
+    for ch in value:
+        if ch.isspace():
+            return True
+        code = ord(ch)
+        if code < 32 or (127 <= code <= 159):
+            return True
+        if unicodedata.category(ch) in {"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp", "Zs"}:
+            return True
+    return False
+
+
+def _parse_and_validate_callback_origin(
+    url: str, *, environment: str
+) -> tuple[str, str]:
+    """Validate the configured redirect URL and return ``(origin, normalized_path)``."""
+    _ = environment
+    text = url.strip()
+    if not text:
+        raise OAuthHelperConfigError(
+            "EBAY_CALLBACK_URL (or --expected-callback-url) is required for callback origin verification"
+        )
+    if _is_placeholder(text):
+        raise OAuthHelperConfigError("Callback URL cannot be a placeholder value")
+    parsed = urlparse(text)
+    if parsed.username is not None or parsed.password is not None:
+        raise OAuthHelperConfigError(
+            "Callback URL must not include embedded credentials"
+        )
+    if parsed.query or parsed.fragment:
+        raise OAuthHelperConfigError(
+            "Configured callback base URL must not contain query parameters or fragments"
+        )
+    scheme = parsed.scheme.lower()
+    host = (parsed.hostname or "").lower()
+    if not host or not parsed.netloc:
+        raise OAuthHelperConfigError(
+            "Configured callback URL must include scheme and host"
+        )
+    if scheme != "https" and not (scheme == "http" and host in _LOOPBACK_HOSTS):
+        raise OAuthHelperConfigError(
+            "Configured callback URL must use https (http is allowed only for loopback hosts)"
+        )
+    origin = f"{scheme}://{parsed.netloc.lower()}"
+    path = parsed.path.rstrip("/") or "/"
+    return origin, path
 
 
 def load_env_file(path: Path) -> dict[str, str]:
@@ -130,6 +195,8 @@ def _resolve_credentials(
     source_env: Path,
     environment: str | None = None,
     site_id: str | None = None,
+    expected_callback_url: str | None = None,
+    require_callback_url: bool = True,
 ) -> dict[str, str]:
     """Resolve app credentials from environment or source dotenv file."""
     file_env = load_env_file(source_env)
@@ -160,6 +227,11 @@ def _resolve_credentials(
     client_id = _get("EBAY_CLIENT_ID", "EBAY_APP_ID")
     client_secret = _get("EBAY_CLIENT_SECRET", "EBAY_CERT_ID")
     runame = _get("EBAY_RUNAME")
+    callback_url = (
+        expected_callback_url.strip()
+        if expected_callback_url is not None
+        else _get("EBAY_CALLBACK_URL", "EBAY_REDIRECT_URL")
+    )
 
     missing = [
         name
@@ -174,30 +246,122 @@ def _resolve_credentials(
         raise OAuthHelperConfigError(
             "Missing or placeholder application credentials: " + ", ".join(missing)
         )
-    if "://" in runame or "/" in runame:
+    if (
+        "://" in runame
+        or "/" in runame
+        or _has_disallowed_identifier_chars(runame)
+        or runame == client_id
+    ):
         raise OAuthHelperConfigError(
-            "EBAY_RUNAME must be the eBay-generated RuName, not a callback URL"
+            "EBAY_RUNAME must be the eBay-generated RuName, not a callback URL or Client ID"
         )
+    if _has_disallowed_identifier_chars(client_id) or "://" in client_id:
+        raise OAuthHelperConfigError("EBAY_CLIENT_ID format is invalid")
+
+    callback_origin = ""
+    callback_path = "/"
+    if require_callback_url or callback_url:
+        callback_origin, callback_path = _parse_and_validate_callback_origin(
+            callback_url, environment=env
+        )
+
     return {
         "environment": env,
         "site_id": resolved_site,
         "client_id": client_id,
         "client_secret": client_secret,
         "runame": runame,
+        "callback_origin": callback_origin,
+        "callback_path": callback_path,
     }
 
 
+def _matches_repo_gitignore_policy(rel_path: Path) -> bool:
+    """Fallback ignore check matching the repo `.gitignore` patterns."""
+    name = rel_path.name
+    if name == ".env" or name.startswith(".env.") or ".local." in name:
+        return True
+    parts = rel_path.parts
+    return ".parity_reports" in parts
+
+
+def _ensure_gitignored_if_in_repo(path: Path) -> None:
+    """Refuse to write secret or state files to a non-ignored path inside the repo."""
+    repo_root = Path(_REPO_ROOT).resolve()
+    parent_resolved = path.parent.resolve()
+    candidate_resolved = parent_resolved / path.name
+    if not candidate_resolved.is_relative_to(repo_root):
+        return
+    rel = candidate_resolved.relative_to(repo_root)
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(repo_root), "check-ignore", "-q", str(rel)],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        if proc.returncode == 0:
+            return
+        if proc.returncode == 1:
+            raise OAuthHelperConfigError(
+                f"Refusing to write private OAuth file to non-gitignored path: {rel}"
+            )
+    except OSError:
+        pass
+    if not _matches_repo_gitignore_policy(rel):
+        raise OAuthHelperConfigError(
+            f"Refusing to write private OAuth file to non-gitignored path: {rel}"
+        )
+
+
+def _mkdir_private(directory: Path) -> None:
+    """Create parent directories, setting 0o700 on newly created leaf directories."""
+    if directory.exists():
+        if directory.is_symlink() or not directory.is_dir():
+            raise OAuthHelperConfigError(
+                "Target parent directory is not a regular directory"
+            )
+        return
+    missing_parts: list[Path] = []
+    cur = directory
+    while not cur.exists():
+        missing_parts.append(cur)
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
+    for part in reversed(missing_parts):
+        os.makedirs(part, mode=0o700, exist_ok=True)
+        try:
+            os.chmod(part, 0o700)
+        except OSError:
+            pass
+
+
 def _write_private_file(path: Path, content: str) -> None:
-    """Create or overwrite a file with restrictive 0o600 permissions."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    """Create or atomically overwrite a file with restrictive 0o600 permissions."""
+    if path.is_symlink():
+        raise OAuthHelperConfigError("Refusing to write to a symbolic link")
+    _ensure_gitignored_if_in_repo(path)
+    _mkdir_private(path.parent)
+
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    tmp_path = path.parent / f".{path.name}.tmp.{secrets.token_hex(8)}"
+    fd = os.open(tmp_path, flags, 0o600)
     try:
         os.fchmod(fd, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, path)
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
     except Exception:
         try:
-            os.close(fd)
+            os.unlink(tmp_path)
         except OSError:
             pass
         raise
@@ -218,17 +382,25 @@ def prepare_consent(
     consent_file: Path = DEFAULT_CONSENT_FILE,
     environment: str | None = None,
     site_id: str | None = None,
+    expected_callback_url: str | None = None,
     include_buyer_scopes: bool = False,
+    state_ttl_seconds: int = DEFAULT_STATE_TTL_SECONDS,
 ) -> dict[str, Any]:
-    """Generate a CSRF state nonce, persist state, and write the consent URL locally."""
+    """Generate a cryptographic time-limited state, persist it, and write consent URL."""
+    if state_ttl_seconds < 60 or state_ttl_seconds > MAX_STATE_TTL_SECONDS:
+        raise OAuthHelperConfigError(
+            f"state_ttl_seconds must be between 60 and {MAX_STATE_TTL_SECONDS}"
+        )
     creds = _resolve_credentials(
         source_env=source_env,
         environment=environment,
         site_id=site_id,
+        expected_callback_url=expected_callback_url,
+        require_callback_url=True,
     )
     scopes = requested_scopes_list(include_buyer_scopes=include_buyer_scopes)
     scope_str = join_scopes(scopes)
-    state = secrets.token_urlsafe(24)
+    state = secrets.token_urlsafe(32)
     consent_url = build_consent_url(
         creds["environment"],
         creds["client_id"],
@@ -236,13 +408,19 @@ def prepare_consent(
         state,
         scope=scope_str,
     )
+    now = datetime.now(timezone.utc)
+    expires_at = now + timedelta(seconds=state_ttl_seconds)
     state_payload = {
-        "created_at": datetime.now(timezone.utc).isoformat(),
+        "created_at": now.isoformat(),
+        "expires_at": expires_at.isoformat(),
+        "used": False,
         "environment": creds["environment"],
         "site_id": creds["site_id"],
         "state": state,
         "requested_scopes": scopes,
         "include_buyer_scopes": include_buyer_scopes,
+        "expected_callback_origin": creds["callback_origin"],
+        "expected_callback_path": creds["callback_path"],
     }
     _write_private_file(state_file, json.dumps(state_payload, indent=2) + "\n")
     _write_private_file(consent_file, consent_url + "\n")
@@ -252,6 +430,9 @@ def prepare_consent(
         "status": "prepared",
         "environment": creds["environment"],
         "site_id": creds["site_id"],
+        "expected_callback_origin": creds["callback_origin"],
+        "expected_callback_path": creds["callback_path"],
+        "expires_at": expires_at.isoformat(),
         "requested_scopes": scopes,
         "excluded_scopes": excluded,
         "state_file": str(state_file),
@@ -266,31 +447,125 @@ def _quote_env_value(value: str) -> str:
     return f'"{escaped}"'
 
 
+def _parse_iso_utc(raw: Any) -> datetime | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def _validate_callback_url(
+    raw_value: str,
+    *,
+    expected_state: str,
+    expected_origin: str,
+    expected_path: str,
+) -> str:
+    """Validate callback origin, path, constant-time state, and extract auth code."""
+    parsed = urlparse(raw_value.strip())
+    if parsed.username is not None or parsed.password is not None:
+        raise OAuthHelperConfigError("Callback URL must not include credentials")
+    scheme = parsed.scheme.lower()
+    host = (parsed.hostname or "").lower()
+    if not scheme or not host or not parsed.netloc:
+        raise OAuthHelperConfigError(
+            "Full redirected callback URL with origin, state, and code is required"
+        )
+    actual_origin = f"{scheme}://{parsed.netloc.lower()}"
+    actual_path = parsed.path.rstrip("/") or "/"
+    if actual_origin != expected_origin or actual_path != expected_path:
+        raise OAuthHelperConfigError(
+            "OAuth callback origin or redirect path does not match configured redirect URL"
+        )
+
+    query = parse_qs(parsed.query, keep_blank_values=False)
+    returned_error = (query.get("error") or [None])[0]
+    if returned_error:
+        safe_err = (
+            returned_error.strip()
+            if all(c.isalnum() or c in "_-." for c in returned_error.strip())
+            else "oauth_error"
+        )
+        raise OAuthHelperConfigError(f"eBay OAuth callback returned error={safe_err!r}")
+
+    returned_state = (query.get("state") or [None])[0]
+    if not isinstance(returned_state, str) or not returned_state:
+        raise OAuthHelperConfigError(
+            "OAuth callback URL is missing the required state parameter"
+        )
+    if not hmac.compare_digest(returned_state, expected_state):
+        raise OAuthHelperConfigError(
+            "OAuth callback state mismatch; aborting token exchange"
+        )
+
+    code = (query.get("code") or [None])[0]
+    if not isinstance(code, str) or not code.strip():
+        raise OAuthHelperConfigError("No authorization code found in callback URL")
+    return code.strip()
+
+
 async def exchange_callback_async(
-    callback_or_code: str,
+    callback_url: str,
     *,
     source_env: Path = DEFAULT_SOURCE_ENV,
     state_file: Path = DEFAULT_STATE_FILE,
     output_env: Path = DEFAULT_OUTPUT_ENV,
+    consent_file: Path | None = None,
     environment: str | None = None,
     site_id: str | None = None,
-    skip_state_check: bool = False,
 ) -> dict[str, Any]:
-    """Exchange an OAuth callback URL or code and write isolated test credentials."""
-    raw_value = callback_or_code.strip()
+    """Validate callback origin/state (single-use, TTL-checked) and exchange for tokens."""
+    raw_value = callback_url.strip()
     if not raw_value:
-        raise OAuthHelperConfigError("Callback URL or authorization code is empty")
+        raise OAuthHelperConfigError("Callback URL input is empty")
 
-    if not state_file.is_file():
+    if state_file.is_symlink() or not state_file.is_file():
         raise OAuthHelperConfigError(
-            f"State file {state_file} not found; run 'prepare' first"
+            f"State file {state_file} not found or invalid; run 'prepare' first"
         )
     try:
         state_data = json.loads(state_file.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise OAuthHelperConfigError("Could not read OAuth state file") from exc
+    if not isinstance(state_data, dict):
+        raise OAuthHelperConfigError("Invalid OAuth state file format")
+
+    if state_data.get("used") is True:
+        raise OAuthHelperConfigError(
+            "OAuth state has already been used; run 'prepare' again"
+        )
 
     expected_state = str(state_data.get("state") or "")
+    if not expected_state:
+        raise OAuthHelperConfigError(
+            "OAuth state is missing or already consumed; run 'prepare' again"
+        )
+
+    now = datetime.now(timezone.utc)
+    expires_at = _parse_iso_utc(state_data.get("expires_at"))
+    if expires_at is None:
+        created_at = _parse_iso_utc(state_data.get("created_at"))
+        if created_at is not None:
+            expires_at = created_at + timedelta(seconds=DEFAULT_STATE_TTL_SECONDS)
+    if expires_at is None or now >= expires_at:
+        try:
+            state_file.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise OAuthHelperConfigError("OAuth state has expired; run 'prepare' again")
+
+    expected_origin = str(state_data.get("expected_callback_origin") or "").lower()
+    expected_path = str(state_data.get("expected_callback_path") or "/")
+    if not expected_origin:
+        raise OAuthHelperConfigError(
+            "OAuth state is missing expected callback origin; run 'prepare' again"
+        )
+
     env = environment or str(state_data.get("environment") or "") or None
     resolved_site = site_id or str(state_data.get("site_id") or "") or None
     requested_scopes = state_data.get("requested_scopes") or list(
@@ -298,32 +573,29 @@ async def exchange_callback_async(
     )
     requested_scope_str = join_scopes(requested_scopes)
 
-    params = extract_oauth_callback_params(raw_value)
-    if params:
-        returned_error = (params.get("error") or [None])[0]
-        if returned_error:
-            raise OAuthHelperConfigError(
-                f"eBay OAuth callback returned error={returned_error!r}"
-            )
-        returned_state = (params.get("state") or [None])[0]
-        if not skip_state_check and returned_state != expected_state:
-            raise OAuthHelperConfigError(
-                "OAuth callback state mismatch; aborting token exchange"
-            )
-    elif not skip_state_check and "://" in raw_value:
-        raise OAuthHelperConfigError(
-            "Callback URL did not contain a valid authorization code"
-        )
-
-    code = extract_authorization_code(raw_value)
-    if not code:
-        raise OAuthHelperConfigError("No authorization code found in input")
+    code = _validate_callback_url(
+        raw_value,
+        expected_state=expected_state,
+        expected_origin=expected_origin,
+        expected_path=expected_path,
+    )
 
     creds = _resolve_credentials(
         source_env=source_env,
         environment=env,
         site_id=resolved_site,
+        require_callback_url=False,
     )
+
+    # Consume state atomically BEFORE making the token-exchange HTTP request so a
+    # failed or replayed exchange can never reuse the same state token.
+    consumed_payload = {
+        **state_data,
+        "used": True,
+        "used_at": now.isoformat(),
+        "state": "",
+    }
+    _write_private_file(state_file, json.dumps(consumed_payload, indent=2) + "\n")
 
     async with aiohttp.ClientSession() as session:
         client = EbayApiClient(
@@ -341,7 +613,7 @@ async def exchange_callback_async(
     granted_set = parse_scope_set(granted_str)
     missing_requested = [s for s in requested_scopes if s not in granted_set]
     expires_in = int(token_payload.get("expires_in", 7200))
-    expires_at = (
+    expires_at_token = (
         datetime.now(timezone.utc) + timedelta(seconds=expires_in)
     ).isoformat()
 
@@ -354,10 +626,21 @@ async def exchange_callback_async(
         f"EBAY_RUNAME={_quote_env_value(creds['runame'])}",
         f"EBAY_ACCESS_TOKEN={_quote_env_value(str(token_payload['access_token']))}",
         f"EBAY_REFRESH_TOKEN={_quote_env_value(str(token_payload['refresh_token']))}",
-        f"EBAY_ACCESS_TOKEN_EXPIRES_AT={_quote_env_value(expires_at)}",
+        f"EBAY_ACCESS_TOKEN_EXPIRES_AT={_quote_env_value(expires_at_token)}",
         f"EBAY_SCOPES={_quote_env_value(granted_str)}",
     ]
     _write_private_file(output_env, "\n".join(lines) + "\n")
+
+    # Remove transient OAuth artifacts once the isolated grant file is written.
+    try:
+        state_file.unlink(missing_ok=True)
+    except OSError:
+        pass
+    if consent_file is not None and not consent_file.is_symlink():
+        try:
+            consent_file.unlink(missing_ok=True)
+        except OSError:
+            pass
 
     return {
         "status": "exchanged",
@@ -365,7 +648,7 @@ async def exchange_callback_async(
         "site_id": creds["site_id"],
         "output_file": str(output_env),
         "expires_in": expires_in,
-        "access_token_expires_at": expires_at,
+        "access_token_expires_at": expires_at_token,
         "has_refresh_token": bool(token_payload.get("refresh_token")),
         "granted_scopes": sorted(granted_set),
         "missing_requested_scopes": missing_requested,
@@ -379,15 +662,31 @@ async def exchange_callback_async(
 
 
 def _read_callback_input(args: argparse.Namespace) -> str:
-    if args.callback_url:
-        return args.callback_url
+    """Read the redirected callback URL without ever accepting CLI process arguments."""
     if args.code_file:
-        return Path(args.code_file).read_text(encoding="utf-8").strip()
+        code_path = Path(args.code_file)
+        if code_path.is_symlink() or not code_path.is_file():
+            raise OAuthHelperConfigError(
+                "Callback input file must be an existing regular file (not a symlink)"
+            )
+        if os.name == "posix":
+            mode = stat.S_IMODE(os.stat(code_path).st_mode)
+            if mode & 0o077:
+                raise OAuthHelperConfigError(
+                    "Callback input file permissions are too permissive; require 0600 (chmod 600)"
+                )
+        value = code_path.read_text(encoding="utf-8").strip()
+        if getattr(args, "delete_code_file", False):
+            try:
+                code_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        return value
     if not sys.stdin.isatty():
         return sys.stdin.read().strip()
-    raise OAuthHelperConfigError(
-        "Provide --callback-url, --code-file, or pipe the callback URL via stdin"
-    )
+    return getpass.getpass(
+        "Paste redirected eBay callback URL (input hidden): "
+    ).strip()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -406,24 +705,32 @@ def main(argv: list[str] | None = None) -> int:
     prep.add_argument("--consent-file", type=Path, default=DEFAULT_CONSENT_FILE)
     prep.add_argument("--environment", default=None)
     prep.add_argument("--site-id", default=None)
+    prep.add_argument("--expected-callback-url", default=None)
+    prep.add_argument("--state-ttl", type=int, default=DEFAULT_STATE_TTL_SECONDS)
     prep.add_argument(
         "--include-buyer-scopes",
         action="store_true",
         help="Include buy.watchlist.read and buy.auction.read (only after eBay approval).",
     )
 
-    exch = sub.add_parser("exchange", help="Exchange callback URL or code for tokens.")
+    exch = sub.add_parser(
+        "exchange",
+        help=(
+            "Exchange redirected callback URL (read via hidden TTY prompt, stdin "
+            "pipe, or 0600 --code-file) for tokens."
+        ),
+    )
     exch.add_argument("--source-env", type=Path, default=DEFAULT_SOURCE_ENV)
     exch.add_argument("--state-file", type=Path, default=DEFAULT_STATE_FILE)
     exch.add_argument("--output-env", type=Path, default=DEFAULT_OUTPUT_ENV)
+    exch.add_argument("--consent-file", type=Path, default=None)
     exch.add_argument("--environment", default=None)
     exch.add_argument("--site-id", default=None)
-    exch.add_argument("--callback-url", default=None)
     exch.add_argument("--code-file", default=None)
     exch.add_argument(
-        "--skip-state-check",
+        "--delete-code-file",
         action="store_true",
-        help="Allow raw authorization code input without callback query state.",
+        help="Delete --code-file immediately after reading the callback URL.",
     )
 
     args = parser.parse_args(argv)
@@ -435,7 +742,9 @@ def main(argv: list[str] | None = None) -> int:
                 consent_file=args.consent_file,
                 environment=args.environment,
                 site_id=args.site_id,
+                expected_callback_url=args.expected_callback_url,
                 include_buyer_scopes=bool(args.include_buyer_scopes),
+                state_ttl_seconds=int(args.state_ttl),
             )
             print(json.dumps(result, indent=2))
             return 0
@@ -447,20 +756,38 @@ def main(argv: list[str] | None = None) -> int:
                 source_env=args.source_env,
                 state_file=args.state_file,
                 output_env=args.output_env,
+                consent_file=args.consent_file,
                 environment=args.environment,
                 site_id=args.site_id,
-                skip_state_check=bool(args.skip_state_check),
             )
         )
         print(json.dumps(result, indent=2))
         return 0
-    except (OAuthHelperConfigError, EbayError, OSError) as exc:
+    except OAuthHelperConfigError as exc:
         print(
             json.dumps(
                 {
                     "status": "error",
                     "error_type": type(exc).__name__,
                     "error": str(exc),
+                },
+                indent=2,
+            ),
+            file=sys.stderr,
+        )
+        return 2
+    except (EbayError, OSError) as exc:
+        safe_message = (
+            "OAuth token exchange failed"
+            if isinstance(exc, EbayError)
+            else "Local file error while handling OAuth state or credentials"
+        )
+        print(
+            json.dumps(
+                {
+                    "status": "error",
+                    "error_type": type(exc).__name__,
+                    "error": safe_message,
                 },
                 indent=2,
             ),

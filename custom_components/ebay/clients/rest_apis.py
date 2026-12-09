@@ -248,6 +248,7 @@ class RestApisClientMixin:
         profiles = await self._async_rest_get(
             f"{self._endpoints.analytics_base}/seller_standards_profile",
             partial_category="seller_standards",
+            operation="seller_standards.profile",
             allow_404=True,
         )
         parsed = parse_seller_standards_profiles(profiles)
@@ -282,6 +283,7 @@ class RestApisClientMixin:
                     ),
                     params={"evaluation_marketplace_id": marketplace},
                     partial_category="seller_standards",
+                    operation="seller_standards.metric",
                     allow_404=True,
                 )
             except EbayPartialFailure:

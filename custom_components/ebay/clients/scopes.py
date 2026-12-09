@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
@@ -150,6 +150,70 @@ def normalize_modern_capabilities(raw: Any) -> list[str] | None:
         selected = {str(item).strip() for item in raw if isinstance(item, str)}
         return [cap for cap in ALL_MODERN_CAPABILITIES if cap in selected]
     return None
+
+
+def required_modern_capabilities_for_enabled_features(
+    options: Mapping[str, Any],
+) -> list[str]:
+    """Return modern capabilities required for enabled core Buying/Selling features."""
+    required: list[str] = []
+    if bool(options.get(CONF_BUYING_ENABLED, True)):
+        required.extend((MODERN_CAPABILITY_WATCHLIST, MODERN_CAPABILITY_BIDDING))
+    if bool(options.get(CONF_SELLING_ENABLED, True)):
+        required.append(MODERN_CAPABILITY_LISTINGS)
+    return required
+
+
+def missing_required_modern_capabilities(
+    options: Mapping[str, Any],
+    capabilities: Iterable[str] | None,
+) -> list[str]:
+    """Return required modern capabilities missing from ``capabilities``."""
+    if capabilities is None:
+        return []
+    selected = set(capabilities)
+    return [
+        cap
+        for cap in required_modern_capabilities_for_enabled_features(options)
+        if cap not in selected
+    ]
+
+
+def lost_enabled_rest_module_scopes(
+    existing_options: Mapping[str, Any],
+    existing_granted: str | set[str] | None,
+    new_granted: str | set[str],
+) -> dict[str, list[str]]:
+    """Return enabled optional REST modules that would lose previously granted scopes."""
+    new_set = (
+        new_granted if isinstance(new_granted, set) else parse_scope_set(new_granted)
+    )
+    old_set: set[str] | None = (
+        None
+        if existing_granted is None
+        else (
+            existing_granted
+            if isinstance(existing_granted, set)
+            else parse_scope_set(existing_granted)
+        )
+    )
+    lost_by_module: dict[str, list[str]] = {}
+    for option_key, req_scopes in module_scopes().items():
+        if not existing_options.get(option_key):
+            continue
+        if option_key == CONF_ANALYTICS_ENABLED and not existing_options.get(
+            CONF_SELLING_ENABLED, True
+        ):
+            continue
+        required_to_preserve = (
+            list(req_scopes)
+            if old_set is None
+            else [scope for scope in req_scopes if scope in old_set]
+        )
+        lost = [scope for scope in required_to_preserve if scope not in new_set]
+        if lost:
+            lost_by_module[option_key] = lost
+    return lost_by_module
 
 
 def modern_scopes_for_options(options: Mapping[str, Any]) -> list[str]:

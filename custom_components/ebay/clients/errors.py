@@ -60,7 +60,7 @@ class EbayApiError(EbayError):
 
 
 class EbayTradingOperationUnavailableError(EbayApiError):
-    """A Trading XML operation was decommissioned or is no longer supported."""
+    """A Trading XML operation was decommissioned or reported unsupported."""
 
     def __init__(
         self,
@@ -68,9 +68,13 @@ class EbayTradingOperationUnavailableError(EbayApiError):
         *,
         status: int | None = 410,
         call_name: str | None = None,
+        permanent: bool = True,
+        reason: str = "operation_decommissioned",
     ) -> None:
         super().__init__(message, status=status)
         self.call_name = call_name
+        self.permanent = permanent
+        self.reason = reason
 
 
 class EbayGraphQLPermissionError(EbayApiError):
