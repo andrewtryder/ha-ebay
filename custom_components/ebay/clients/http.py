@@ -372,6 +372,7 @@ class RestClientMixin:
         allow_404: bool = False,
         operation: str | None = None,
         accept_language: str | None = None,
+        extra_headers: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         """GET a JSON REST resource with auth retry and bounded retries."""
         op = operation or f"{partial_category}.get"
@@ -405,6 +406,7 @@ class RestClientMixin:
                     allow_404=allow_404,
                     operation=operation,
                     accept_language=accept_language,
+                    extra_headers=extra_headers,
                     deadline=deadline,
                 )
             except EbayAuthError as exc:
@@ -491,6 +493,7 @@ class RestClientMixin:
         allow_404: bool = False,
         operation: str | None = None,
         accept_language: str | None = None,
+        extra_headers: dict[str, str] | None = None,
         deadline: float | None = None,
     ) -> dict[str, Any]:
         """GET a JSON REST resource once without retrying."""
@@ -549,6 +552,8 @@ class RestClientMixin:
         }
         if language:
             headers["Accept-Language"] = language
+        if extra_headers:
+            headers.update(extra_headers)
 
         try:
             async with self._session.get(

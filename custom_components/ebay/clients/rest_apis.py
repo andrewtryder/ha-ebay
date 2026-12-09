@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 import logging
 from typing import Any
+from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 import aiohttp
@@ -602,3 +604,102 @@ class RestApisClientMixin:
                     finances["funds_currency"] = parsed["currency"]
             except EbayPartialFailure:
                 pass
+
+    # ------------------------------------------------------------------
+    # Buy Browse Enrichment (Read-Only Item Metadata)
+    # ------------------------------------------------------------------
+
+    async def async_fetch_browse_item_summary(
+        self, rest_item_id: str
+    ) -> dict[str, Any] | None:
+        """Fetch read-only item metadata via Browse ``getItem`` when authorized."""
+        if not isinstance(rest_item_id, str) or not rest_item_id.strip():
+            return None
+        marketplace = marketplace_id_for_site(self.site_id)
+        if marketplace is None:
+            return None
+        encoded_id = quote(rest_item_id.strip(), safe="")
+        return await self._async_rest_get(
+            f"{self._endpoints.browse}/item/{encoded_id}",
+            params={"fieldgroups": "COMPACT"},
+            partial_category="browse_item",
+            allow_404=True,
+            operation="browse.get_item",
+            extra_headers={"X-EBAY-C-MARKETPLACE-ID": marketplace},
+        )
+
+    async def async_enrich_items_via_browse(
+        self,
+        items: list[tuple[str, str | None]],
+        *,
+        max_calls: int = 30,
+        concurrency: int = 4,
+    ) -> dict[str, dict[str, Any]]:
+        """Bounded, cached Browse enrichment for GraphQL buyer items.
+
+        Permanently suppresses further Browse attempts on HTTP 403 entitlement
+        denials and soft-fails cleanly on transient item errors.
+        """
+        cache = getattr(self, "capability_cache", None)
+        if cache is not None and cache.is_denied(
+            "browse.get_item", environment=self.environment, site_id=self.site_id
+        ):
+            return {}
+        results: dict[str, dict[str, Any]] = {}
+        to_fetch: list[tuple[str, str]] = []
+        get_cached = getattr(self, "_get_cached_metadata", None)
+        set_cached = getattr(self, "_set_cached_metadata", None)
+        for lid, rest_id in items:
+            if not lid or not rest_id:
+                continue
+            cached = (
+                get_cached(f"browse:{self.environment}:{lid}") if get_cached else None
+            )
+            if cached is not None:
+                results[lid] = cached
+                continue
+            if len(to_fetch) < max_calls:
+                to_fetch.append((lid, rest_id))
+        if not to_fetch:
+            return results
+
+        semaphore = asyncio.Semaphore(max(1, concurrency))
+
+        async def _fetch_one(
+            lid: str, rest_id: str
+        ) -> tuple[str, dict[str, Any] | None]:
+            async with semaphore:
+                if cache is not None and cache.is_denied(
+                    "browse.get_item",
+                    environment=self.environment,
+                    site_id=self.site_id,
+                ):
+                    return lid, None
+                try:
+                    payload = await self.async_fetch_browse_item_summary(rest_id)
+                    if isinstance(payload, dict) and payload:
+                        if set_cached:
+                            set_cached(f"browse:{self.environment}:{lid}", payload)
+                        return lid, payload
+                    return lid, None
+                except EbayAuthError:
+                    raise
+                except EbayPartialFailure as exc:
+                    status = exc.failure.http_status if exc.failure else None
+                    if status == 403 and cache is not None:
+                        cache.mark_denied(
+                            "browse.get_item",
+                            "http_403",
+                            environment=self.environment,
+                            site_id=self.site_id,
+                        )
+                    return lid, None
+                except (aiohttp.ClientError, TimeoutError):
+                    return lid, None
+
+        for lid, payload in await asyncio.gather(
+            *(_fetch_one(lid, rest_id) for lid, rest_id in to_fetch)
+        ):
+            if payload is not None:
+                results[lid] = payload
+        return results

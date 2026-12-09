@@ -4,13 +4,24 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..const import CONF_ANALYTICS_ENABLED, CONF_SELLING_ENABLED
+from ..const import (
+    CONF_ANALYTICS_ENABLED,
+    CONF_BUYING_ENABLED,
+    CONF_MODERN_API_ENABLED,
+    CONF_SELLING_ENABLED,
+)
 
 CORE_SCOPE = "https://api.ebay.com/oauth/api_scope"
 SCOPE_IDENTITY_READONLY = (
     "https://api.ebay.com/oauth/api_scope/commerce.identity.readonly"
 )
-SCOPE_LISTING_READ = "https://api.ebay.com/oauth/api_scope/sell.listing.read"
+SCOPE_BUY_WATCHLIST_READ = "https://api.ebay.com/oauth/api_scope/buy.watchlist.read"
+SCOPE_BUY_AUCTION_READ = "https://api.ebay.com/oauth/api_scope/buy.auction.read"
+SCOPE_SELL_LISTING_READ = "https://api.ebay.com/oauth/api_scope/sell.listing.read"
+SCOPE_LISTING_READ = SCOPE_SELL_LISTING_READ
+SCOPE_SELL_OFFER_READ = "https://api.ebay.com/oauth/api_scope/sell.offer.read"
+SCOPE_SELL_ORDER_READ = "https://api.ebay.com/oauth/api_scope/sell.order.read"
+SCOPE_SELL_COMMITMENT_READ = "https://api.ebay.com/oauth/api_scope/sell.commitment.read"
 SCOPE_ANALYTICS_READONLY = (
     "https://api.ebay.com/oauth/api_scope/sell.analytics.readonly"
 )
@@ -22,6 +33,16 @@ SCOPE_FEEDBACK = "https://api.ebay.com/oauth/api_scope/commerce.feedback"
 SCOPE_MESSAGE = "https://api.ebay.com/oauth/api_scope/commerce.message"
 SCOPE_ACCOUNT_READONLY = "https://api.ebay.com/oauth/api_scope/sell.account.readonly"
 SCOPE_FINANCES = "https://api.ebay.com/oauth/api_scope/sell.finances"
+
+MODERN_READ_SCOPES = (
+    SCOPE_IDENTITY_READONLY,
+    SCOPE_BUY_WATCHLIST_READ,
+    SCOPE_BUY_AUCTION_READ,
+    SCOPE_SELL_LISTING_READ,
+    SCOPE_SELL_OFFER_READ,
+    SCOPE_SELL_ORDER_READ,
+    SCOPE_SELL_COMMITMENT_READ,
+)
 
 ALL_OPTIONAL_SCOPES = (
     SCOPE_ANALYTICS_READONLY,
@@ -64,9 +85,28 @@ def join_scopes(scopes: list[str] | tuple[str, ...] | set[str]) -> str:
     return " ".join(ordered)
 
 
-def scopes_for_options(options: dict[str, Any]) -> str:
+def modern_scopes_for_options(options: dict[str, Any]) -> list[str]:
+    """Return read-only modern GraphQL/Identity scopes for enabled options."""
+    scopes: list[str] = [SCOPE_IDENTITY_READONLY]
+    if options.get(CONF_BUYING_ENABLED, True):
+        scopes.extend((SCOPE_BUY_WATCHLIST_READ, SCOPE_BUY_AUCTION_READ))
+    if options.get(CONF_SELLING_ENABLED, True):
+        scopes.extend(
+            (
+                SCOPE_SELL_LISTING_READ,
+                SCOPE_SELL_OFFER_READ,
+                SCOPE_SELL_ORDER_READ,
+                SCOPE_SELL_COMMITMENT_READ,
+            )
+        )
+    return list(dict.fromkeys(scopes))
+
+
+def scopes_for_options(options: dict[str, Any], *, include_modern: bool = False) -> str:
     """Return the OAuth scope string required by enabled feature options."""
     scopes: list[str] = [CORE_SCOPE]
+    if include_modern or options.get(CONF_MODERN_API_ENABLED):
+        scopes.extend(modern_scopes_for_options(options))
     for option_key, option_scopes in module_scopes().items():
         if not options.get(option_key):
             continue
@@ -85,6 +125,14 @@ def missing_scopes_for_options(
     """Return enabled modules whose required scopes are not all granted."""
     granted_set = granted if isinstance(granted, set) else parse_scope_set(granted)
     missing: dict[str, list[str]] = {}
+    if options.get(CONF_MODERN_API_ENABLED):
+        absent_modern = [
+            scope
+            for scope in modern_scopes_for_options(options)
+            if scope not in granted_set
+        ]
+        if absent_modern:
+            missing[CONF_MODERN_API_ENABLED] = absent_modern
     for option_key, option_scopes in module_scopes().items():
         if not options.get(option_key):
             continue
@@ -108,8 +156,31 @@ def resolve_granted_scopes(requested: str, token: dict[str, Any] | None = None) 
 
 
 def has_core_scope(scopes: str | None) -> bool:
-    """Return True when the stored grant includes the core Trading API scope."""
+    """Return True when the stored grant includes the core Trading/Browse API scope."""
     return CORE_SCOPE in parse_scope_set(scopes)
+
+
+def has_modern_core_scopes(scopes: str | set[str] | None) -> bool:
+    """Return True when the grant supports modern-only identity and read operation(s)."""
+    granted = scopes if isinstance(scopes, set) else parse_scope_set(scopes)
+    if SCOPE_IDENTITY_READONLY not in granted:
+        return False
+    return bool(
+        granted
+        & {
+            SCOPE_BUY_WATCHLIST_READ,
+            SCOPE_BUY_AUCTION_READ,
+            SCOPE_SELL_LISTING_READ,
+            SCOPE_SELL_OFFER_READ,
+            SCOPE_SELL_ORDER_READ,
+            SCOPE_SELL_COMMITMENT_READ,
+        }
+    )
+
+
+def has_any_supported_core_scope(scopes: str | None) -> bool:
+    """Return True when either legacy core scope or modern-only core scopes are granted."""
+    return has_core_scope(scopes) or has_modern_core_scopes(scopes)
 
 
 # Full union retained for docs/tests; routine authorize uses CORE_SCOPE or
