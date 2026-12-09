@@ -54,9 +54,10 @@ This document details the architectural design, API transport layer, capability-
 
 `SectionFetchMixin` selects the provider for each section/sub-collection independently using `ApiCapabilityCache`:
 
-1. **Modern GraphQL + REST (Preferred when authorized & entitled)**:
+1. **Modern GraphQL + REST (Preferred when enabled, authorized & entitled)**:
+   - Controlled explicitly by `auth_mode` (`legacy`, `dual`, `modern_only`), `modern_api_enabled`, granular `modern_capabilities`, and `ApiCapabilityCache`: dual-mode grants respect `modern_api_enabled = False` cleanly, whereas `modern_only` requires `modern_api_enabled = True` and never falls back to Trading XML.
    - Requires the exact read-only OAuth scope for the operation, a supported eBay marketplace (`X-EBAY-C-MARKETPLACE-ID`), and no prior permanent `HTTP 403` / `FORBIDDEN` denial recorded for that account.
-   - When a grant holds `commerce.identity.readonly` and modern read scopes without `https://api.ebay.com/oauth/api_scope`, ordinary polling runs in **modern-only mode** with zero Trading XML calls.
+   - Grants lacking `CORE_SCOPE` (`COMPLETE_MODERN`, `PARTIAL_MODERN`, `NO_APPLICABLE_AUTH`) execute **zero Trading XML calls** across polling, feedback username resolution, and identity checks.
 2. **Trading XML Compatibility Fallback (`TradingClientMixin`)**:
    - Retained for existing installations carrying only `https://api.ebay.com/oauth/api_scope`, for operations where an application receives `HTTP 403` entitlement denial from eBay's GraphQL gateway, and for lifetime view counts (`GetSellerList.HitCount`, which is not exposed in `eBay_Graph.graphqls`).
    - Non-permission errors (`HTTP 401`, malformed payloads, transient `5xx` or timeouts) never trigger silent XML fallback.

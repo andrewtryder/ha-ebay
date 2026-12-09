@@ -88,8 +88,13 @@ When a new account is added or reauthorized:
 - **Heterogeneous unlinked types (`EIASToken` vs. bare `modern_user_id` without dual-verified link)**: Fails closed as `AccountEquivalence.UNKNOWN`—never assumes `EIASToken` and `userId` are interchangeable or compares mutable usernames.
 - **Different environment**: Permitted (completely isolated configs and entity registries).
 
-### Optional Modern Scope Upgrade
-Existing installations continue functioning with `https://api.ebay.com/oauth/api_scope` without forced reauthorization. Users who want to opt into modern GraphQL and Identity scopes can enable **Prefer modern eBay APIs (GraphQL / Identity)** under **Options -> General**; Home Assistant will prompt for reauthorization only for the read-only scopes matching their enabled features (`buy.watchlist.read`, `buy.auction.read`, `sell.listing.read`, `sell.offer.read`, `sell.order.read`, `sell.commitment.read`, `commerce.identity.readonly`).
+### Authorization Modes & Modern Capabilities
+`ha-ebay` supports three explicit OAuth authorization modes selectable during setup and Options -> General (`CONF_AUTH_MODE`):
+1. **Legacy-only (`legacy`)**: Requests `https://api.ebay.com/oauth/api_scope` plus optional REST scopes; runs all core polling on Trading XML.
+2. **Transitional Dual (`dual`)**: Requests `api_scope` alongside `commerce.identity.readonly` and selected modern GraphQL scopes, enabling safe `modern_api_enabled` opt-in, XML fallback on HTTP 403, and seamless rollback.
+3. **Modern-only (`modern_only`)**: Requests `commerce.identity.readonly` plus granular `modern_capabilities` (`watchlist`, `bidding`, `listings`, `offers`, `orders`, `commitments`) **without** `api_scope`, locks `modern_api_enabled = True`, executes zero Trading XML calls, and suppresses legacy-scope repair warnings.
+
+Existing legacy installations retain `modern_api_enabled = False` and continue using `api_scope` with zero forced reauthorization. Upgrading to dual or modern-only scopes triggers native reauthorization only for the enabled capabilities.
 
 ---
 
