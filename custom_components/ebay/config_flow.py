@@ -32,6 +32,8 @@ from .clients.endpoints import (
 )
 from .clients.scopes import (
     CORE_SCOPE,
+    SCOPE_IDENTITY_READONLY,
+    parse_scope_set,
     resolve_granted_scopes,
     scopes_for_options,
 )
@@ -198,12 +200,16 @@ class EbayConfigFlow(config_entry_oauth2_flow.AbstractOAuth2FlowHandler, domain=
         # Authenticate and verify account identity with the freshly obtained access token
         access_token = token.get("access_token", "")
         session = async_get_clientsession(self.hass)
+        verify_kwargs: dict[str, Any] = {
+            "environment": self._data[CONF_ENVIRONMENT],
+            "access_token": access_token,
+            "client_id": self._data.get(CONF_CLIENT_ID, ""),
+            "site_id": self._data.get(CONF_SITE_ID, "0"),
+        }
+        if SCOPE_IDENTITY_READONLY in parse_scope_set(entry_data[CONF_OAUTH_SCOPES]):
+            verify_kwargs["granted_scopes"] = entry_data[CONF_OAUTH_SCOPES]
         account_identity = await async_verify_authenticated_account(
-            session,
-            environment=self._data[CONF_ENVIRONMENT],
-            access_token=access_token,
-            client_id=self._data.get(CONF_CLIENT_ID, ""),
-            site_id=self._data.get(CONF_SITE_ID, "0"),
+            session, **verify_kwargs
         )
 
         if self.source == config_entries.SOURCE_REAUTH:
@@ -218,9 +224,12 @@ class EbayConfigFlow(config_entry_oauth2_flow.AbstractOAuth2FlowHandler, domain=
                 )
                 return self.async_abort(reason="cannot_connect")
 
-            if account_identity.identifier_type != AccountIdentifierType.EIASTOKEN:
+            if account_identity.identifier_type not in (
+                AccountIdentifierType.EIASTOKEN,
+                AccountIdentifierType.MODERN_USER_ID,
+            ):
                 _LOGGER.warning(
-                    "Reauthorization aborted: newly authenticated account lacks durable EIASToken identifier for entry_id=%s",
+                    "Reauthorization aborted: newly authenticated account lacks durable identifier for entry_id=%s",
                     entry_id,
                 )
                 return self.async_abort(reason="account_unverifiable")
@@ -271,15 +280,20 @@ class EbayConfigFlow(config_entry_oauth2_flow.AbstractOAuth2FlowHandler, domain=
             )
             return self.async_abort(reason="account_unverifiable")
 
-        # Require durable EIASToken for multi-account onboarding
-        if account_identity.identifier_type != AccountIdentifierType.EIASTOKEN:
+        # Require durable EIASToken or modern userId for multi-account onboarding
+        if account_identity.identifier_type not in (
+            AccountIdentifierType.EIASTOKEN,
+            AccountIdentifierType.MODERN_USER_ID,
+        ):
             _LOGGER.warning(
-                "Setup aborted: authenticated account lacks durable EIASToken identifier"
+                "Setup aborted: authenticated account lacks durable identifier"
             )
             return self.async_abort(reason="account_unverifiable")
 
         account_unique_id = compute_account_unique_id(
-            self._data[CONF_ENVIRONMENT], account_identity.account_id
+            self._data[CONF_ENVIRONMENT],
+            account_identity.account_id,
+            identifier_type=account_identity.identifier_type,
         )
 
         # Duplicate detection across all existing entries

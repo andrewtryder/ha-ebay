@@ -113,7 +113,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
     from .api import EbayApiClient
-    from .clients.scopes import has_core_scope
+    from .clients.scopes import has_any_supported_core_scope
     from .coordinator import EbayDataUpdateCoordinator
     from .storage import (
         async_load_ending_soon_fired,
@@ -121,7 +121,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         async_load_repair_streaks,
     )
 
-    if not has_core_scope(entry.data.get(CONF_OAUTH_SCOPES)):
+    if not has_any_supported_core_scope(entry.data.get(CONF_OAUTH_SCOPES)):
         raise ConfigEntryAuthFailed(
             "eBay OAuth is missing the core API scope; reauthorize to continue"
         )
