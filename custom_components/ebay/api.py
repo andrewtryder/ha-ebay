@@ -21,6 +21,7 @@ from .clients.errors import (
 )
 from .clients.graphql import GraphQLClientMixin, ListingQuery
 from .clients.http import RestClientMixin
+from .clients.resilience import graphql_cooldown_family
 from .clients.rest_apis import RestApisClientMixin
 from .clients.scopes import MODERN_READ_SCOPES, parse_scope_set
 from .clients.trading import TradingClientMixin
@@ -117,7 +118,7 @@ class EbayApiClient(
         tracker = self.rate_limit_tracker
         graphql_cooldowns: dict[str, float] = {}
         for op in ListingQuery:
-            family = f"graphql:{self.environment}:{op.value}"
+            family = graphql_cooldown_family(self.environment, op.value)
             remaining = tracker.cooldown_remaining(family, self.client_id)
             if remaining > 0.0:
                 graphql_cooldowns[op.value] = round(remaining, 1)

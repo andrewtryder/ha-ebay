@@ -7,7 +7,7 @@ import base64
 import json
 import logging
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from typing import Any, NoReturn
 
 import aiohttp
@@ -162,19 +162,16 @@ class RestClientMixin:
         """Return whether the cached access token is close to expiry."""
         if self._access_token_expires_at is None:
             return True
-        return (
-            datetime.now(timezone.utc) + TOKEN_REFRESH_MARGIN
-            >= self._access_token_expires_at
-        )
+        return datetime.now(UTC) + TOKEN_REFRESH_MARGIN >= self._access_token_expires_at
 
     def _store_access_token(self, payload: dict[str, Any]) -> None:
         """Cache an access token and its expiry."""
         self._access_token = payload["access_token"]
         expires_in = _to_int(payload.get("expires_in"))
         if expires_in is None:
-            self._access_token_expires_at = datetime.now(timezone.utc)
+            self._access_token_expires_at = datetime.now(UTC)
             return
-        self._access_token_expires_at = datetime.now(timezone.utc) + timedelta(
+        self._access_token_expires_at = datetime.now(UTC) + timedelta(
             seconds=expires_in
         )
 
@@ -452,7 +449,7 @@ class RestClientMixin:
                         await policy.async_wait(delay)
                         continue
                 raise
-            except (asyncio.CancelledError, EbayParseError):
+            except asyncio.CancelledError, EbayParseError:
                 raise
             except Exception as exc:
                 if policy.is_transient_exception(exc):
@@ -611,7 +608,7 @@ class RestClientMixin:
                         error_payload = _safe_ebay_error_payload(
                             await response.json(content_type=None)
                         )
-                    except (aiohttp.ContentTypeError, json.JSONDecodeError):
+                    except aiohttp.ContentTypeError, json.JSONDecodeError:
                         error_payload = None
 
                     classification = classify_rest_status(
@@ -646,7 +643,7 @@ class RestClientMixin:
                         error_payload = _safe_ebay_error_payload(
                             await response.json(content_type=None)
                         )
-                    except (aiohttp.ContentTypeError, json.JSONDecodeError):
+                    except aiohttp.ContentTypeError, json.JSONDecodeError:
                         error_payload = None
 
                     classification = classify_rest_status(

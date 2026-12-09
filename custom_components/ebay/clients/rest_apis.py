@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 import logging
 from typing import Any
 from urllib.parse import quote
@@ -156,7 +156,7 @@ class RestApisClientMixin:
         lookback_days: int = ORDERS_LOOKBACK_DAYS,
     ) -> tuple[dict[str, Any], bool]:
         """Fetch open and recent orders; return summary and truncation flag."""
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         start = now - timedelta(days=lookback_days)
         filters = [
             encode_fulfillment_status_filter(["NOT_STARTED", "IN_PROGRESS"]),
@@ -191,7 +191,7 @@ class RestApisClientMixin:
                     try:
                         if offset >= int(total):
                             break
-                    except (TypeError, ValueError):
+                    except TypeError, ValueError:
                         pass
                 elif len(orders) < ORDERS_PAGE_LIMIT:
                     break
@@ -230,7 +230,7 @@ class RestApisClientMixin:
                 try:
                     if offset >= int(total):
                         break
-                except (TypeError, ValueError):
+                except TypeError, ValueError:
                     pass
             elif len(summaries) < DISPUTES_PAGE_LIMIT:
                 break
@@ -451,7 +451,7 @@ class RestApisClientMixin:
                     try:
                         if offset >= int(total):
                             break
-                    except (TypeError, ValueError):
+                    except TypeError, ValueError:
                         pass
                 elif len(items) < FEEDBACK_ITEMS_PAGE_LIMIT:
                     break
@@ -492,7 +492,7 @@ class RestApisClientMixin:
         """Fetch member conversation metadata aggregates."""
         merged: dict[str, dict[str, Any]] = {}
         truncated = False
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         offset = 0
         for page in range(CONVERSATIONS_MAX_PAGES):
             payload = await self._async_rest_get(
@@ -517,7 +517,7 @@ class RestApisClientMixin:
                 try:
                     if offset >= int(total):
                         break
-                except (TypeError, ValueError):
+                except TypeError, ValueError:
                     pass
             elif len(conversations) < CONVERSATIONS_PAGE_LIMIT:
                 break
@@ -596,7 +596,7 @@ class RestApisClientMixin:
 
     async def _async_fetch_period_summaries(self, finances: dict[str, Any]) -> None:
         """Soft-fetch rolling/day/month transaction and payout summaries."""
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         windows = (
             ("recent", *utc_rolling_days_bounds(30, now)),
             ("daily", *utc_day_bounds(now)),
@@ -740,7 +740,7 @@ class RestApisClientMixin:
                             site_id=self.site_id,
                         )
                     return lid, None
-                except (aiohttp.ClientError, TimeoutError):
+                except aiohttp.ClientError, TimeoutError:
                     return lid, None
 
         for lid, payload in await asyncio.gather(

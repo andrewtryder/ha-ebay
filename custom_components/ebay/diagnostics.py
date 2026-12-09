@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -246,7 +246,7 @@ def _safe_warnings(warnings: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def _section_ages_minutes(data: dict[str, Any]) -> dict[str, float | None]:
     """Return minutes since each section was last fetched."""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     ages: dict[str, float | None] = {}
     for section, value in (data.get("section_last_fetched") or {}).items():
         if isinstance(value, datetime):
@@ -349,6 +349,6 @@ async def _async_integration_version(hass: HomeAssistant) -> str | None:
     """Return the integration version from Home Assistant's integration loader."""
     try:
         integration = await async_get_integration(hass, DOMAIN)
-    except (IntegrationNotFound, KeyError, TypeError, AttributeError):
+    except IntegrationNotFound, KeyError, TypeError, AttributeError:
         return None
     return str(integration.version) if integration.version is not None else None

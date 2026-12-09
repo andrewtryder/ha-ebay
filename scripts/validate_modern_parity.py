@@ -12,14 +12,16 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from enum import StrEnum
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import time
 from typing import Any
+from urllib.parse import urlparse
 
 import aiohttp
 
@@ -249,14 +251,14 @@ def _parse_expiry_timestamp(raw: str | None) -> datetime | None:
     text = raw.strip()
     try:
         epoch = float(text)
-        return datetime.fromtimestamp(epoch, tz=timezone.utc)
+        return datetime.fromtimestamp(epoch, tz=UTC)
     except ValueError:
         pass
     try:
         parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
         if parsed.tzinfo is None:
-            return parsed.replace(tzinfo=timezone.utc)
-        return parsed.astimezone(timezone.utc)
+            return parsed.replace(tzinfo=UTC)
+        return parsed.astimezone(UTC)
     except ValueError as exc:
         raise ParityConfigError(
             "Invalid EBAY_ACCESS_TOKEN_EXPIRES_AT format (use ISO-8601 or epoch seconds)"
@@ -350,7 +352,7 @@ def _validate_runtime_config(
                     "Refresh-token-only mode requires valid non-placeholder "
                     "EBAY_CLIENT_ID and EBAY_CLIENT_SECRET"
                 )
-        if expires_at is not None and expires_at <= datetime.now(timezone.utc):
+        if expires_at is not None and expires_at <= datetime.now(UTC):
             if (
                 not refresh_token
                 or _is_placeholder(client_id)
@@ -381,8 +383,57 @@ def _validate_runtime_config(
     }
 
 
-def _values_match(left: Any, right: Any) -> bool:
-    """Compare normalized scalar/datetime values with minor float tolerance."""
+_EBAY_HOST_RE = re.compile(
+    r"^(?:[a-z0-9-]+\.)*ebay\.(?:com|co\.uk|de|fr|it|es|ca|com\.au|at|be|ch|ie|nl|pl|com\.hk|com\.my|ph|com\.sg)$"
+)
+_EBAY_ITM_PATH_RE = re.compile(r"^/itm/(?:[^/]+/)?(\d+)/?$")
+_EBAY_EPS_HASH_RE = re.compile(r"/(?:images/g|z)/([^/]+)/")
+
+
+def _canonical_ebay_item_url(raw: str) -> tuple[str, str, str] | None:
+    """Return ``(scheme, host, item_id)`` for canonical eBay ``/itm/`` URLs."""
+    parsed = urlparse(raw.strip())
+    scheme = parsed.scheme.lower()
+    host = (parsed.hostname or "").lower()
+    if scheme not in {"http", "https"} or not _EBAY_HOST_RE.fullmatch(host):
+        return None
+    match = _EBAY_ITM_PATH_RE.fullmatch(parsed.path)
+    if match is None:
+        return None
+    return scheme, host, match.group(1)
+
+
+def _canonical_ebay_image_asset(raw: str) -> tuple[str, str] | None:
+    """Return ``(host, eps_hash)`` for eBay EPS ``i.ebayimg.com`` image URLs."""
+    parsed = urlparse(raw.strip())
+    scheme = parsed.scheme.lower()
+    host = (parsed.hostname or "").lower()
+    if scheme != "https" or host != "i.ebayimg.com":
+        return None
+    match = _EBAY_EPS_HASH_RE.search(parsed.path)
+    if match is None:
+        return None
+    return host, match.group(1)
+
+
+def _values_match(left: Any, right: Any, *, field: str | None = None) -> bool:
+    """Compare normalized scalar/datetime values with canonical URL/image and float tolerance."""
+    if field == "url" and isinstance(left, str) and isinstance(right, str):
+        if left == right:
+            return True
+        canon_left = _canonical_ebay_item_url(left)
+        canon_right = _canonical_ebay_item_url(right)
+        if canon_left is not None and canon_right is not None:
+            return canon_left == canon_right
+        return False
+    if field == "image" and isinstance(left, str) and isinstance(right, str):
+        if left == right:
+            return True
+        img_left = _canonical_ebay_image_asset(left)
+        img_right = _canonical_ebay_image_asset(right)
+        if img_left is not None and img_right is not None:
+            return img_left == img_right
+        return False
     if isinstance(left, datetime) and isinstance(right, datetime):
         return abs((left - right).total_seconds()) <= 5.0
     if isinstance(left, (int, float)) and isinstance(right, (int, float)):
@@ -498,7 +549,7 @@ def compare_item_collections(
                 modern_missing += 1
             elif left is None and right is not None:
                 xml_missing += 1
-            elif _values_match(left, right):
+            elif _values_match(left, right, field=field):
                 matched += 1
             else:
                 mismatched += 1
@@ -923,7 +974,7 @@ def build_sanitized_parity_report(
     """Assemble a strict privacy-safe aggregate parity report."""
     is_live = mode == "live"
     report: dict[str, Any] = {
-        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "generated_at": datetime.now(UTC).isoformat(),
         "mode": mode,
         "live_verification_performed": is_live,
         "environment": environment,
@@ -1597,6 +1648,7 @@ async def _run_live_parity(config: dict[str, Any]) -> tuple[dict[str, Any], int]
         op: ParityStatus.NOT_TESTED.value for op in ALL_OPERATIONS
     }
     assessments: dict[str, dict[str, Any]] = {}
+    individual_api_access: dict[str, dict[str, Any]] | None = None
 
     async with aiohttp.ClientSession() as session:
         client = EbayApiClient(
@@ -1611,7 +1663,7 @@ async def _run_live_parity(config: dict[str, Any]) -> tuple[dict[str, Any], int]
         if config["access_token"]:
             client._access_token = config["access_token"]
             client._access_token_expires_at = config["access_token_expires_at"] or (
-                datetime.now(timezone.utc) + timedelta(hours=2)
+                datetime.now(UTC) + timedelta(hours=2)
             )
         if granted_scopes is not None:
             client._granted_scopes = set(granted_scopes)
@@ -2465,14 +2517,18 @@ async def _run_live_parity(config: dict[str, Any]) -> tuple[dict[str, Any], int]
                 if xml_views is not None:
                     analytics_views: dict[str, int] = {}
                     analytics_partial = False
-                    if _has_required_scope(granted_scopes, SCOPE_ANALYTICS_READONLY):
+                    analytics_item_ids = list(xml_views or xml_selling or ())
+                    if (
+                        _has_required_scope(granted_scopes, SCOPE_ANALYTICS_READONLY)
+                        and analytics_item_ids
+                    ):
                         try:
                             t0 = time.monotonic()
                             (
                                 analytics_views,
                                 analytics_partial,
                             ) = await client.async_fetch_analytics_views(
-                                list(xml_views)
+                                analytics_item_ids
                             )
                             timings_ms["views_analytics_30d"] = (
                                 time.monotonic() - t0
@@ -2526,6 +2582,26 @@ async def _run_live_parity(config: dict[str, Any]) -> tuple[dict[str, Any], int]
                         unmet_retirement_requirements=views_unmet,
                     )
 
+        if config.get("probe_apis"):
+            discovered_selling = (
+                sorted(xml_selling) if isinstance(xml_selling, dict) else []
+            )
+            discovered_watched = (
+                sorted(xml_watched) if isinstance(xml_watched, dict) else []
+            )
+            individual_api_access = await _run_individual_api_probes(
+                client,
+                session,
+                environment=env,
+                site_id=site_id,
+                access_token=token,
+                client_id=config["client_id"],
+                granted_scopes=granted_scopes,
+                rest_identity=rest_id,
+                discovered_selling_ids=discovered_selling,
+                discovered_watched_ids=discovered_watched,
+            )
+
     selected_statuses = [statuses[op] for op in selected_ops]
     if any(s == ParityStatus.FAIL.value for s in selected_statuses):
         overall = ParityStatus.FAIL.value
@@ -2548,27 +2624,6 @@ async def _run_live_parity(config: dict[str, Any]) -> tuple[dict[str, Any], int]
     else:
         overall = ParityStatus.INCONCLUSIVE.value
         exit_code = EXIT_PARITY_OR_API_FAIL
-
-    individual_api_access: dict[str, dict[str, Any]] | None = None
-    if config.get("probe_apis"):
-        discovered_selling = (
-            sorted(xml_selling) if isinstance(xml_selling, dict) else []
-        )
-        discovered_watched = (
-            sorted(xml_watched) if isinstance(xml_watched, dict) else []
-        )
-        individual_api_access = await _run_individual_api_probes(
-            client,
-            session,
-            environment=env,
-            site_id=site_id,
-            access_token=token,
-            client_id=config["client_id"],
-            granted_scopes=granted_scopes,
-            rest_identity=rest_id,
-            discovered_selling_ids=discovered_selling,
-            discovered_watched_ids=discovered_watched,
-        )
 
     report = build_sanitized_parity_report(
         environment=env,

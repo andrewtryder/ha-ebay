@@ -52,7 +52,7 @@ def _summary_count_on(
         return None
     try:
         return int(value) > 0
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return bool(value)
 
 

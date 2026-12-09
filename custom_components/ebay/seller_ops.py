@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from typing import Any
 from urllib.parse import quote
 
@@ -118,9 +118,7 @@ def _parse_ebay_datetime(value: Any) -> datetime | None:
 
 
 def _date_only_utc(value: datetime) -> datetime:
-    return value.astimezone(timezone.utc).replace(
-        hour=0, minute=0, second=0, microsecond=0
-    )
+    return value.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
 
 
 def encode_fulfillment_status_filter(statuses: list[str]) -> str:
@@ -140,7 +138,7 @@ def normalize_order(
     raw: dict[str, Any], *, now: datetime | None = None
 ) -> dict[str, Any]:
     """Normalize one Fulfillment API order into a safe summary record."""
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     order_id = str(raw.get("orderId") or "")
     payment_status = str(raw.get("orderPaymentStatus") or "")
     fulfillment_status = str(raw.get("orderFulfillmentStatus") or "")
@@ -287,7 +285,7 @@ def _metric_value(metrics: list[dict[str, Any]], key: str) -> float | None:
             return None
         try:
             return float(raw)
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             return None
     return None
 
@@ -436,7 +434,7 @@ def _coerce_int(value: Any) -> int | None:
         if value is None or value == "":
             return None
         return int(float(value))
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return None
 
 
@@ -445,7 +443,7 @@ def _coerce_float(value: Any) -> float | None:
         if value is None or value == "":
             return None
         return float(value)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return None
 
 
@@ -595,7 +593,7 @@ def parse_feedback_summary(payload: dict[str, Any]) -> dict[str, Any]:
                         or recent_negative
                         or 0
                     )
-                except (TypeError, ValueError):
+                except TypeError, ValueError:
                     continue
 
     seller_metrics = payload.get("sellerMetrics") or {}
@@ -681,7 +679,7 @@ def parse_awaiting_feedback_count(payload: dict[str, Any]) -> int:
     if total is not None:
         try:
             return int(total)
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             pass
     return len(items)
 
@@ -740,7 +738,7 @@ def summarize_messages(
     conversations: list[dict[str, Any]], *, now: datetime | None = None
 ) -> dict[str, Any]:
     """Aggregate conversation metadata into counts."""
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     by_id = {
         convo["conversation_id"]: convo
         for convo in conversations
@@ -1082,14 +1080,14 @@ def parse_payout_summary(payload: dict[str, Any]) -> dict[str, Any]:
 
 def finances_date_range_filter(field: str, start: datetime, end: datetime) -> str:
     """Build a Finances OpenAPI date-range filter value."""
-    start_s = start.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
-    end_s = end.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    start_s = start.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    end_s = end.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.000Z")
     return f"{field}:[{start_s}..{end_s}]"
 
 
 def utc_day_bounds(now: datetime | None = None) -> tuple[datetime, datetime]:
     """Return UTC start/end for the calendar day containing ``now``."""
-    stamp = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    stamp = (now or datetime.now(UTC)).astimezone(UTC)
     start = stamp.replace(hour=0, minute=0, second=0, microsecond=0)
     end = start + timedelta(days=1) - timedelta(milliseconds=1)
     return start, end
@@ -1097,7 +1095,7 @@ def utc_day_bounds(now: datetime | None = None) -> tuple[datetime, datetime]:
 
 def utc_month_bounds(now: datetime | None = None) -> tuple[datetime, datetime]:
     """Return UTC start/end for the calendar month containing ``now``."""
-    stamp = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    stamp = (now or datetime.now(UTC)).astimezone(UTC)
     start = stamp.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     if start.month == 12:
         next_month = start.replace(year=start.year + 1, month=1)
@@ -1111,6 +1109,6 @@ def utc_rolling_days_bounds(
     days: int, now: datetime | None = None
 ) -> tuple[datetime, datetime]:
     """Return UTC start/end for a rolling window ending at ``now``."""
-    end = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    end = (now or datetime.now(UTC)).astimezone(UTC)
     start = end - timedelta(days=days)
     return start, end

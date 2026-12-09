@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import xml.etree.ElementTree as ET
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from typing import Any
 
 import pytest
@@ -31,6 +31,7 @@ from custom_components.ebay.parsers.trading_builders import (
     SOLD_UNSOLD_DURATION_DAYS,
     build_get_best_offers_xml,
     build_get_my_ebay_selling_list_xml,
+    parse_selling_list_item_ids,
     parse_sold_unsold_classification,
 )
 from custom_components.ebay.parsers.trading_items import (
@@ -40,8 +41,9 @@ from custom_components.ebay.parsers.trading_items import (
     parse_container,
     parse_selling_container,
     seller_list_views_by_item_id,
+    stabilize_estimated_end_times,
 )
-from custom_components.ebay.parsers.xml import MAX_PAGES
+from custom_components.ebay.parsers.xml import MAX_PAGES, parse_ebay_duration
 
 
 def _root(xml: str) -> ET.Element:
@@ -69,7 +71,7 @@ class _TokenSession:
 
 
 def test_parse_buying_items_normalizes_numbers() -> None:
-    end_time = (datetime.now(timezone.utc) + timedelta(hours=2)).strftime(
+    end_time = (datetime.now(UTC) + timedelta(hours=2)).strftime(
         "%Y-%m-%dT%H:%M:%S.000Z"
     )
     root = _root(
@@ -92,7 +94,7 @@ def test_parse_buying_items_normalizes_numbers() -> None:
 
 
 def test_parse_selling_item_and_optional_views_offers() -> None:
-    end_time = (datetime.now(timezone.utc) + timedelta(hours=2)).strftime(
+    end_time = (datetime.now(UTC) + timedelta(hours=2)).strftime(
         "%Y-%m-%dT%H:%M:%S.000Z"
     )
     selling = _root(
@@ -176,7 +178,7 @@ def test_analytics_views_and_summary_are_bounded() -> None:
         "questions": 0,
         "quantity_sold": 1,
         "seconds_left": 300,
-        "end_time": datetime.now(timezone.utc) + timedelta(minutes=5),
+        "end_time": datetime.now(UTC) + timedelta(minutes=5),
         "url": "https://example.test/789",
     }
     summary = summarize_payload({}, {}, {"789": item}, 3600)
@@ -193,13 +195,13 @@ def test_summary_ending_soon_excludes_already_ended_items() -> None:
                 "item_id": "ended",
                 "title": "Ended",
                 "seconds_left": 0,
-                "end_time": datetime.now(timezone.utc) - timedelta(minutes=5),
+                "end_time": datetime.now(UTC) - timedelta(minutes=5),
             },
             "soon": {
                 "item_id": "soon",
                 "title": "Soon",
                 "seconds_left": 120,
-                "end_time": datetime.now(timezone.utc) + timedelta(minutes=2),
+                "end_time": datetime.now(UTC) + timedelta(minutes=2),
             },
         },
         bidding={},
@@ -208,7 +210,7 @@ def test_summary_ending_soon_excludes_already_ended_items() -> None:
                 "item_id": "ended-selling",
                 "title": "Ended selling",
                 "seconds_left": 0,
-                "end_time": datetime.now(timezone.utc) - timedelta(minutes=5),
+                "end_time": datetime.now(UTC) - timedelta(minutes=5),
             }
         },
         ending_soon_threshold_seconds=3600,
@@ -255,7 +257,7 @@ def test_access_token_refreshes_near_expiry() -> None:
 
 
 def test_fetch_data_paginates_buying_selling_and_seller_list_views() -> None:
-    end_time = (datetime.now(timezone.utc) + timedelta(hours=2)).strftime(
+    end_time = (datetime.now(UTC) + timedelta(hours=2)).strftime(
         "%Y-%m-%dT%H:%M:%S.000Z"
     )
 
@@ -346,7 +348,7 @@ def test_fetch_data_paginates_buying_selling_and_seller_list_views() -> None:
 
 
 def test_core_pagination_truncation_is_reported() -> None:
-    end_time = (datetime.now(timezone.utc) + timedelta(hours=2)).strftime(
+    end_time = (datetime.now(UTC) + timedelta(hours=2)).strftime(
         "%Y-%m-%dT%H:%M:%S.000Z"
     )
     call_counts = {
@@ -477,7 +479,7 @@ def test_core_pagination_truncation_is_reported() -> None:
 
 
 def test_optional_analytics_errors_become_partial_failure() -> None:
-    end_time = (datetime.now(timezone.utc) + timedelta(hours=2)).strftime(
+    end_time = (datetime.now(UTC) + timedelta(hours=2)).strftime(
         "%Y-%m-%dT%H:%M:%S.000Z"
     )
 
@@ -536,7 +538,7 @@ def test_optional_analytics_errors_become_partial_failure() -> None:
 
 
 def test_analytics_auth_error_propagates_from_fetch_data() -> None:
-    end_time = (datetime.now(timezone.utc) + timedelta(hours=2)).strftime(
+    end_time = (datetime.now(UTC) + timedelta(hours=2)).strftime(
         "%Y-%m-%dT%H:%M:%S.000Z"
     )
 
@@ -594,7 +596,7 @@ def test_analytics_auth_error_propagates_from_fetch_data() -> None:
 
 
 def test_optional_transport_timeout_becomes_partial_failure() -> None:
-    end_time = (datetime.now(timezone.utc) + timedelta(hours=2)).strftime(
+    end_time = (datetime.now(UTC) + timedelta(hours=2)).strftime(
         "%Y-%m-%dT%H:%M:%S.000Z"
     )
 
@@ -651,7 +653,7 @@ def test_optional_transport_timeout_becomes_partial_failure() -> None:
 
 
 def test_analytics_views_do_not_overwrite_seller_list_views() -> None:
-    end_time = (datetime.now(timezone.utc) + timedelta(hours=2)).strftime(
+    end_time = (datetime.now(UTC) + timedelta(hours=2)).strftime(
         "%Y-%m-%dT%H:%M:%S.000Z"
     )
 
@@ -747,7 +749,7 @@ def test_token_request_wraps_non_json_response() -> None:
 
 
 def test_fetch_data_paginates_best_offers() -> None:
-    end_time = (datetime.now(timezone.utc) + timedelta(hours=2)).strftime(
+    end_time = (datetime.now(UTC) + timedelta(hours=2)).strftime(
         "%Y-%m-%dT%H:%M:%S.000Z"
     )
     selling = _root(
@@ -867,7 +869,7 @@ def test_build_selling_list_xml_includes_duration() -> None:
 
 
 def test_sold_unsold_classification_fetch_soft_fails() -> None:
-    end_time = (datetime.now(timezone.utc) + timedelta(hours=2)).strftime(
+    end_time = (datetime.now(UTC) + timedelta(hours=2)).strftime(
         "%Y-%m-%dT%H:%M:%S.000Z"
     )
 
@@ -924,7 +926,7 @@ def test_sold_unsold_classification_fetch_soft_fails() -> None:
 
 
 def test_sold_unsold_classification_fetch_counts() -> None:
-    end_time = (datetime.now(timezone.utc) + timedelta(hours=2)).strftime(
+    end_time = (datetime.now(UTC) + timedelta(hours=2)).strftime(
         "%Y-%m-%dT%H:%M:%S.000Z"
     )
 
@@ -1018,3 +1020,190 @@ def test_sold_unsold_classification_fetch_counts() -> None:
     }
     assert payload["sold_item_ids"] == ["sold1", "sold2"]
     assert payload["unsold_item_ids"] == ["unsold1"]
+
+
+def test_parse_sold_list_order_transaction_array_and_precedence() -> None:
+    root = _root(
+        f"""
+        <GetMyeBaySellingResponse xmlns="{EBAY_XML_NS}">
+          <Ack>Success</Ack>
+          <SoldList>
+            <OrderTransactionArray>
+              <OrderTransaction>
+                <Transaction><Item><ItemID>sold-tx-1</ItemID></Item></Transaction>
+              </OrderTransaction>
+              <OrderTransaction>
+                <Transaction><Item><ItemID>sold-tx-1</ItemID></Item></Transaction>
+              </OrderTransaction>
+              <OrderTransaction>
+                <Order>
+                  <TransactionArray>
+                    <Transaction><Item><ItemID>sold-order-2</ItemID></Item></Transaction>
+                    <Transaction><Item><ItemID>overlap-id</ItemID></Item></Transaction>
+                  </TransactionArray>
+                </Order>
+              </OrderTransaction>
+            </OrderTransactionArray>
+          </SoldList>
+          <UnsoldList>
+            <ItemArray>
+              <Item><ItemID>overlap-id</ItemID></Item>
+              <Item><ItemID>unsold-1</ItemID></Item>
+            </ItemArray>
+          </UnsoldList>
+        </GetMyeBaySellingResponse>
+        """
+    )
+    assert parse_selling_list_item_ids(root, "SoldList") == [
+        "sold-tx-1",
+        "sold-order-2",
+        "overlap-id",
+    ]
+    assert parse_sold_unsold_classification(root) == {
+        "overlap-id": "sold",
+        "unsold-1": "unsold",
+        "sold-tx-1": "sold",
+        "sold-order-2": "sold",
+    }
+
+
+def test_parse_selling_item_time_left_and_derived_quantity_sold() -> None:
+    assert parse_ebay_duration("P11DT18H1M22S") == timedelta(
+        days=11, hours=18, minutes=1, seconds=22
+    )
+    assert parse_ebay_duration("PT0S") == timedelta(seconds=0)
+    assert parse_ebay_duration("invalid") is None
+    assert parse_ebay_duration("P") is None
+    assert parse_ebay_duration("P1DT") is None
+
+    before = datetime.now(UTC)
+    root = _root(
+        f"""
+        <GetMyeBaySellingResponse xmlns="{EBAY_XML_NS}">
+          <ActiveList><ItemArray><Item>
+            <ItemID>789</ItemID><Title>Active Listing</Title>
+            <TimeLeft>P2DT3H4M5S</TimeLeft>
+            <SellingStatus><CurrentPrice currencyID="USD">25.00</CurrentPrice></SellingStatus>
+            <Quantity>3</Quantity><QuantityAvailable>2</QuantityAvailable>
+          </Item></ItemArray></ActiveList>
+        </GetMyeBaySellingResponse>
+        """
+    )
+    item = parse_selling_container(root)[0]
+    after = datetime.now(UTC)
+    expected_delta = timedelta(days=2, hours=3, minutes=4, seconds=5)
+    assert item["end_time"] is not None
+    assert item["end_time_estimated"] is True
+    assert item["end_time"].microsecond == 0
+    assert (
+        before + expected_delta - timedelta(seconds=2)
+        <= item["end_time"]
+        <= after + expected_delta + timedelta(seconds=2)
+    )
+    assert item["seconds_left"] == int(expected_delta.total_seconds())
+    assert item["quantity_sold"] == 1
+
+
+def test_time_left_edge_cases_timestamp_anchoring_and_stabilization() -> None:
+    # 1. PT0S without EndTime -> ended listing (never fabricates end_time=now)
+    ended_root = _root(
+        f"""
+        <GetMyeBaySellingResponse xmlns="{EBAY_XML_NS}">
+          <Timestamp>2026-12-09T12:00:00.750Z</Timestamp>
+          <ActiveList><ItemArray><Item>
+            <ItemID>101</ItemID><Title>Ended Listing</Title>
+            <TimeLeft>PT0S</TimeLeft>
+            <SellingStatus><CurrentPrice currencyID="USD">10.00</CurrentPrice><QuantitySold>0</QuantitySold></SellingStatus>
+            <Quantity>2</Quantity><QuantityAvailable>-1</QuantityAvailable>
+          </Item></ItemArray></ActiveList>
+        </GetMyeBaySellingResponse>
+        """
+    )
+    ended_item = parse_selling_container(ended_root)[0]
+    assert ended_item["end_time"] is None
+    assert ended_item["end_time_estimated"] is False
+    assert ended_item["seconds_left"] == 0
+    assert ended_item["time_left"] == "ended"
+    assert ended_item["quantity_sold"] == 0
+
+    # 2. Negative QuantityAvailable without explicit QuantitySold must not fabricate quantity_sold
+    neg_qty_root = _root(
+        f"""
+        <GetMyeBaySellingResponse xmlns="{EBAY_XML_NS}">
+          <ActiveList><ItemArray><Item>
+            <ItemID>102</ItemID><Title>Neg Qty</Title>
+            <Quantity>2</Quantity><QuantityAvailable>-1</QuantityAvailable>
+          </Item></ItemArray></ActiveList>
+        </GetMyeBaySellingResponse>
+        """
+    )
+    assert parse_selling_container(neg_qty_root)[0]["quantity_sold"] is None
+
+    # 3. Root <Timestamp> anchors TimeLeft deterministically with rounded whole seconds
+    anchored_root = _root(
+        f"""
+        <GetMyeBaySellingResponse xmlns="{EBAY_XML_NS}">
+          <Timestamp>2026-12-09T12:00:00.800Z</Timestamp>
+          <ActiveList><ItemArray><Item>
+            <ItemID>103</ItemID><Title>Anchored</Title>
+            <TimeLeft>PT1H30M0S</TimeLeft>
+          </Item></ItemArray></ActiveList>
+        </GetMyeBaySellingResponse>
+        """
+    )
+    anchored = parse_selling_container(anchored_root)[0]
+    assert anchored["end_time"] == datetime(2026, 12, 9, 13, 30, 1, tzinfo=UTC)
+    assert anchored["end_time_estimated"] is True
+
+    # 4. Explicit EndTime takes precedence over TimeLeft and is never marked estimated
+    explicit_root = _root(
+        f"""
+        <GetMyeBaySellingResponse xmlns="{EBAY_XML_NS}">
+          <Timestamp>2026-12-09T12:00:00.000Z</Timestamp>
+          <ActiveList><ItemArray><Item>
+            <ItemID>104</ItemID><Title>Explicit</Title>
+            <ListingDetails><EndTime>2026-12-20T00:00:00.000Z</EndTime></ListingDetails>
+            <TimeLeft>PT1H</TimeLeft>
+          </Item></ItemArray></ActiveList>
+        </GetMyeBaySellingResponse>
+        """
+    )
+    explicit = parse_selling_container(explicit_root)[0]
+    assert explicit["end_time"] == datetime(2026, 12, 20, 0, 0, 0, tzinfo=UTC)
+    assert explicit["end_time_estimated"] is False
+
+    # 5. stabilize_estimated_end_times absorbs <=5s jitter on estimated items only
+    prev = {
+        "est_jitter": {
+            "end_time": datetime(2026, 12, 9, 13, 30, 0, tzinfo=UTC),
+            "end_time_estimated": True,
+        },
+        "est_shifted": {
+            "end_time": datetime(2026, 12, 9, 13, 30, 0, tzinfo=UTC),
+            "end_time_estimated": True,
+        },
+        "explicit": {
+            "end_time": datetime(2026, 12, 20, 0, 0, 0, tzinfo=UTC),
+            "end_time_estimated": False,
+        },
+    }
+    curr = {
+        "est_jitter": {
+            "end_time": datetime(2026, 12, 9, 13, 30, 2, tzinfo=UTC),
+            "end_time_estimated": True,
+        },
+        "est_shifted": {
+            "end_time": datetime(2026, 12, 9, 13, 31, 0, tzinfo=UTC),
+            "end_time_estimated": True,
+        },
+        "explicit": {
+            "end_time": datetime(2026, 12, 20, 0, 0, 2, tzinfo=UTC),
+            "end_time_estimated": False,
+        },
+    }
+    stabilize_estimated_end_times(curr, prev)
+    assert curr["est_jitter"]["end_time"] == prev["est_jitter"]["end_time"]
+    assert curr["est_shifted"]["end_time"] == datetime(
+        2026, 12, 9, 13, 31, 0, tzinfo=UTC
+    )
+    assert curr["explicit"]["end_time"] == datetime(2026, 12, 20, 0, 0, 2, tzinfo=UTC)

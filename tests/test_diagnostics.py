@@ -26,6 +26,7 @@ from custom_components.ebay.diagnostics import (
     async_get_config_entry_diagnostics,
 )
 from custom_components.ebay.sections import SECTION_SPECS
+from datetime import UTC
 
 
 def _coordinator(
@@ -229,11 +230,11 @@ def test_diagnostics_account_privileges_includes_used_and_currency() -> None:
 
 
 def test_section_ages_handles_invalid_and_non_datetime_values() -> None:
-    from datetime import datetime, timezone
+    from datetime import datetime
 
     from custom_components.ebay.diagnostics import _section_ages_minutes
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     ages = _section_ages_minutes(
         {
             "section_last_fetched": {
@@ -261,7 +262,12 @@ async def test_async_integration_version_reads_manifest_via_loader(
     from custom_components.ebay.diagnostics import _async_integration_version
 
     manifest = json.loads(
-        Path("custom_components/ebay/manifest.json").read_text(encoding="utf-8")
+        (
+            Path(__file__).resolve().parents[1]
+            / "custom_components"
+            / "ebay"
+            / "manifest.json"
+        ).read_text(encoding="utf-8")
     )
     version = await _async_integration_version(hass)
     assert isinstance(version, str)

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from typing import Any
 
 from .xml import _to_float, _to_int, format_seconds, parse_ebay_time, seconds_until
@@ -143,9 +143,7 @@ def _seconds_left(end_time: datetime | None, now: datetime | None) -> int | None
         return None
     if now is None:
         return seconds_until(end_time)
-    ref = (
-        now.astimezone(timezone.utc) if now.tzinfo else now.replace(tzinfo=timezone.utc)
-    )
+    ref = now.astimezone(UTC) if now.tzinfo else now.replace(tzinfo=UTC)
     return max(0, int((end_time - ref).total_seconds()))
 
 
@@ -460,11 +458,9 @@ def normalize_modern_bidding_item(
     if auction.get("biddingEndedAt") is not None:
         bidding_ended = parse_ebay_time(auction.get("biddingEndedAt"))
         ref = (
-            now.astimezone(timezone.utc)
+            now.astimezone(UTC)
             if now and now.tzinfo
-            else (
-                now.replace(tzinfo=timezone.utc) if now else datetime.now(timezone.utc)
-            )
+            else (now.replace(tzinfo=UTC) if now else datetime.now(UTC))
         )
         if bidding_ended is not None and bidding_ended <= ref:
             return None
@@ -552,9 +548,9 @@ def parse_seller_negotiation_active_offers(
     expired, accepted, declined, retracted, or canceled negotiations.
     """
     ref_now = (
-        now.astimezone(timezone.utc)
+        now.astimezone(UTC)
         if now and now.tzinfo
-        else (now.replace(tzinfo=timezone.utc) if now else datetime.now(timezone.utc))
+        else (now.replace(tzinfo=UTC) if now else datetime.now(UTC))
     )
     seen = seen_negotiation_ids if seen_negotiation_ids is not None else set()
     counts: dict[str, int] = {}
@@ -602,11 +598,7 @@ def parse_seller_negotiation_active_offers(
 def _record_timestamp(raw: Any) -> datetime | None:
     """Parse an optional datetime or ISO-8601 timestamp into UTC."""
     if isinstance(raw, datetime):
-        return (
-            raw.astimezone(timezone.utc)
-            if raw.tzinfo
-            else raw.replace(tzinfo=timezone.utc)
-        )
+        return raw.astimezone(UTC) if raw.tzinfo else raw.replace(tzinfo=UTC)
     if isinstance(raw, str) and raw.strip():
         return parse_ebay_time(raw)
     return None
@@ -737,9 +729,9 @@ def classify_modern_sold_unsold_detailed(
       masquerades as a sale or unsold ending.
     """
     ref_now = (
-        now.astimezone(timezone.utc)
+        now.astimezone(UTC)
         if now and now.tzinfo
-        else (now.replace(tzinfo=timezone.utc) if now else datetime.now(timezone.utc))
+        else (now.replace(tzinfo=UTC) if now else datetime.now(UTC))
     )
     window_start = ref_now - timedelta(days=max(1, lookback_days))
 

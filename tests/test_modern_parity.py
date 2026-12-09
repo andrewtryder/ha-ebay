@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 import json
 from pathlib import Path
 from unittest.mock import patch
@@ -34,7 +34,7 @@ from scripts.validate_modern_parity import (
 
 
 def test_compare_item_collections_is_sanitized_and_accurate() -> None:
-    end = datetime(2099, 1, 1, tzinfo=timezone.utc)
+    end = datetime(2099, 1, 1, tzinfo=UTC)
     xml_items = {
         "secret-listing-1": {
             "title": "Secret Rare Camera",
@@ -200,7 +200,7 @@ def test_parity_cli_auth_validation_and_live_orchestration(
     monkeypatch.setenv("EBAY_CLIENT_SECRET", "real-app-secret-456")
     monkeypatch.setenv("EBAY_SCOPES", all_scopes)
 
-    shared_end = datetime(2099, 1, 1, tzinfo=timezone.utc)
+    shared_end = datetime(2099, 1, 1, tzinfo=UTC)
     watched_item = {
         "title": "SENSITIVE_ITEM_TITLE",
         "listing_type": "FixedPriceItem",
@@ -520,7 +520,7 @@ def test_strict_parity_rejects_missing_modern_both_absent_and_empty_datasets(
     capsys: object,
 ) -> None:
     """Missing modern values, both-absent fields, empty datasets, and truncation never pass."""
-    end = datetime(2099, 1, 1, tzinfo=timezone.utc)
+    end = datetime(2099, 1, 1, tzinfo=UTC)
     base_watched = {
         "title": "Camera",
         "listing_type": "FixedPriceItem",
@@ -698,7 +698,7 @@ def test_strict_parity_waivers_empty_collections_and_failed_requests() -> None:
         binding_state=AccountBindingState.VERIFIED,
     )
 
-    shared_end = datetime(2099, 1, 1, tzinfo=timezone.utc)
+    shared_end = datetime(2099, 1, 1, tzinfo=UTC)
     selling_item = {
         "title": "Listing",
         "listing_type": "FixedPriceItem",
@@ -1010,7 +1010,7 @@ def test_authorize_modern_oauth_security_hardening(
 ) -> None:
     """Verify state TTL, single-use, origin checks, input hardening, and zero secret leaks."""
     import asyncio
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timedelta
     import io
     from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -1094,7 +1094,7 @@ def test_authorize_modern_oauth_security_hardening(
     # 3. Expired state is rejected and cleaned up.
     expired_payload = json.loads(state_file.read_text(encoding="utf-8"))
     expired_payload["expires_at"] = (
-        datetime.now(timezone.utc) - timedelta(seconds=5)
+        datetime.now(UTC) - timedelta(seconds=5)
     ).isoformat()
     state_file.write_text(json.dumps(expired_payload), encoding="utf-8")
     with pytest.raises(OAuthHelperConfigError, match="expired"):
@@ -1409,3 +1409,148 @@ def test_validate_modern_parity_env_file_and_individual_probes(
     assert "Secret Item Title" not in blob
     assert "secret_seller" not in blob
     assert "ORD-1" not in blob
+
+
+def test_canonical_url_and_eps_image_parity_matching() -> None:
+    """Slugged vs canonical /itm/ URLs and EPS image size variants match; real mismatches fail."""
+    end = datetime(2099, 1, 1, tzinfo=UTC)
+    xml_items = {
+        "1234567890": {
+            "title": "Test Item",
+            "listing_type": "FixedPriceItem",
+            "current_price": 20.0,
+            "currency": "USD",
+            "end_time": end,
+            "quantity": 1,
+            "quantity_available": 1,
+            "quantity_sold": 0,
+            "url": "https://www.ebay.com/itm/test-seo-slug/1234567890",
+            "image": "https://i.ebayimg.com/images/g/ZYEAAeSwtFxpcOlC/s-l140.jpg",
+        }
+    }
+    modern_match = {
+        "1234567890": {
+            "title": "Test Item",
+            "listing_type": "FixedPriceItem",
+            "current_price": 20.0,
+            "currency": "USD",
+            "end_time": end,
+            "quantity": 1,
+            "quantity_available": 1,
+            "quantity_sold": 0,
+            "url": "https://www.ebay.com/itm/1234567890",
+            "image": "https://i.ebayimg.com/00/s/MTYwMFgxMjAw/z/ZYEAAeSwtFxpcOlC/$_1.JPG?set_id=880000500F",
+        }
+    }
+    matched = compare_item_collections("selling", xml_items, modern_match)
+    assert matched["required_field_parity_verified"] is True
+    assert matched["field_stats"]["url"]["matched"] == 1
+    assert matched["field_stats"]["image"]["matched"] == 1
+
+    # Different listing ID in URL, spoofed host, or different EPS image hash must fail.
+    modern_mismatch = {
+        "1234567890": {
+            **modern_match["1234567890"],
+            "url": "https://www.ebay.com/itm/9999999999",
+            "image": "https://i.ebayimg.com/00/s/MTYwMFgxMjAw/z/DIFFERENTHASH/$_1.JPG?set_id=880000500F",
+        }
+    }
+    mismatched = compare_item_collections("selling", xml_items, modern_mismatch)
+    assert mismatched["required_field_parity_verified"] is False
+    assert mismatched["field_stats"]["url"]["mismatched"] == 1
+    assert mismatched["field_stats"]["image"]["mismatched"] == 1
+
+    spoofed = compare_item_collections(
+        "selling",
+        xml_items,
+        {
+            "1234567890": {
+                **modern_match["1234567890"],
+                "url": "https://evil.ebay.attacker.com/itm/1234567890",
+            }
+        },
+    )
+    assert spoofed["required_field_parity_verified"] is False
+    assert spoofed["field_stats"]["url"]["mismatched"] == 1
+
+
+def test_run_live_parity_executes_probes_while_session_is_open(tmp_path) -> None:
+    """Verify _run_live_parity calls _run_individual_api_probes before ClientSession closes."""
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from custom_components.ebay.clients.scopes import (
+        CORE_SCOPE,
+        SCOPE_IDENTITY_READONLY,
+    )
+
+    env_file = tmp_path / ".env.modern-test"
+    env_file.write_text(
+        "\n".join(
+            [
+                "EBAY_CLIENT_ID=RealCid123",
+                "EBAY_CLIENT_SECRET=RealSecret123",
+                "EBAY_RUNAME=RealRuName123",
+                "EBAY_ACCESS_TOKEN=tok-123",
+                f'EBAY_SCOPES="{CORE_SCOPE} {SCOPE_IDENTITY_READONLY}"',
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    ident = AccountIdentity(
+        account_id="EIAS-1",
+        identifier_type=AccountIdentifierType.EIASTOKEN,
+        username="seller_user",
+        binding_state=AccountBindingState.VERIFIED,
+        provenance=AccountIdentityProvenance.DUAL_VERIFIED,
+        eias_token="EIAS-1",
+        modern_user_id="MOD-1",
+    )
+    session_states: list[bool] = []
+
+    async def fake_probes(client, session, **kwargs):
+        session_states.append(bool(session.closed))
+        return {"rest_identity": {"status": "PASS"}}
+
+    config = {
+        "environment": "production",
+        "site_id": "0",
+        "operations": ["identity"],
+        "approved_waivers": [],
+        "no_browse": False,
+        "probe_apis": True,
+        "allow_production": True,
+        "access_token": "tok-123",
+        "access_token_expires_at": datetime.now(UTC) + timedelta(hours=1),
+        "refresh_token": "ref-123",
+        "client_id": "RealCid123",
+        "client_secret": "RealSecret123",
+        "runame": "RealRuName123",
+        "granted_scopes": {CORE_SCOPE, SCOPE_IDENTITY_READONLY},
+        "scopes_configured": True,
+    }
+
+    with (
+        patch(
+            "scripts.validate_modern_parity.async_verify_authenticated_account",
+            AsyncMock(return_value=ident),
+        ),
+        patch(
+            "scripts.validate_modern_parity.async_verify_modern_account_identity",
+            AsyncMock(return_value=ident),
+        ),
+        patch(
+            "scripts.validate_modern_parity.async_verify_graphql_account_identity",
+            AsyncMock(return_value=ident),
+        ),
+        patch(
+            "scripts.validate_modern_parity._run_individual_api_probes",
+            side_effect=fake_probes,
+        ),
+    ):
+        report, code = asyncio.run(_run_live_parity(config))
+
+    assert code == EXIT_PASS
+    assert session_states == [False]
+    assert report["individual_api_access"] == {"rest_identity": {"status": "PASS"}}

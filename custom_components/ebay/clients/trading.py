@@ -122,7 +122,7 @@ class TradingClientMixin:
                         await policy.async_wait(delay)
                         continue
                 raise
-            except (asyncio.CancelledError, EbayParseError):
+            except asyncio.CancelledError, EbayParseError:
                 raise
             except Exception as exc:
                 if policy.is_transient_exception(exc):
@@ -273,7 +273,7 @@ class TradingClientMixin:
                         status=response.status,
                     )
                 body = await response.text()
-        except (EbayAuthError, EbayApiError, asyncio.CancelledError):
+        except EbayAuthError, EbayApiError, asyncio.CancelledError:
             raise
         except Exception as exc:
             policy = getattr(self, "retry_policy", None) or BoundedRetryPolicy()

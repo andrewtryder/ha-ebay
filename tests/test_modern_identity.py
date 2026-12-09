@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.ebay import async_setup_entry
 from custom_components.ebay.account_identity import (
@@ -308,7 +308,7 @@ def test_modern_only_verification_graphql_fallback_and_dual_fallback() -> None:
         f"<Ack>Success</Ack>"
         f"<User><UserID>legacy_user</UserID><EIASToken>EIAS-ONLY</EIASToken></User>"
         f"</GetUserResponse>"
-    ).encode("utf-8")
+    ).encode()
     session.get.return_value = _json_response({}, status=500)
     session.post.return_value = _xml_response(xml)
     dual_fb = asyncio.run(
@@ -335,7 +335,7 @@ def test_dual_identity_verification_links_eias_and_modern_user_id() -> None:
         f"<Ack>Success</Ack>"
         f"<User><UserID>old_user</UserID><EIASToken>EIAS-XYZ</EIASToken></User>"
         f"</GetUserResponse>"
-    ).encode("utf-8")
+    ).encode()
     session.post.return_value = _xml_response(xml)
 
     identity = asyncio.run(
@@ -389,14 +389,14 @@ def test_identity_comparison_never_equates_bare_eias_to_modern_user_id() -> None
         account_id="EIAS-1",
         identifier_type=AccountIdentifierType.EIASTOKEN,
         binding_state=AccountBindingState.VERIFIED,
-        verified_at=datetime.now(timezone.utc),
+        verified_at=datetime.now(UTC),
     )
     modern_id = AccountIdentity(
         environment="production",
         account_id="MOD-1",
         identifier_type=AccountIdentifierType.MODERN_USER_ID,
         binding_state=AccountBindingState.VERIFIED,
-        verified_at=datetime.now(timezone.utc),
+        verified_at=datetime.now(UTC),
     )
     assert compare_account_identities(eias_id, modern_id) == AccountEquivalence.UNKNOWN
 
@@ -408,7 +408,7 @@ def test_identity_comparison_never_equates_bare_eias_to_modern_user_id() -> None
         username="new_handle",
         binding_state=AccountBindingState.VERIFIED,
         provenance=AccountIdentityProvenance.DUAL_VERIFIED,
-        verified_at=datetime.now(timezone.utc),
+        verified_at=datetime.now(UTC),
         eias_token="EIAS-1",
         modern_user_id="MOD-1",
     )
@@ -421,7 +421,7 @@ def test_identity_comparison_never_equates_bare_eias_to_modern_user_id() -> None
         account_id="EIAS-1",
         identifier_type=AccountIdentifierType.EIASTOKEN,
         binding_state=AccountBindingState.VERIFIED,
-        verified_at=datetime.now(timezone.utc),
+        verified_at=datetime.now(UTC),
         eias_token="EIAS-1",
         modern_user_id="MOD-OTHER",
     )
@@ -513,7 +513,7 @@ def test_modern_only_config_flow_onboarding_and_setup_entry(hass: Any) -> None:
         username="modern_buyer",
         binding_state=AccountBindingState.VERIFIED,
         provenance=AccountIdentityProvenance.AUTHENTICATED_REST_IDENTITY,
-        verified_at=datetime.now(timezone.utc),
+        verified_at=datetime.now(UTC),
         modern_user_id="mod-u-99",
     )
 
@@ -989,7 +989,7 @@ def test_dual_verified_account_transitions_to_zero_xml_retaining_core_scope_for_
         username="dual_seller",
         binding_state=AccountBindingState.VERIFIED,
         provenance=AccountIdentityProvenance.DUAL_VERIFIED,
-        verified_at=datetime.now(timezone.utc),
+        verified_at=datetime.now(UTC),
         eias_token="EIAS-DURABLE-100",
         modern_user_id="MOD-DURABLE-100",
     )
@@ -1179,7 +1179,7 @@ def test_dual_verified_account_transitions_to_zero_xml_retaining_core_scope_for_
         username="legacy_only_user",
         binding_state=AccountBindingState.VERIFIED,
         provenance=AccountIdentityProvenance.AUTHENTICATED_GET_USER,
-        verified_at=datetime.now(timezone.utc),
+        verified_at=datetime.now(UTC),
         eias_token="EIAS-UNBRIDGED",
     )
     unbridged_entry = MockConfigEntry(

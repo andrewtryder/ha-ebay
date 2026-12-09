@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import logging
 import time
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from typing import Any
 
 import aiohttp
@@ -82,6 +82,7 @@ from .parsers.trading_builders import (
 from .parsers.trading_items import (
     active_offers_by_item_id,
     pagination_total_pages,
+    stabilize_estimated_end_times,
 )
 from .parsers.xml import _safe_exception_context, dedupe_trading_warnings
 from .sections import (
@@ -123,7 +124,7 @@ def _stamp_section_attempt(
     when: datetime | None = None,
 ) -> None:
     """Record a section attempt; stamp success/fetched only when successful."""
-    stamp = when or datetime.now(timezone.utc)
+    stamp = when or datetime.now(UTC)
     section_last_attempt[section] = stamp
     if success:
         section_last_success[section] = stamp
@@ -714,6 +715,8 @@ class SectionFetchMixin:
                             if "buying_trading_unavailable" not in partial_failures:
                                 partial_failures.append("buying_trading_unavailable")
 
+            stabilize_estimated_end_times(fetched_watched, base.get("watched"))
+            stabilize_estimated_end_times(fetched_bidding, base.get("bidding"))
             truncated_collections["watched"] = watched_truncated
             truncated_collections["bidding"] = bidding_truncated
             if watched_truncated:
@@ -835,6 +838,7 @@ class SectionFetchMixin:
                 partial_failures.append("selling_missing_scope")
                 section_providers["selling"] = "unavailable"
 
+            stabilize_estimated_end_times(fetched_selling, previous_selling)
             truncated_collections["selling"] = selling_truncated
             if selling_truncated:
                 partial_failures.append("selling_truncated")
@@ -843,7 +847,7 @@ class SectionFetchMixin:
                 selling = retained_selling
             else:
                 selling = fetched_selling
-            fetch_now = datetime.now(timezone.utc)
+            fetch_now = datetime.now(UTC)
             if _should_fetch_sold_unsold(
                 previous_selling,
                 selling,
@@ -1429,7 +1433,7 @@ class SectionFetchMixin:
         else:
             last_api_failure = None
 
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         summary = summarize_payload(
             watched,
             bidding,

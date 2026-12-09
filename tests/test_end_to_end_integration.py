@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 import hashlib
 from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
@@ -13,7 +13,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import entity_registry as er
 from homeassistant.setup import async_setup_component
-from pytest_homeassistant_custom_component.common import (
+from pytest_homeassistant.common import (
     MockConfigEntry,
     MockEntityPlatform,
 )
@@ -91,7 +91,7 @@ def _sample_item(
     item_id: str, title: str, price: float, minutes_left: int = 60
 ) -> dict[str, Any]:
     """Return a representative normalized item dict for testing."""
-    end_time = datetime.now(timezone.utc) + timedelta(minutes=minutes_left)
+    end_time = datetime.now(UTC) + timedelta(minutes=minutes_left)
     return {
         "item_id": item_id,
         "title": title,
@@ -114,7 +114,7 @@ def _sample_payload(
     last_successful_update: datetime | None = None,
 ) -> dict[str, Any]:
     """Construct a full coordinator payload."""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     watched = watched_items or {}
     bidding = bidding_items or {}
     selling = selling_items or {}
@@ -883,7 +883,7 @@ async def test_e2e_two_accounts_same_keyset_share_cooldown(hass: HomeAssistant) 
     assert tracker1 is tracker2
 
     trackers = hass.data[DOMAIN]["rate_limit_trackers"]
-    safe_hash = hashlib.sha256("shared_app_1".encode("utf-8")).hexdigest()[:12]
+    safe_hash = hashlib.sha256(b"shared_app_1").hexdigest()[:12]
     key = f"production:{safe_hash}"
     assert trackers[key]["ref_count"] == 2
     assert trackers[key]["entries"] == {"entry_acct_1", "entry_acct_2"}

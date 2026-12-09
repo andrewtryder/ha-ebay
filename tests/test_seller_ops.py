@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 
 from custom_components.ebay.seller_ops import (
     normalize_conversation,
@@ -17,7 +17,7 @@ from custom_components.ebay.seller_ops import (
 
 
 def test_normalize_order_awaiting_and_overdue() -> None:
-    now = datetime(2026, 7, 11, 15, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 7, 11, 15, 0, tzinfo=UTC)
     yesterday = (now - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
     order = normalize_order(
         {
@@ -196,9 +196,7 @@ def test_normalize_conversation_no_body() -> None:
     assert convo["listing_id"] == "333"
     assert "full secret body" not in str(convo)
     assert "buyer123" not in str(convo)
-    summary = summarize_messages(
-        [convo], now=datetime(2026, 7, 11, 12, tzinfo=timezone.utc)
-    )
+    summary = summarize_messages([convo], now=datetime(2026, 7, 11, 12, tzinfo=UTC))
     assert summary["unread_count"] == 1
     assert summary["buyer_question_count"] == 1
     assert summary["oldest_unanswered_hours"] == 2.0

@@ -101,7 +101,7 @@ def async_delete_entry_issues(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Delete all known eBay repairs for a config entry."""
     try:
         registry = ir.async_get(hass)
-    except (AttributeError, TypeError):
+    except AttributeError, TypeError:
         return
     prefix = f"{entry.entry_id}_"
     for issue in list(registry.issues.values()):
@@ -233,7 +233,7 @@ def _preserve_issue_if_present(
             if issue.domain == domain and issue.issue_id == issue_id:
                 desired.add(issue_id)
                 return
-    except (AttributeError, TypeError):
+    except AttributeError, TypeError:
         return
 
 

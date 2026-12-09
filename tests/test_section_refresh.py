@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -56,7 +56,7 @@ def test_section_merge_preserves_skipped_seller_ops() -> None:
         "truncated_collections": {"messages": False},
         "api_warnings": [],
         "section_last_fetched": {
-            SECTION_FEEDBACK: datetime.now(timezone.utc),
+            SECTION_FEEDBACK: datetime.now(UTC),
         },
     }
     client = _client()

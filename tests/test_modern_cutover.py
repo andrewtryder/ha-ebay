@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, Mock
 
@@ -63,7 +63,7 @@ def _client(*, site_id: str = "0", environment: str = "production") -> EbayApiCl
 
 
 def _sample_item(kind: str, item_id: str, **overrides: Any) -> dict[str, Any]:
-    end_time = datetime.now(timezone.utc) + timedelta(hours=4)
+    end_time = datetime.now(UTC) + timedelta(hours=4)
     base: dict[str, Any] = {
         "kind": kind,
         "item_id": item_id,
@@ -538,8 +538,8 @@ def test_coordinator_passes_modern_api_enabled_when_opted_in(hass: Any) -> None:
             "sold_item_ids": [],
             "unsold_item_ids": [],
             "summary": {},
-            "last_update": datetime.now(timezone.utc),
-            "last_successful_update": datetime.now(timezone.utc),
+            "last_update": datetime.now(UTC),
+            "last_successful_update": datetime.now(UTC),
             "partial_failures": [],
             "truncated_collections": {},
             "api_warnings": [],
@@ -796,7 +796,7 @@ def test_modern_api_disabled_dual_uses_xml_and_non_core_never_calls_xml() -> Non
 def test_cutover_suppresses_metric_events_and_unavailable_telemetry_is_none() -> None:
     """Cutover transitions suppress false events; unknown telemetry returns None (never 0)."""
     from homeassistant.const import STATE_UNKNOWN
-    from pytest_homeassistant_custom_component.common import MockConfigEntry
+    from pytest_homeassistant.common import MockConfigEntry
 
     from custom_components.ebay.parsers.payload import summarize_payload
     from custom_components.ebay.sensor import EbaySummarySensor, SUMMARY_SENSORS
@@ -1089,7 +1089,7 @@ def test_zero_xml_policy_with_core_scope_retained_for_browse_and_manual_refresh(
     hass: Any,
 ) -> None:
     """AUTH_MODE_MODERN_ONLY with CORE_SCOPE retained allows Browse REST while rejecting 100% of Trading XML."""
-    from pytest_homeassistant_custom_component.common import MockConfigEntry
+    from pytest_homeassistant.common import MockConfigEntry
 
     from custom_components.ebay.button import EbayRefreshButton
     from custom_components.ebay.clients.errors import EbayPartialFailure
@@ -1368,8 +1368,8 @@ def test_zero_xml_policy_with_core_scope_retained_for_browse_and_manual_refresh(
             "sold_item_ids": [],
             "unsold_item_ids": [],
             "summary": {},
-            "last_update": datetime.now(timezone.utc),
-            "last_successful_update": datetime.now(timezone.utc),
+            "last_update": datetime.now(UTC),
+            "last_successful_update": datetime.now(UTC),
             "partial_failures": [],
             "truncated_collections": {},
             "api_warnings": [],

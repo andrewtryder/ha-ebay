@@ -6,7 +6,7 @@ Distinct from the Home Assistant event platform module (event.py).
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from decimal import Decimal
 from typing import Any
 
@@ -108,7 +108,7 @@ def _with_current_seconds_left(item: dict[str, Any], now: datetime) -> dict[str,
 
 def _seconds_until(end_time: datetime, now: datetime) -> int:
     """Return whole seconds from now until end_time."""
-    return max(0, int((end_time - now.astimezone(timezone.utc)).total_seconds()))
+    return max(0, int((end_time - now.astimezone(UTC)).total_seconds()))
 
 
 class EbayEventMixin:
@@ -210,7 +210,7 @@ class EbayEventMixin:
             "seconds_left": item.get("seconds_left"),
             "url": item.get("url"),
             "image": item.get("image"),
-            "detected_at": datetime.now(timezone.utc).isoformat(),
+            "detected_at": datetime.now(UTC).isoformat(),
             **{
                 key: value
                 for key, value in {

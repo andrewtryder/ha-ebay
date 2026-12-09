@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from typing import Any
 from unittest.mock import Mock
 
@@ -11,7 +11,7 @@ import pytest
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 from homeassistant.setup import async_setup_component
-from pytest_homeassistant_custom_component.common import (
+from pytest_homeassistant.common import (
     MockConfigEntry,
     MockEntityPlatform,
 )
@@ -60,7 +60,7 @@ def _options(pinned: str = "001,002") -> dict[str, Any]:
 
 
 def _item(item_id: str) -> dict[str, Any]:
-    end_time = datetime.now(timezone.utc) + timedelta(hours=2)
+    end_time = datetime.now(UTC) + timedelta(hours=2)
     return {
         "item_id": item_id,
         "title": f"Item {item_id}",
@@ -82,7 +82,7 @@ def _item(item_id: str) -> dict[str, Any]:
 
 
 def _payload(item_id: str) -> dict[str, Any]:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     item = _item(item_id)
     return {
         "watched": {},
@@ -225,7 +225,7 @@ async def test_item_sensor_registry_retains_selection_change_during_grace(
     )
 
     # Past grace: auto-cleanup removes inactive sensors.
-    past_grace = datetime.now(timezone.utc) - timedelta(days=8)
+    past_grace = datetime.now(UTC) - timedelta(days=8)
     for unique_id in first_ids:
         coordinator.inactive_item_sensors[unique_id] = past_grace
     coordinator.async_set_updated_data(second_payload)
@@ -273,7 +273,7 @@ async def test_cleanup_button_removes_inactive_item_entities_immediately(
     coordinator = EbayDataUpdateCoordinator(hass, entry, Mock(), _options())
     coordinator.update_interval = None
     coordinator.data = first_payload
-    coordinator.last_attempt_at = datetime.now(timezone.utc)
+    coordinator.last_attempt_at = datetime.now(UTC)
     coordinator.refresh_selected_item_keys(first_payload)
     entry.runtime_data = coordinator
 
@@ -317,7 +317,7 @@ def test_cleanup_button_setup_registers_entity() -> None:
     from unittest.mock import AsyncMock
 
     coordinator = Mock()
-    coordinator.last_attempt_at = datetime.now(timezone.utc)
+    coordinator.last_attempt_at = datetime.now(UTC)
     coordinator.data = {}
     coordinator.async_cleanup_inactive_item_entities = AsyncMock(return_value=0)
     entry = Mock(entry_id="entry-1", runtime_data=coordinator)

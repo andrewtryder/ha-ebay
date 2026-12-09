@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import re
 import time
 import xml.etree.ElementTree as ET
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, UTC
 from typing import Any
 
 from ..const import NS
@@ -34,7 +35,7 @@ def _to_int(value: Any) -> int | None:
         return None
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return None
 
 
@@ -43,7 +44,7 @@ def _to_float(value: Any) -> float | None:
         return None
     try:
         return float(value)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return None
 
 
@@ -310,15 +311,15 @@ def _money(item: ET.Element, path: str) -> tuple[float | None, str | None]:
 
 def ebay_time(value: datetime) -> str:
     """Format a datetime for eBay Trading API XML."""
-    return value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
 
 def parse_ebay_time(value: Any) -> datetime | None:
     """Parse an eBay timestamp or datetime into a UTC-aware datetime."""
     if isinstance(value, datetime):
         if value.tzinfo is None:
-            return value.replace(tzinfo=timezone.utc)
-        return value.astimezone(timezone.utc)
+            return value.replace(tzinfo=UTC)
+        return value.astimezone(UTC)
     if not value or not isinstance(value, str):
         return None
     text = value.strip()
@@ -332,8 +333,27 @@ def parse_ebay_time(value: Any) -> datetime | None:
     except ValueError:
         return None
     if parsed.tzinfo is None:
-        return parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)
+        return parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
+
+
+_ISO_DURATION_RE = re.compile(
+    r"P(?:(\d+)D)?(?:T(?=\d)(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?"
+)
+
+
+def parse_ebay_duration(value: Any) -> timedelta | None:
+    """Parse an eBay ISO-8601 TimeLeft duration (e.g. 'P11DT18H1M22S') into timedelta."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    match = _ISO_DURATION_RE.fullmatch(text)
+    if match is None or not any(match.groups()):
+        return None
+    days, hours, minutes, seconds = (int(group or 0) for group in match.groups())
+    return timedelta(days=days, hours=hours, minutes=minutes, seconds=seconds)
 
 
 def seconds_until(value: datetime | str | None) -> int | None:
@@ -341,7 +361,7 @@ def seconds_until(value: datetime | str | None) -> int | None:
     end_time = parse_ebay_time(value) if isinstance(value, str) else value
     if not end_time:
         return None
-    return max(0, int((end_time - datetime.now(timezone.utc)).total_seconds()))
+    return max(0, int((end_time - datetime.now(UTC)).total_seconds()))
 
 
 def format_seconds(seconds: int | None) -> str | None:

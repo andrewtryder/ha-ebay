@@ -12,7 +12,7 @@ eBay does not allow public, unauthenticated API access. Every Home Assistant ins
 
 1. A regular eBay account (buyer and/or seller).
 2. An [eBay Developers Program](https://developer.ebay.com/) account (free, linked to or separate from your regular eBay account).
-3. Home Assistant 2026.10.0 or newer.
+3. Home Assistant 2026.11.0 or newer.
 
 ---
 

@@ -8,7 +8,7 @@ arbitrary GraphQL documents are permitted.
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from enum import StrEnum
 import json
 import logging
@@ -36,7 +36,12 @@ from .errors import (
     EbayGraphQLRateLimitError,
     EbayParseError,
 )
-from .resilience import BoundedRetryPolicy, parse_retry_after
+from .resilience import (
+    BoundedRetryPolicy,
+    graphql_budget_bucket,
+    graphql_cooldown_family,
+    parse_retry_after,
+)
 from .scopes import (
     CORE_SCOPE,
     SCOPE_FULFILLMENT_READONLY,
@@ -615,7 +620,11 @@ class GraphQLClientMixin:
             bucket = (
                 "browse.get_item"
                 if browse
-                else (f"graphql:{operation.value}" if operation is not None else None)
+                else (
+                    graphql_budget_bucket(operation.value)
+                    if operation is not None
+                    else None
+                )
             )
             if bucket and not tracker.can_consume_budget(
                 bucket, getattr(self, "client_id", None)
@@ -674,7 +683,7 @@ class GraphQLClientMixin:
         if marketplace is None:
             raise EbayApiError("Unsupported GraphQL marketplace")
         policy = getattr(self, "retry_policy", None) or BoundedRetryPolicy()
-        family = f"graphql:{self.environment}:{operation.value}"
+        family = graphql_cooldown_family(self.environment, operation.value)
         tracker = self.rate_limit_tracker
         if tracker.is_throttled(family, self.client_id):
             raise EbayGraphQLRateLimitError(
@@ -700,14 +709,14 @@ class GraphQLClientMixin:
                         refreshed = True
                         await self.async_refresh_access_token(failed_token=token)
                         continue
-                    except (EbayGraphQLPermissionError, EbayGraphQLRateLimitError):
+                    except EbayGraphQLPermissionError, EbayGraphQLRateLimitError:
                         raise
                     except EbayApiError as exc:
                         if exc.status not in {500, 502, 503, 504}:
                             raise
                         if attempt == policy.max_retries:
                             raise
-                    except (aiohttp.ClientError, TimeoutError):
+                    except aiohttp.ClientError, TimeoutError:
                         if attempt == policy.max_retries:
                             raise EbayApiError(
                                 "eBay GraphQL transport failed"
@@ -739,7 +748,8 @@ class GraphQLClientMixin:
         tracker = self.rate_limit_tracker
         if callable(getattr(tracker, "try_consume_budget", None)):
             allowed, reason = tracker.try_consume_budget(
-                f"graphql:{operation.value}", getattr(self, "client_id", None)
+                graphql_budget_bucket(operation.value),
+                getattr(self, "client_id", None),
             )
             if not allowed:
                 raise EbayGraphQLRateLimitError(
@@ -787,7 +797,7 @@ class GraphQLClientMixin:
                 raise EbayApiError("eBay GraphQL HTTP failure", status=status)
             try:
                 payload = await response.json()
-            except (json.JSONDecodeError, UnicodeDecodeError, aiohttp.ContentTypeError):
+            except json.JSONDecodeError, UnicodeDecodeError, aiohttp.ContentTypeError:
                 raise EbayParseError("Invalid eBay GraphQL JSON") from None
         if not isinstance(payload, dict):
             raise EbayParseError("Invalid eBay GraphQL response")
@@ -1034,9 +1044,9 @@ class GraphQLClientMixin:
                             f"selling:{self.environment}:{lid}", detail
                         )
                         return lid, detail
-                    except (EbayAuthError, EbayGraphQLPermissionError):
+                    except EbayAuthError, EbayGraphQLPermissionError:
                         raise
-                    except (EbayApiError, EbayParseError):
+                    except EbayApiError, EbayParseError:
                         return lid, None
 
             results = await asyncio.gather(*(_fetch_one(lid) for lid in budget_ids))
@@ -1046,7 +1056,7 @@ class GraphQLClientMixin:
                 else:
                     raw_listings[lid] = detail
 
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         normalized: dict[str, dict[str, Any]] = {}
         for lid, listing in raw_listings.items():
             item = normalize_modern_selling_listing(listing, now=now)
@@ -1060,7 +1070,7 @@ class GraphQLClientMixin:
         self, *, lookback_days: int = 60
     ) -> tuple[dict[str, dict[str, Any]], bool]:
         """Fetch ended seller listings within the lookback window."""
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         start = now - timedelta(days=lookback_days)
         end_range = {
             "startAt": start.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
@@ -1245,7 +1255,7 @@ class GraphQLClientMixin:
             enabled=enrich_browse,
         )
 
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         watched: dict[str, dict[str, Any]] = {}
         for lid, entry in raw_entries.items():
             normalized = normalize_modern_watched_item(
@@ -1263,7 +1273,7 @@ class GraphQLClientMixin:
         pagination: dict[str, Any] = {"maxPageSize": _BIDDING_PAGE_SIZE}
         seen_cursors: set[str] = set()
         truncated = False
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
 
         for _ in range(_MAX_PAGES):
             if not self._consume_modern_request_budget(
@@ -1358,7 +1368,7 @@ class GraphQLClientMixin:
         seen_negotiation_ids: set[str] = set()
         pagination: dict[str, Any] = {"maxPageSize": _OFFER_PAGE_SIZE}
         seen_cursors: set[str] = set()
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
 
         for _ in range(_MAX_PAGES):
             if not self._consume_modern_request_budget(
@@ -1411,7 +1421,7 @@ class GraphQLClientMixin:
         self, *, lookback_days: int = 60
     ) -> tuple[list[dict[str, Any]], bool]:
         """Fetch seller orders via GraphQL Order API within lookback window."""
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         start = now - timedelta(days=lookback_days)
         first_page_input = {
             "ordersFirstPage": {
@@ -1473,7 +1483,7 @@ class GraphQLClientMixin:
         self, *, lookback_days: int = 60
     ) -> tuple[list[dict[str, Any]], bool]:
         """Fetch seller item commitments via GraphQL Item Commitment API."""
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         start = now - timedelta(days=lookback_days)
         query_input: dict[str, Any] = {
             "itemCommitmentsFirstPage": {
@@ -1536,7 +1546,7 @@ class GraphQLClientMixin:
         self, *, lookback_days: int = 60
     ) -> tuple[dict[str, str], int, int, bool]:
         """Classify ended listings into sold/unsold using modern GraphQL/REST surfaces."""
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         ended_listings, ended_truncated = await self.async_fetch_modern_ended_listings(
             lookback_days=lookback_days
         )

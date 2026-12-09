@@ -61,7 +61,7 @@ def test_blueprint_structure(filename: str, event_type: str) -> None:
     assert meta["name"].startswith("eBay - ")
     assert "source_url" in meta
     assert meta["source_url"].endswith(filename)
-    assert meta["homeassistant"]["min_version"] == "2026.10.0"
+    assert meta["homeassistant"]["min_version"] == "2026.11.0"
     assert "notify_entity" in meta["input"]
     assert data["mode"] == "queued"
     assert data["triggers"]
@@ -89,13 +89,18 @@ def test_blueprint_validates_with_home_assistant_schema(filename: str) -> None:
     assert blueprint.name.startswith("eBay - ")
 
 
-async def test_blueprint_imports_via_hass_config_path(hass: HomeAssistant) -> None:
+async def test_blueprint_imports_via_hass_config_path(
+    hass: HomeAssistant,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Copy a blueprint into the HA config tree and load it like a user import."""
     import logging
 
     from homeassistant.components.blueprint import BLUEPRINT_SCHEMA
     from homeassistant.components.blueprint.models import DomainBlueprints
 
+    monkeypatch.setattr(hass.config, "config_dir", str(tmp_path))
     filename = "notify_when_outbid.yaml"
     dest_dir = Path(hass.config.path("blueprints", "automation", "ebay"))
     dest_dir.mkdir(parents=True, exist_ok=True)

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import deque
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 
@@ -93,7 +93,7 @@ def _stub_repairs(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _payload(**overrides: Any) -> dict[str, Any]:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     payload = {
         "selling": {},
         "watched": {},
@@ -178,7 +178,7 @@ def test_seller_operations_refresh_includes_ops_sections() -> None:
 
 
 def test_manual_section_refresh_passes_forced_sections_to_api() -> None:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     previous = {
         "selling": {},
         "watched": {},
@@ -322,7 +322,7 @@ def test_diagnostic_sensors_disabled_by_default() -> None:
         truncated_collections={"watched": True, "bidding": False},
         api_warnings=[{"code": "1", "short_message": "warn"}],
         summary={
-            "last_successful_update": datetime.now(timezone.utc).isoformat(),
+            "last_successful_update": datetime.now(UTC).isoformat(),
             "partial_failures": ["trading_warning"],
             "truncated_collections": {"watched": True},
             "api_warnings": [{"code": "1", "short_message": "warn"}],
@@ -398,7 +398,7 @@ def test_timer_fire_notifies_timer_listeners_only() -> None:
         "t",
         key,
     )
-    fire(datetime.now(timezone.utc))
+    fire(datetime.now(UTC))
     assert coordinator._scheduled == {}
     assert notified == [0]
     assert coordinator.async_request_refresh.await_count == 0
@@ -407,7 +407,7 @@ def test_timer_fire_notifies_timer_listeners_only() -> None:
 def test_diagnostic_and_button_available_after_failed_refresh() -> None:
     coordinator = _coordinator()
     coordinator.last_update_success = False
-    coordinator.last_attempt_at = datetime.now(timezone.utc)
+    coordinator.last_attempt_at = datetime.now(UTC)
     coordinator.last_refresh_result = REFRESH_RESULT_ERROR
     coordinator.last_refresh_duration_seconds = 0.5
     coordinator.data = _payload()

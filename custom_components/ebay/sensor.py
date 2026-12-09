@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from typing import Any
 
 from homeassistant.components.sensor import (
@@ -737,7 +737,7 @@ def _format_summary_items(
         end_time = item.get("end_time")
         if isinstance(end_time, datetime):
             return (0, end_time)
-        return (1, datetime.max.replace(tzinfo=timezone.utc))
+        return (1, datetime.max.replace(tzinfo=UTC))
 
     sorted_items = sorted(items_dict.values(), key=_sort_key)[:max_items]
     formatted: list[dict[str, Any]] = []
@@ -803,7 +803,7 @@ async def async_setup_entry(
         )
         try:
             days = int(raw)
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             days = DEFAULT_ITEM_ENTITY_GRACE_DAYS
         return timedelta(days=max(days, 0))
 
@@ -830,7 +830,7 @@ async def async_setup_entry(
         selected_ids: set[str], *, force: bool = False
     ) -> int:
         """Remove inactive item sensors past grace, or all inactive when force."""
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         grace = _grace_period()
         registered = (
             _registered_item_sensor_unique_ids(registry, entry.entry_id)
@@ -884,7 +884,7 @@ async def async_setup_entry(
         """Re-create inactive registry sensors still within the grace period."""
         if registry is None:
             return []
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         grace = _grace_period()
         sensors: list[EbayItemSensor] = []
         for unique_id, inactive_since in list(
@@ -984,7 +984,7 @@ def _entity_registry(hass: HomeAssistant) -> er.EntityRegistry | None:
     """Return the entity registry when a real Home Assistant object is available."""
     try:
         return er.async_get(hass)
-    except (AttributeError, TypeError):
+    except AttributeError, TypeError:
         return None
 
 

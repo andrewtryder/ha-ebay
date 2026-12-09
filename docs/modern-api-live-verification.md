@@ -228,6 +228,9 @@ The CLI prints a single sanitized JSON object containing zero tokens, client sec
 
 ### Available Maintainer Waivers (`--approve-waiver` / `EBAY_APPROVED_WAIVERS`)
 
+> [!NOTE]
+> Running `validate_modern_parity.py` with `--approve-waiver` evaluates how parity gates behave once known gaps are waived; an experimental waived run does **not** constitute permanent maintainer approval to deprecate or remove any telemetry field.
+
 | Waiver ID | Limitation Covered |
 |---|---|
 | `seller_watchers` | Waives unsupported `selling.watchers` (`ListingV2` has no `watchCount`). |

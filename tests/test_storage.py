@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from typing import Any
 from unittest.mock import Mock
 
@@ -50,7 +50,7 @@ def test_ending_soon_fired_store_round_trip(monkeypatch: pytest.MonkeyPatch) -> 
     )
 
     entry_id = "entry-1"
-    end_time = datetime.now(timezone.utc) + timedelta(hours=2)
+    end_time = datetime.now(UTC) + timedelta(hours=2)
     key = (
         entry_id,
         "watching",
@@ -81,7 +81,7 @@ def test_serialize_deserialize_joined_string() -> None:
 
 
 def test_prune_ending_soon_fired_keys_keeps_until_retention() -> None:
-    end_time = datetime(2026, 7, 18, 12, 0, tzinfo=timezone.utc)
+    end_time = datetime(2026, 7, 18, 12, 0, tzinfo=UTC)
     key = ("entry-1", "watching", "1", 3600, end_time.isoformat())
     still_kept = prune_ending_soon_fired_keys({key}, end_time + timedelta(minutes=59))
     assert still_kept == {key}
@@ -114,8 +114,8 @@ def test_load_prunes_expired_keys(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
     entry_id = "entry-1"
-    expired_end = datetime.now(timezone.utc) - timedelta(hours=2)
-    active_end = datetime.now(timezone.utc) + timedelta(hours=1)
+    expired_end = datetime.now(UTC) - timedelta(hours=2)
+    active_end = datetime.now(UTC) + timedelta(hours=1)
     expired = (
         entry_id,
         "watching",
@@ -183,7 +183,7 @@ def test_deserialize_ending_soon_fired_key_from_dict() -> None:
 
 def test_prune_ending_soon_fired_keys_handles_naive_and_invalid() -> None:
     naive_now = datetime(2026, 7, 18, 12, 0)  # noqa: DTZ001
-    end_time = datetime(2026, 7, 18, 11, 30, tzinfo=timezone.utc)
+    end_time = datetime(2026, 7, 18, 11, 30, tzinfo=UTC)
     key = ("e", "watching", "1", 3600, end_time.isoformat())
     naive_end = ("e", "watching", "2", 3600, "2026-07-18T11:30:00")
     invalid = ("e", "watching", "3", 3600, "not-a-date")
@@ -207,7 +207,7 @@ def test_load_ending_soon_fired_defensive_shapes(
                     "item_id": "1",
                     "threshold": 3600,
                     "normalized_end_time": (
-                        datetime.now(timezone.utc) + timedelta(hours=1)
+                        datetime.now(UTC) + timedelta(hours=1)
                     ).isoformat(),
                 },
             ]
@@ -265,7 +265,7 @@ def test_inactive_item_store_round_trip(monkeypatch: pytest.MonkeyPatch) -> None
     )
 
     entry_id = "entry-1"
-    when = datetime(2026, 7, 10, 12, 0, tzinfo=timezone.utc)
+    when = datetime(2026, 7, 10, 12, 0, tzinfo=UTC)
     inactive = {"entry-1_selling_1_bids": when}
     asyncio.run(async_save_inactive_item_sensors(hass, entry_id, inactive))
     loaded = asyncio.run(async_load_inactive_item_sensors(hass, entry_id))
@@ -278,9 +278,9 @@ def test_inactive_item_store_round_trip(monkeypatch: pytest.MonkeyPatch) -> None
 
 def test_parse_inactive_since_variants() -> None:
     naive = datetime(2026, 7, 10, 12, 0)  # noqa: DTZ001
-    assert _parse_inactive_since(naive) == naive.replace(tzinfo=timezone.utc)
+    assert _parse_inactive_since(naive) == naive.replace(tzinfo=UTC)
 
-    aware = datetime(2026, 7, 10, 12, 0, tzinfo=timezone.utc)
+    aware = datetime(2026, 7, 10, 12, 0, tzinfo=UTC)
     assert _parse_inactive_since(aware) == aware
 
     assert _parse_inactive_since("") is None
@@ -288,10 +288,10 @@ def test_parse_inactive_since_variants() -> None:
     assert _parse_inactive_since("not-a-date") is None
 
     from_iso_naive = _parse_inactive_since("2026-07-10T12:00:00")
-    assert from_iso_naive == datetime(2026, 7, 10, 12, 0, tzinfo=timezone.utc)
+    assert from_iso_naive == datetime(2026, 7, 10, 12, 0, tzinfo=UTC)
 
     from_iso_aware = _parse_inactive_since("2026-07-10T12:00:00+00:00")
-    assert from_iso_aware == datetime(2026, 7, 10, 12, 0, tzinfo=timezone.utc)
+    assert from_iso_aware == datetime(2026, 7, 10, 12, 0, tzinfo=UTC)
 
 
 def test_load_inactive_item_sensors_skips_invalid(

@@ -7,14 +7,13 @@ isolation across accounts using the same or different developer applications.
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 import logging
 import unicodedata
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from enum import StrEnum
 from typing import Any
 
@@ -68,9 +67,7 @@ def pseudonymize_identifier(val: str | None, prefix: str = "user") -> str:
     """Return a deterministic, privacy-preserving 12-char SHA-256 pseudonym."""
     if not val:
         return ""
-    digest = hashlib.sha256(
-        f"ebay_parity_salt:{val.strip()}".encode("utf-8")
-    ).hexdigest()[:12]
+    digest = hashlib.sha256(f"ebay_parity_salt:{val.strip()}".encode()).hexdigest()[:12]
     return f"{prefix}_{digest}"
 
 
@@ -513,7 +510,7 @@ def merge_verified_reauth_identity(
         username=fresh.username or existing.username,
         binding_state=AccountBindingState.VERIFIED,
         provenance=provenance,
-        verified_at=fresh.verified_at or datetime.now(timezone.utc),
+        verified_at=fresh.verified_at or datetime.now(UTC),
         failure_reason=IdentityFailureReason.NONE,
         reauth_generation=existing.reauth_generation,
         eias_token=eias_token,
@@ -574,14 +571,14 @@ async def async_verify_modern_account_identity(
                     failure_reason=IdentityFailureReason.NETWORK_ERROR,
                 )
             payload = await resp.json(content_type=None)
-    except (TimeoutError, asyncio.TimeoutError):
+    except TimeoutError:
         return AccountIdentity(
             environment=environment,
             client_id=client_id,
             binding_state=AccountBindingState.FAILED,
             failure_reason=IdentityFailureReason.TIMEOUT,
         )
-    except (aiohttp.ClientError, json.JSONDecodeError, UnicodeDecodeError):
+    except aiohttp.ClientError, json.JSONDecodeError, UnicodeDecodeError:
         return AccountIdentity(
             environment=environment,
             client_id=client_id,
@@ -627,7 +624,7 @@ async def async_verify_modern_account_identity(
         username=username,
         binding_state=AccountBindingState.VERIFIED,
         provenance=AccountIdentityProvenance.AUTHENTICATED_REST_IDENTITY,
-        verified_at=datetime.now(timezone.utc),
+        verified_at=datetime.now(UTC),
         failure_reason=IdentityFailureReason.NONE,
         modern_user_id=modern_user_id,
     )
@@ -685,14 +682,14 @@ async def async_verify_graphql_account_identity(
                     failure_reason=IdentityFailureReason.NETWORK_ERROR,
                 )
             payload = await resp.json(content_type=None)
-    except (TimeoutError, asyncio.TimeoutError):
+    except TimeoutError:
         return AccountIdentity(
             environment=environment,
             client_id=client_id,
             binding_state=AccountBindingState.FAILED,
             failure_reason=IdentityFailureReason.TIMEOUT,
         )
-    except (aiohttp.ClientError, json.JSONDecodeError, UnicodeDecodeError):
+    except aiohttp.ClientError, json.JSONDecodeError, UnicodeDecodeError:
         return AccountIdentity(
             environment=environment,
             client_id=client_id,
@@ -789,7 +786,7 @@ async def async_verify_graphql_account_identity(
         username=username,
         binding_state=AccountBindingState.VERIFIED,
         provenance=AccountIdentityProvenance.AUTHENTICATED_GRAPHQL_USER,
-        verified_at=datetime.now(timezone.utc),
+        verified_at=datetime.now(UTC),
         failure_reason=IdentityFailureReason.NONE,
         modern_user_id=modern_user_id,
     )
@@ -938,7 +935,7 @@ async def async_verify_authenticated_account(
                 username=modern_identity.username or trading_identity.username,
                 binding_state=AccountBindingState.VERIFIED,
                 provenance=AccountIdentityProvenance.DUAL_VERIFIED,
-                verified_at=datetime.now(timezone.utc),
+                verified_at=datetime.now(UTC),
                 failure_reason=IdentityFailureReason.NONE,
                 eias_token=trading_identity.account_id,
                 modern_user_id=modern_identity.modern_user_id,
@@ -1000,7 +997,7 @@ async def _async_verify_trading_get_user(
                     failure_reason=IdentityFailureReason.NETWORK_ERROR,
                 )
             content = await resp.read()
-    except (TimeoutError, asyncio.TimeoutError):
+    except TimeoutError:
         _LOGGER.warning("Account identity verification timed out")
         return AccountIdentity(
             environment=environment,
@@ -1148,7 +1145,7 @@ async def _async_verify_trading_get_user(
         username=username,
         binding_state=AccountBindingState.VERIFIED,
         provenance=AccountIdentityProvenance.AUTHENTICATED_GET_USER,
-        verified_at=datetime.now(timezone.utc),
+        verified_at=datetime.now(UTC),
         failure_reason=IdentityFailureReason.NONE,
         eias_token=raw_eias or None,
     )

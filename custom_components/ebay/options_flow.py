@@ -93,9 +93,16 @@ _CAPABILITY_LABELS: dict[str, str] = {
 class EbayOptionsFlow(config_entries.OptionsFlow):
     """Handle eBay options across menu sections."""
 
-    def __init__(self, config_entry: config_entries.ConfigEntry) -> None:
-        self._config_entry = config_entry
+    def __init__(self, config_entry: config_entries.ConfigEntry | None = None) -> None:
+        self._explicit_config_entry = config_entry
         self._draft: dict[str, Any] | None = None
+
+    @property
+    def _config_entry(self) -> config_entries.ConfigEntry:
+        """Return the active config entry from HA or explicit test injection."""
+        if self._explicit_config_entry is not None:
+            return self._explicit_config_entry
+        return self.config_entry
 
     def _ensure_draft(self) -> dict[str, Any]:
         """Return the in-memory options draft, seeding it on first use."""

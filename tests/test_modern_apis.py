@@ -25,6 +25,7 @@ from custom_components.ebay.clients.scopes import (
     SCOPE_SELL_COMMITMENT_READ,
     SCOPE_SELL_ORDER_READ,
 )
+from datetime import UTC
 
 
 def _client(*, environment: str = "production", site_id: str = "0") -> EbayApiClient:
@@ -188,11 +189,32 @@ def test_graphql_rate_limit_is_operation_scoped() -> None:
             asyncio.run(client.async_fetch_modern_listing_ids())
         assert err.value.status == 429
     assert client._session.post.call_count == 1
-    client._session.post.return_value = _response(_page([], 0, ended=True))
-    assert asyncio.run(client.async_fetch_modern_listing_ids(ended=True)) == (
-        set(),
-        False,
+    # Query variants of the same canonical operation (sellerListingSearch) share cooldown.
+    with pytest.raises(EbayGraphQLRateLimitError) as ended_err:
+        asyncio.run(client.async_fetch_modern_listing_ids(ended=True))
+    assert ended_err.value.status == 429
+    assert client._session.post.call_count == 1
+    # A distinct canonical operation (ListingDetails -> sellerListings) is unaffected.
+    client._session.post.return_value = _response(
+        {
+            "data": {
+                "sellerListings": {
+                    "__typename": "ListingsSuccess",
+                    "listings": [
+                        {
+                            "__typename": "ListingSuccess",
+                            "listingId": "1234567890",
+                            "listing": {"listingId": "1234567890"},
+                        }
+                    ],
+                }
+            }
+        }
     )
+    assert asyncio.run(client.async_fetch_modern_listing("1234567890")) == {
+        "listingId": "1234567890"
+    }
+    assert client._session.post.call_count == 2
 
 
 def test_graphql_rejects_unlisted_query() -> None:
@@ -297,6 +319,9 @@ def test_graphql_http_200_error_classifications() -> None:
     assert c_rl._session.post.call_count == 1
     assert c_rl.rate_limit_tracker.is_throttled(
         f"graphql:production:{ListingQuery.ACTIVE.value}", "client"
+    )
+    assert c_rl.rate_limit_tracker.is_throttled(
+        f"graphql:production:{ListingQuery.ENDED_TELEMETRY.value}", "client"
     )
 
     # 2. UNAUTHENTICATED -> single forced refresh & retry succeeds
@@ -1022,7 +1047,7 @@ def test_graphql_current_user_and_browse_403_suppression() -> None:
 
 def test_modern_item_parsers_edge_cases_and_browse_enrichment() -> None:
     """Cover variation/fallback normalizers, Browse helpers, and sold/unsold classification edges."""
-    from datetime import datetime, timezone
+    from datetime import datetime
 
     from custom_components.ebay.parsers.modern_items import (
         classify_modern_sold_unsold,
@@ -1050,7 +1075,7 @@ def test_modern_item_parsers_edge_cases_and_browse_enrichment() -> None:
     assert normalize_modern_selling_listing("bad") is None  # type: ignore[arg-type]
     assert normalize_modern_selling_listing({"listingId": "bad"}) is None
 
-    now = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    now = datetime(2026, 12, 1, tzinfo=UTC)
     gen_selling = normalize_modern_selling_listing(
         {
             "listingId": "777",
@@ -1583,7 +1608,7 @@ def test_graphql_transport_and_detail_error_guards() -> None:
 
 def test_modern_items_parser_edge_cases() -> None:
     """Cover edge cases in parsers/modern_items.py for extraction & classification."""
-    from datetime import datetime, timezone
+    from datetime import datetime
 
     from custom_components.ebay.parsers.modern_items import (
         classify_modern_sold_unsold,
@@ -1617,7 +1642,7 @@ def test_modern_items_parser_edge_cases() -> None:
     assert normalize_modern_bidding_item({"itemId": "bad-id"}) is None
 
     # Variation & multi-quantity selling listing
-    now = datetime(2026, 5, 1, tzinfo=timezone.utc)
+    now = datetime(2026, 5, 1, tzinfo=UTC)
     multi = normalize_modern_selling_listing(
         {
             "listingId": "5001",
@@ -1971,7 +1996,7 @@ def test_modern_selling_ended_and_watchlist_edge_cases() -> None:
 
 def test_schema_page_size_budgets_partial_success_and_retries() -> None:
     """Verify schema-verified pagination caps, partial detail extraction, retries, and cancellation."""
-    from datetime import datetime, timezone
+    from datetime import datetime
 
     from custom_components.ebay.clients.graphql import (
         _BIDDING_PAGE_SIZE,
@@ -2084,7 +2109,7 @@ def test_schema_page_size_budgets_partial_success_and_retries() -> None:
         browse_client._end_modern_refresh_budget()
 
     # 5. Adversarial classify_modern_sold_unsold_detailed matrix
-    now = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    now = datetime(2026, 12, 1, tzinfo=UTC)
     cls_map, detail_map, sold_cnt, unsold_cnt = classify_modern_sold_unsold_detailed(
         ended_listings={
             "2001": {},  # Missing qty & no order/end_reason -> unknown (never unsold)

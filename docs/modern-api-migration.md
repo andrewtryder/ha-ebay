@@ -111,9 +111,9 @@ uv run --locked python scripts/validate_modern_parity.py --allow-production --op
 - [x] Account identity continuity (`EIASToken` -> `DUAL_VERIFIED` -> `modern_user_id` + atomic reauth guards)
 - [x] Graceful degradation for confirmed decommissioned Trading XML operations (`HTTP 410` / explicit retirement XML messages; never `ErrorCode` `5` XML parse errors)
 - [x] Per-operation & multi-account quota audit documented in [Reliability & Rate Limits](reliability-and-rate-limits.md)
-- [x] Full automated regression + isolated HA 2026.10.4 staging upgrade suite (`tests/test_v2_upgrade_experience.py`)
-- [ ] Live production seller & identity parity verification (awaiting maintainer OAuth consent via `scripts/authorize_modern_oauth.py`)
-- [ ] Maintainer approval of telemetry deprecation decision table (`watchers`, `views`, `questions`, Browse `api_scope`)
+- [x] Full automated regression + HA `2026.11.0` & `2026.12.1` staging upgrade suite (`tests/test_v2_upgrade_experience.py`)
+- [x] Live production seller & identity API access and field-level parity verified (`identity`: `PASS` with dual `EIASToken` + REST/GraphQL `userId` continuity; `sold_unsold`: `PASS` across 10 records; `selling`: API access and all 9 required fields + optional `image` matched across 3 active listings, with `watchers` and `questions` remaining unsupported and unwaived; `active_offers` and `views` API access/entitlement verified, `INCONCLUSIVE` on representative data due to 0 active offers / 0 XML `HitCount`)
+- [ ] Representative live parity for `active_offers` (listing with active offers) and maintainer decision on `views` / telemetry deprecation table (`watchers`, `views`, `questions`, Browse `api_scope`) — experimental `--approve-waiver` parity runs do **not** constitute permanent maintainer approval
 - [ ] Live production buyer parity verification (`watchlist`, `bidding` — blocked on eBay support ticket `261209-000016`)
 - [ ] Final Trading XML retirement (only after all live parity gates and telemetry decisions are approved)
 - [ ] Merge PR #140 and publish unified `v2.0.0` release

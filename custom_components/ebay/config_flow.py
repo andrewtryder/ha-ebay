@@ -1213,7 +1213,7 @@ class EbayConfigFlow(config_entry_oauth2_flow.AbstractOAuth2FlowHandler, domain=
         config_entry: config_entries.ConfigEntry,
     ) -> config_entries.OptionsFlow:
         """Return options flow."""
-        return EbayOptionsFlow(config_entry)
+        return EbayOptionsFlow()
 
 
 def _has_reusable_reauth_credentials(entry: Any) -> bool:

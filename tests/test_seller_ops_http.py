@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import xml.etree.ElementTree as ET
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -95,7 +95,7 @@ def _client(
         site_id="0",
     )
     client._access_token = "token"
-    client._access_token_expires_at = datetime.now(timezone.utc) + timedelta(hours=1)
+    client._access_token_expires_at = datetime.now(UTC) + timedelta(hours=1)
     return client
 
 
@@ -265,7 +265,7 @@ def test_rest_accept_language_header_for_locale_site() -> None:
 
 
 def test_fetch_orders_and_disputes() -> None:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     ship_by = (now + timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
     client = _client(
         [
@@ -812,7 +812,7 @@ def test_build_and_merge_partial_failure_detail_helpers() -> None:
     assert parse_ebay_time(None) is None
     assert parse_ebay_time("bad") is None
     assert seconds_until(None) is None
-    assert _parse_optional_datetime(datetime.now(timezone.utc)) is not None
+    assert _parse_optional_datetime(datetime.now(UTC)) is not None
     assert _parse_optional_datetime("bad") is None
     assert _parse_optional_datetime(12) is None
 

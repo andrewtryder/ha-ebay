@@ -7,7 +7,7 @@ import logging
 import time
 from collections import deque
 from collections.abc import Awaitable, Callable
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -304,7 +304,7 @@ class EbayDataUpdateCoordinator(EbayEventMixin, DataUpdateCoordinator[dict[str, 
         enabled = self._enabled_sections()
         if force or not self.data:
             return enabled
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         poll_interval = int(self.options[CONF_POLL_INTERVAL])
         last_success = _section_timestamps(
             self.data, "section_last_success", "section_last_fetched"
@@ -346,7 +346,7 @@ class EbayDataUpdateCoordinator(EbayEventMixin, DataUpdateCoordinator[dict[str, 
         error_category: str | None = None,
     ) -> None:
         """Store safe refresh health metadata for diagnostic entities."""
-        self.last_attempt_at = datetime.now(timezone.utc)
+        self.last_attempt_at = datetime.now(UTC)
         self.last_refresh_duration_seconds = max(0.0, time.monotonic() - start)
         self.last_refresh_result = result
         self.last_error_category = error_category
@@ -609,7 +609,7 @@ class EbayDataUpdateCoordinator(EbayEventMixin, DataUpdateCoordinator[dict[str, 
         wanted: set[EndingSoonKey] = set()
         previous_keys = set(self._scheduled)
         threshold = self.ending_soon_threshold_seconds
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         self._prune_fired_ending_soon(now)
         for kind, collection, event_type in (
             ("watching", payload["watched"], "watched_item_ending_soon"),
@@ -787,7 +787,7 @@ class EbayDataUpdateCoordinator(EbayEventMixin, DataUpdateCoordinator[dict[str, 
             task.cancel()
             try:
                 await task
-            except (asyncio.CancelledError, Exception):
+            except asyncio.CancelledError, Exception:
                 pass
             self._ending_soon_fired_save_task = None
         if hasattr(super(), "async_shutdown") and hasattr(self, "_debounced_refresh"):
@@ -863,4 +863,4 @@ def _select_item_entities(
 
 def _normalized_end_time(end_time: datetime) -> str:
     """Return a stable UTC identity for an eBay end time."""
-    return end_time.astimezone(timezone.utc).isoformat()
+    return end_time.astimezone(UTC).isoformat()

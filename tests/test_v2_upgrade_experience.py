@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -12,7 +12,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.setup import async_setup_component
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.ebay import async_migrate_entry
 from custom_components.ebay.account_identity import (
@@ -150,7 +150,7 @@ def _v130_options() -> dict[str, Any]:
 
 def _sample_legacy_payload() -> dict[str, Any]:
     """Return a realistic coordinator payload from Trading XML + optional REST."""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     end_soon = now + timedelta(minutes=25)
     end_later = now + timedelta(hours=12)
     return {
@@ -305,14 +305,14 @@ async def test_v130_upgrade_staging_continuity_without_reauth(
     entry.add_to_hass(hass)
 
     # Seed v1.3.0 persisted storage (ending-soon deduplication, repair streaks, inactive grace).
-    future_end = (datetime.now(timezone.utc) + timedelta(minutes=25)).isoformat()
+    future_end = (datetime.now(UTC) + timedelta(minutes=25)).isoformat()
     fired_key = ("v130_entry_id", "watching", "111000111", 900, future_end)
     await async_save_ending_soon_fired(hass, entry.entry_id, {fired_key})
     await async_save_repair_streaks(hass, entry.entry_id, {"partial_failure:orders": 1})
     await async_save_inactive_item_sensors(
         hass,
         entry.entry_id,
-        {"v130_entry_id_watched_999000999_price": datetime.now(timezone.utc)},
+        {"v130_entry_id_watched_999000999_price": datetime.now(UTC)},
     )
 
     payload = _sample_legacy_payload()
@@ -873,7 +873,7 @@ async def test_modern_only_zero_xml_full_fixtures_and_telemetry_honesty(
         allow_trading_xml=False,
     )
     client._access_token = "tok"
-    client._access_token_expires_at = datetime.now(timezone.utc) + timedelta(hours=1)
+    client._access_token_expires_at = datetime.now(UTC) + timedelta(hours=1)
     client.async_call_trading_api = AsyncMock(
         side_effect=AssertionError(
             "Trading XML must never be called in modern_only mode"
@@ -886,7 +886,7 @@ async def test_modern_only_zero_xml_full_fixtures_and_telemetry_honesty(
         side_effect=AssertionError("Trading XML selling must never be called")
     )
 
-    future_end = (datetime.now(timezone.utc) + timedelta(hours=6)).strftime(
+    future_end = (datetime.now(UTC) + timedelta(hours=6)).strftime(
         "%Y-%m-%dT%H:%M:%S.000Z"
     )
     gql_responses = [
@@ -1065,7 +1065,7 @@ async def test_decommissioned_trading_operation_degrades_independently(
         site_id="0",
     )
     client._access_token = "tok"
-    client._access_token_expires_at = datetime.now(timezone.utc) + timedelta(hours=1)
+    client._access_token_expires_at = datetime.now(UTC) + timedelta(hours=1)
 
     previous = _sample_legacy_payload()
 
@@ -1251,7 +1251,7 @@ async def test_xml_decommissioned_selling_and_zero_xml_identity_guard() -> None:
         site_id="0",
     )
     client._access_token = "tok"
-    client._access_token_expires_at = datetime.now(timezone.utc) + timedelta(hours=1)
+    client._access_token_expires_at = datetime.now(UTC) + timedelta(hours=1)
     previous = _sample_legacy_payload()
 
     async def _decomm_selling(*_args: Any, **_kwargs: Any) -> Any:
@@ -1438,9 +1438,7 @@ async def test_guided_upgrade_validation_and_http_410_decommission_branches(
             site_id="0",
         )
         tclient._access_token = "tok"
-        tclient._access_token_expires_at = datetime.now(timezone.utc) + timedelta(
-            hours=1
-        )
+        tclient._access_token_expires_at = datetime.now(UTC) + timedelta(hours=1)
         with pytest.raises(EbayTradingOperationUnavailableError):
             await tclient._async_call_trading_api_once(
                 "GetMyeBayBuying", "<GetMyeBayBuyingRequest/>"
@@ -1551,7 +1549,7 @@ async def test_trading_error_classification_never_permanently_disables_on_malfor
         site_id="0",
     )
     client5._access_token = "tok"
-    client5._access_token_expires_at = datetime.now(timezone.utc) + timedelta(hours=1)
+    client5._access_token_expires_at = datetime.now(UTC) + timedelta(hours=1)
 
     with pytest.raises(EbayApiError) as exc_info:
         await client5._async_call_trading_api_once(
@@ -1578,7 +1576,7 @@ async def test_trading_error_classification_never_permanently_disables_on_malfor
         site_id="0",
     )
     client2._access_token = "tok"
-    client2._access_token_expires_at = datetime.now(timezone.utc) + timedelta(hours=1)
+    client2._access_token_expires_at = datetime.now(UTC) + timedelta(hours=1)
     client2._fetch_buying_pages = AsyncMock(return_value=({}, {}, False, False))
     client2.async_fetch_sold_unsold_classification = AsyncMock(
         return_value=({}, 0, 0, False)
@@ -1632,9 +1630,7 @@ async def test_trading_error_classification_never_permanently_disables_on_malfor
         site_id="0",
     )
     client_auth._access_token = "tok"
-    client_auth._access_token_expires_at = datetime.now(timezone.utc) + timedelta(
-        hours=1
-    )
+    client_auth._access_token_expires_at = datetime.now(UTC) + timedelta(hours=1)
     with pytest.raises(EbayAuthError):
         await client_auth._async_call_trading_api_once(
             "GetMyeBaySelling", "<GetMyeBaySellingRequest/>"
@@ -1893,10 +1889,8 @@ async def test_cumulative_operation_budgets_shared_keyset_and_distinct_quotas() 
     assert DEFAULT_OPERATION_BUDGETS["seller_standards.metric"].daily_limit == 320
     assert DEFAULT_OPERATION_BUDGETS["fulfillment"].daily_limit == 80000
     assert DEFAULT_OPERATION_BUDGETS["browse.get_item"].daily_limit == 4000
-    assert DEFAULT_OPERATION_BUDGETS["graphql:ListingDetails"].daily_limit == 4000
-    assert (
-        DEFAULT_OPERATION_BUDGETS["graphql:ActiveListingsTelemetry"].hourly_limit == 400
-    )
+    assert DEFAULT_OPERATION_BUDGETS["graphql:sellerListings"].daily_limit == 4000
+    assert DEFAULT_OPERATION_BUDGETS["graphql:sellerListingSearch"].hourly_limit == 400
     assert DEFAULT_OPERATION_BUDGETS["trading"].daily_limit == 4000
 
     # Shared tracker across two accounts using the same user-owned client_id
@@ -1957,7 +1951,7 @@ async def test_cumulative_operation_budgets_shared_keyset_and_distinct_quotas() 
         rate_limit_tracker=shared_tracker,
     )
     acct_a._access_token = "tok-a"
-    acct_a._access_token_expires_at = datetime.now(timezone.utc) + timedelta(hours=1)
+    acct_a._access_token_expires_at = datetime.now(UTC) + timedelta(hours=1)
     # 1 retry (2 HTTP POSTs) consumes the hourly limit=2 for ActiveListingsTelemetry!
     await acct_a.async_fetch_modern_selling_listings()
 
@@ -1974,7 +1968,7 @@ async def test_cumulative_operation_budgets_shared_keyset_and_distinct_quotas() 
         rate_limit_tracker=shared_tracker,
     )
     acct_b._access_token = "tok-b"
-    acct_b._access_token_expires_at = datetime.now(timezone.utc) + timedelta(hours=1)
+    acct_b._access_token_expires_at = datetime.now(UTC) + timedelta(hours=1)
     # High-level listing fetcher stops pagination cleanly without hitting the network.
     items_b, trunc_b = await acct_b.async_fetch_modern_selling_listings()
     assert items_b == {}
@@ -2003,9 +1997,7 @@ async def test_cumulative_operation_budgets_shared_keyset_and_distinct_quotas() 
         rate_limit_tracker=shared_tracker,
     )
     acct_other._access_token = "tok-c"
-    acct_other._access_token_expires_at = datetime.now(timezone.utc) + timedelta(
-        hours=1
-    )
+    acct_other._access_token_expires_at = datetime.now(UTC) + timedelta(hours=1)
     await acct_other.async_fetch_modern_selling_listings()
 
     # REST Browse & Analytics enforce their own independent budgets, while fulfillment stays high.
@@ -2059,8 +2051,402 @@ async def test_cumulative_operation_budgets_shared_keyset_and_distinct_quotas() 
     # Diagnostics reports sanitized budget_usage without leaking client_id/secrets.
     diag = acct_a.get_rate_limiting_diagnostics()
     assert "budget_usage" in diag
-    assert diag["budget_usage"]["graphql:ActiveListingsTelemetry"]["hourly_used"] == 2
+    assert diag["budget_usage"]["graphql:sellerListingSearch"]["hourly_used"] == 2
     assert "shared-keyset-1" not in str(diag)
+
+
+async def test_seller_listing_search_query_variants_share_canonical_budget() -> None:
+    """All sellerListingSearch query variants consume the same canonical quota while other ops stay isolated."""
+    from custom_components.ebay.clients.errors import EbayGraphQLRateLimitError
+    from custom_components.ebay.clients.graphql import ListingQuery
+    from custom_components.ebay.clients.resilience import (
+        DEFAULT_OPERATION_BUDGETS,
+        GRAPHQL_OPERATION_BUDGET_BUCKETS,
+        OperationBudgetLimit,
+        RateLimitTracker,
+        graphql_budget_bucket,
+    )
+
+    # Every ListingQuery enum member must map to a canonical bucket in DEFAULT_OPERATION_BUDGETS.
+    for query in ListingQuery:
+        assert query.value in GRAPHQL_OPERATION_BUDGET_BUCKETS
+        canonical = graphql_budget_bucket(query.value)
+        assert canonical in DEFAULT_OPERATION_BUDGETS
+
+    # All four sellerListingSearch variants map to the single shared bucket.
+    for variant in (
+        ListingQuery.ACTIVE,
+        ListingQuery.ACTIVE_TELEMETRY,
+        ListingQuery.ENDED,
+        ListingQuery.ENDED_TELEMETRY,
+    ):
+        assert graphql_budget_bucket(variant.value) == "graphql:sellerListingSearch"
+
+    tracker = RateLimitTracker(
+        operation_budgets={
+            "graphql:sellerListingSearch": OperationBudgetLimit(
+                daily_limit=4, hourly_limit=3
+            ),
+            "graphql:sellerListings": OperationBudgetLimit(
+                daily_limit=4, hourly_limit=3
+            ),
+            "graphql:sellerOrders": OperationBudgetLimit(daily_limit=4, hourly_limit=3),
+        }
+    )
+
+    def _gql_resp(payload: dict) -> MagicMock:
+        return MagicMock(
+            __aenter__=AsyncMock(
+                return_value=MagicMock(
+                    status=200, headers={}, json=AsyncMock(return_value=payload)
+                )
+            ),
+            __aexit__=AsyncMock(return_value=None),
+        )
+
+    sess_shared = MagicMock()
+    sess_shared.post = MagicMock(
+        side_effect=[
+            # 1. ActiveListingsTelemetry
+            _gql_resp(
+                {
+                    "data": {
+                        "sellerListingSearch": {
+                            "activeListings": {
+                                "__typename": "SellerListings",
+                                "listings": [],
+                                "pagination": {"nextCursor": None},
+                            }
+                        }
+                    }
+                }
+            ),
+            # 2. ActiveListings
+            _gql_resp(
+                {
+                    "data": {
+                        "sellerListingSearch": {
+                            "activeListings": {
+                                "__typename": "SellerListings",
+                                "listings": [],
+                                "pagination": {"nextCursor": None},
+                            }
+                        }
+                    }
+                }
+            ),
+            # 3. EndedListingsTelemetry
+            _gql_resp(
+                {
+                    "data": {
+                        "sellerListingSearch": {
+                            "endedListings": {
+                                "__typename": "SellerListings",
+                                "listings": [],
+                                "pagination": {"nextCursor": None},
+                            }
+                        }
+                    }
+                }
+            ),
+            # 4. ListingDetails (unrelated root operation sellerListings)
+            _gql_resp(
+                {
+                    "data": {
+                        "sellerListings": {
+                            "__typename": "ListingsSuccess",
+                            "listings": [
+                                {
+                                    "__typename": "ListingSuccess",
+                                    "listingId": "111222333",
+                                    "listing": {"listingId": "111222333"},
+                                }
+                            ],
+                        }
+                    }
+                }
+            ),
+            # 5. SellerOrders (unrelated root operation sellerOrders)
+            _gql_resp(
+                {
+                    "data": {
+                        "orders": {
+                            "sellerOrders": {
+                                "orders": [],
+                                "pagination": {"nextCursor": None},
+                            }
+                        }
+                    }
+                }
+            ),
+        ]
+    )
+
+    client_a = EbayApiClient(
+        sess_shared,
+        environment=ENV_PRODUCTION,
+        client_id="shared-keyset-canon",
+        client_secret="sec-a",
+        runame="runame-a",
+        refresh_token="ref-a",
+        site_id="0",
+        rate_limit_tracker=tracker,
+    )
+    client_a._access_token = "tok-a"
+    client_a._access_token_expires_at = datetime.now(UTC) + timedelta(hours=1)
+
+    # Consume 3/3 hourly sellerListingSearch slots across 3 distinct query variants.
+    await client_a.async_fetch_modern_selling_listings()
+    await client_a.async_fetch_modern_listing_ids(ended=False)
+    await client_a.async_fetch_modern_ended_listings(lookback_days=7)
+
+    # 4th call via EndedListings or ActiveListingsTelemetry on same keyset is blocked locally.
+    client_b = EbayApiClient(
+        MagicMock(),
+        environment=ENV_PRODUCTION,
+        client_id="shared-keyset-canon",
+        client_secret="sec-b",
+        runame="runame-b",
+        refresh_token="ref-b",
+        site_id="0",
+        rate_limit_tracker=tracker,
+    )
+    client_b._access_token = "tok-b"
+    client_b._access_token_expires_at = datetime.now(UTC) + timedelta(hours=1)
+
+    with pytest.raises(EbayGraphQLRateLimitError, match="hourly_budget_exceeded"):
+        await client_b._async_graphql_query(ListingQuery.ENDED, {})
+    with pytest.raises(EbayGraphQLRateLimitError, match="hourly_budget_exceeded"):
+        await client_b._async_graphql_query(ListingQuery.ACTIVE_TELEMETRY, {})
+    client_b._session.post.assert_not_called()
+
+    # Unrelated GraphQL operations on the same keyset remain unaffected.
+    detail = await client_a.async_fetch_modern_listing("111222333")
+    assert detail["listingId"] == "111222333"
+    orders, _ = await client_a.async_fetch_modern_seller_orders()
+    assert orders == []
+
+    # Distinct user-owned developer keyset remains strictly isolated.
+    sess_other = MagicMock()
+    sess_other.post = MagicMock(
+        return_value=_gql_resp(
+            {
+                "data": {
+                    "sellerListingSearch": {
+                        "activeListings": {
+                            "__typename": "SellerListings",
+                            "listings": [],
+                            "pagination": {"nextCursor": None},
+                        }
+                    }
+                }
+            }
+        )
+    )
+    client_other = EbayApiClient(
+        sess_other,
+        environment=ENV_PRODUCTION,
+        client_id="other-keyset-canon",
+        client_secret="sec-o",
+        runame="runame-o",
+        refresh_token="ref-o",
+        site_id="0",
+        rate_limit_tracker=tracker,
+    )
+    client_other._access_token = "tok-o"
+    client_other._access_token_expires_at = datetime.now(UTC) + timedelta(hours=1)
+    await client_other.async_fetch_modern_selling_listings()
+    assert sess_other.post.call_count == 1
+
+    # Operation-specific 429 throttling on one GraphQL variant shares cooldown
+    # across all variants of the canonical root operation without leaking elsewhere.
+    tracker.record_throttled(
+        f"graphql:{ENV_PRODUCTION}:{ListingQuery.ENDED.value}",
+        30.0,
+        "other-keyset-canon",
+    )
+    assert tracker.is_throttled(
+        f"graphql:{ENV_PRODUCTION}:{ListingQuery.ENDED.value}", "other-keyset-canon"
+    )
+    assert tracker.is_throttled(
+        f"graphql:{ENV_PRODUCTION}:{ListingQuery.ACTIVE_TELEMETRY.value}",
+        "other-keyset-canon",
+    )
+    assert tracker.is_throttled(
+        f"graphql:{ENV_PRODUCTION}:sellerListingSearch", "other-keyset-canon"
+    )
+    assert not tracker.is_throttled(
+        f"graphql:{ENV_PRODUCTION}:{ListingQuery.SELLER_ORDERS.value}",
+        "other-keyset-canon",
+    )
+    assert not tracker.is_throttled(
+        f"graphql:sandbox:{ListingQuery.ACTIVE_TELEMETRY.value}",
+        "other-keyset-canon",
+    )
+
+    diag = client_a.get_rate_limiting_diagnostics()
+    assert diag["budget_usage"]["graphql:sellerListingSearch"]["hourly_used"] == 3
+    assert diag["budget_usage"]["graphql:sellerListings"]["hourly_used"] == 1
+    assert diag["budget_usage"]["graphql:sellerOrders"]["hourly_used"] == 1
+
+
+async def test_graphql_server_429_and_rate_limited_share_canonical_cooldown() -> None:
+    """Server 429 and GraphQL RATE_LIMITED cooldowns propagate across canonical operation variants."""
+    from custom_components.ebay.clients.errors import EbayGraphQLRateLimitError
+    from custom_components.ebay.clients.graphql import ListingQuery
+    from custom_components.ebay.clients.resilience import RateLimitTracker
+    from custom_components.ebay.const import ENV_SANDBOX
+
+    tracker = RateLimitTracker()
+    sess_429 = MagicMock()
+    sess_429.post = MagicMock(
+        return_value=MagicMock(
+            __aenter__=AsyncMock(
+                return_value=MagicMock(
+                    status=429,
+                    headers={"Retry-After": "45"},
+                    json=AsyncMock(return_value={}),
+                )
+            ),
+            __aexit__=AsyncMock(return_value=None),
+        )
+    )
+    client_prod_a = EbayApiClient(
+        sess_429,
+        environment=ENV_PRODUCTION,
+        client_id="shared-keyset-429",
+        client_secret="sec-a",
+        runame="runame-a",
+        refresh_token="ref-a",
+        site_id="0",
+        rate_limit_tracker=tracker,
+    )
+    client_prod_a._access_token = "tok-a"
+    client_prod_a._access_token_expires_at = datetime.now(UTC) + timedelta(hours=1)
+
+    with pytest.raises(EbayGraphQLRateLimitError) as err_429:
+        await client_prod_a.async_fetch_modern_selling_listings()
+    assert err_429.value.retry_after == pytest.approx(45.0)
+    assert sess_429.post.call_count == 1
+
+    # Second account sharing the same keyset fails fast with 0 HTTP calls for all
+    # sellerListingSearch variants, while unrelated root ops and sandbox stay open.
+    sess_prod_b = MagicMock()
+    sess_prod_b.post = MagicMock(
+        return_value=MagicMock(
+            __aenter__=AsyncMock(
+                return_value=MagicMock(
+                    status=200,
+                    headers={},
+                    json=AsyncMock(
+                        return_value={
+                            "data": {
+                                "sellerListings": {
+                                    "__typename": "ListingsSuccess",
+                                    "listings": [
+                                        {
+                                            "__typename": "ListingSuccess",
+                                            "listingId": "111222333",
+                                            "listing": {"listingId": "111222333"},
+                                        }
+                                    ],
+                                }
+                            },
+                        }
+                    ),
+                )
+            ),
+            __aexit__=AsyncMock(return_value=None),
+        )
+    )
+    client_prod_b = EbayApiClient(
+        sess_prod_b,
+        environment=ENV_PRODUCTION,
+        client_id="shared-keyset-429",
+        client_secret="sec-b",
+        runame="runame-b",
+        refresh_token="ref-b",
+        site_id="0",
+        rate_limit_tracker=tracker,
+    )
+    client_prod_b._access_token = "tok-b"
+    client_prod_b._access_token_expires_at = datetime.now(UTC) + timedelta(hours=1)
+
+    for variant in (
+        ListingQuery.ACTIVE,
+        ListingQuery.ACTIVE_TELEMETRY,
+        ListingQuery.ENDED,
+        ListingQuery.ENDED_TELEMETRY,
+    ):
+        with pytest.raises(EbayGraphQLRateLimitError):
+            await client_prod_b._async_graphql_query(variant, {})
+    sess_prod_b.post.assert_not_called()
+
+    # Unrelated canonical root operation (ListingDetails -> sellerListings) still succeeds.
+    await client_prod_b.async_fetch_modern_listing("111222333")
+    assert sess_prod_b.post.call_count == 1
+
+    # Distinct developer keyset and sandbox environment stay isolated.
+    assert not tracker.is_throttled(
+        f"graphql:{ENV_PRODUCTION}:{ListingQuery.ENDED_TELEMETRY.value}",
+        "other-keyset-429",
+    )
+    assert not tracker.is_throttled(
+        f"graphql:{ENV_SANDBOX}:{ListingQuery.ENDED_TELEMETRY.value}",
+        "shared-keyset-429",
+    )
+
+    # HTTP 200 GraphQL RATE_LIMITED on EndedListings shares cooldown with ActiveListingsTelemetry.
+    sess_gql_rl = MagicMock()
+    sess_gql_rl.post = MagicMock(
+        return_value=MagicMock(
+            __aenter__=AsyncMock(
+                return_value=MagicMock(
+                    status=200,
+                    headers={},
+                    json=AsyncMock(
+                        return_value={
+                            "errors": [
+                                {
+                                    "message": "rate limited",
+                                    "extensions": {"code": "RATE_LIMITED"},
+                                }
+                            ]
+                        }
+                    ),
+                )
+            ),
+            __aexit__=AsyncMock(return_value=None),
+        )
+    )
+    client_other = EbayApiClient(
+        sess_gql_rl,
+        environment=ENV_PRODUCTION,
+        client_id="keyset-gql-200-rl",
+        client_secret="sec-o",
+        runame="runame-o",
+        refresh_token="ref-o",
+        site_id="0",
+        rate_limit_tracker=tracker,
+    )
+    client_other._access_token = "tok-o"
+    client_other._access_token_expires_at = datetime.now(UTC) + timedelta(hours=1)
+
+    with pytest.raises(EbayGraphQLRateLimitError):
+        await client_other._async_graphql_query(ListingQuery.ENDED, {})
+    with pytest.raises(EbayGraphQLRateLimitError):
+        await client_other._async_graphql_query(ListingQuery.ACTIVE_TELEMETRY, {})
+    assert sess_gql_rl.post.call_count == 1
+
+    mod_diag = client_other.get_modern_api_diagnostics()
+    for variant in (
+        ListingQuery.ACTIVE,
+        ListingQuery.ACTIVE_TELEMETRY,
+        ListingQuery.ENDED,
+        ListingQuery.ENDED_TELEMETRY,
+    ):
+        assert mod_diag["graphql_cooldowns_seconds"][variant.value] > 0.0
+    assert ListingQuery.DETAILS.value not in mod_diag["graphql_cooldowns_seconds"]
 
 
 async def test_telemetry_questions_not_substituted_for_unanswered_and_browse_retained(
@@ -2072,7 +2458,7 @@ async def test_telemetry_questions_not_substituted_for_unanswered_and_browse_ret
         normalize_modern_selling_listing,
     )
 
-    future_end = (datetime.now(timezone.utc) + timedelta(hours=6)).strftime(
+    future_end = (datetime.now(UTC) + timedelta(hours=6)).strftime(
         "%Y-%m-%dT%H:%M:%S.000Z"
     )
     item = normalize_modern_selling_listing(

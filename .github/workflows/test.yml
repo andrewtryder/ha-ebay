@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   python:
-    name: Python (HA 2026.10.4)
+    name: Python (HA 2026.12.1)
     runs-on: ubuntu-latest
 
     steps:
@@ -33,7 +33,7 @@ jobs:
 
       - name: Verify Home Assistant version
         run: |
-          uv run --locked python -c "import homeassistant.const, importlib.metadata; v1 = homeassistant.const.__version__; v2 = importlib.metadata.version('homeassistant'); print(f'Installed HA: const={v1}, metadata={v2}'); assert v1 == '2026.10.4' and v2 == '2026.10.4', (v1, v2)"
+          uv run --locked python -c "import homeassistant.const, importlib.metadata; v1 = homeassistant.const.__version__; v2 = importlib.metadata.version('homeassistant'); print(f'Installed HA: const={v1}, metadata={v2}'); assert v1 == '2026.12.1' and v2 == '2026.12.1', (v1, v2)"
 
       - name: Pre-commit (all files)
         run: uv run --locked pre-commit run --all-files
@@ -51,3 +51,34 @@ jobs:
         run: |
           uv run --locked pytest -q --cov-report=json:"$RUNNER_TEMP/coverage.json"
           uv run --locked python -c 'import json, sys; t = json.load(open(sys.argv[1]))["totals"]; n = t["num_statements"]; c = t["covered_lines"]; print(f"Statement coverage: {c}/{n}"); assert n and c * 100 >= n * 90, "Statement coverage must be at least 90%"' "$RUNNER_TEMP/coverage.json"
+
+  python-min:
+    name: Python (HA 2026.11.0)
+    runs-on: ubuntu-latest
+
+    steps:
+      # actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Install uv
+        # astral-sh/setup-uv@v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        with:
+          enable-cache: true
+
+      - name: Set up Python 3.14
+        run: uv python install 3.14
+
+      - name: Run tests on minimum Home Assistant 2026.11.0
+        run: |
+          uv venv --python 3.14 .venv-ha-min
+          uv pip install --python .venv-ha-min/bin/python \
+            "pytest-homeassistant==2026.11.0" \
+            "homeassistant==2026.11.0" \
+            "voluptuous-serialize>=2.7.0" \
+            "pytest-cov>=7.1.0" \
+            "pillow>=13.0.0" \
+            "aiohttp>=3.14.5"
+          .venv-ha-min/bin/python -c "import homeassistant.const, importlib.metadata; v1 = homeassistant.const.__version__; v2 = importlib.metadata.version('homeassistant'); print(f'Installed HA: const={v1}, metadata={v2}'); assert v1 == '2026.11.0' and v2 == '2026.11.0', (v1, v2)"
+          .venv-ha-min/bin/pytest -q --cov-report=json:"$RUNNER_TEMP/coverage.json"
+          .venv-ha-min/bin/python -c 'import json, sys; t = json.load(open(sys.argv[1]))["totals"]; n = t["num_statements"]; c = t["covered_lines"]; print(f"Statement coverage: {c}/{n}"); assert n and c * 100 >= n * 90, "Statement coverage must be at least 90%"' "$RUNNER_TEMP/coverage.json"

@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 import getpass
 import hmac
 import json
@@ -408,7 +408,7 @@ def prepare_consent(
         state,
         scope=scope_str,
     )
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     expires_at = now + timedelta(seconds=state_ttl_seconds)
     state_payload = {
         "created_at": now.isoformat(),
@@ -455,8 +455,8 @@ def _parse_iso_utc(raw: Any) -> datetime | None:
     except ValueError:
         return None
     if parsed.tzinfo is None:
-        return parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)
+        return parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
 
 
 def _validate_callback_url(
@@ -546,7 +546,7 @@ async def exchange_callback_async(
             "OAuth state is missing or already consumed; run 'prepare' again"
         )
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     expires_at = _parse_iso_utc(state_data.get("expires_at"))
     if expires_at is None:
         created_at = _parse_iso_utc(state_data.get("created_at"))
@@ -613,9 +613,7 @@ async def exchange_callback_async(
     granted_set = parse_scope_set(granted_str)
     missing_requested = [s for s in requested_scopes if s not in granted_set]
     expires_in = int(token_payload.get("expires_in", 7200))
-    expires_at_token = (
-        datetime.now(timezone.utc) + timedelta(seconds=expires_in)
-    ).isoformat()
+    expires_at_token = (datetime.now(UTC) + timedelta(seconds=expires_in)).isoformat()
 
     lines = [
         "# Isolated modern eBay API test grant (gitignored; do not commit)",

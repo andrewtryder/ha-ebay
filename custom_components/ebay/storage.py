@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from typing import Any, TypedDict
 
 from homeassistant.core import HomeAssistant
@@ -103,7 +103,7 @@ def deserialize_ending_soon_fired_key(
         item_id = str(raw["item_id"])
         threshold = int(raw["threshold"])
         normalized_end_time = str(raw["normalized_end_time"])
-    except (KeyError, TypeError, ValueError):
+    except KeyError, TypeError, ValueError:
         return None
     if not entry_id or not event_kind or not item_id or not normalized_end_time:
         return None
@@ -117,9 +117,9 @@ def prune_ending_soon_fired_keys(
     retention: timedelta = ENDING_SOON_FIRED_RETENTION,
 ) -> set[EndingSoonFiredKey]:
     """Drop fired keys whose listing end_time plus retention has elapsed."""
-    now_utc = parse_ebay_time(now) if now is not None else datetime.now(timezone.utc)
+    now_utc = parse_ebay_time(now) if now is not None else datetime.now(UTC)
     if now_utc is None:
-        now_utc = datetime.now(timezone.utc)
+        now_utc = datetime.now(UTC)
 
     kept: set[EndingSoonFiredKey] = set()
     for key in keys:
@@ -249,7 +249,7 @@ async def async_load_repair_streaks(
     for key, value in raw.items():
         try:
             streaks[str(key)] = int(value)
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             continue
     return streaks
 

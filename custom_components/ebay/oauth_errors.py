@@ -12,7 +12,7 @@ from yarl import URL
 from .const import DOMAIN
 
 try:
-    from homeassistant.helpers.config_entry_oauth2_flow import (
+    from homeassistant.exceptions import (
         OAuth2TokenRequestError,
         OAuth2TokenRequestReauthError,
         OAuth2TokenRequestTransientError,

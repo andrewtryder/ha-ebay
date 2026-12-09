@@ -482,9 +482,7 @@ def test_oauth_errors_compat_classes_when_ha_import_fails(
     import importlib
     import sys
 
-    monkeypatch.setitem(
-        sys.modules, "homeassistant.helpers.config_entry_oauth2_flow", None
-    )
+    monkeypatch.setitem(sys.modules, "homeassistant.exceptions", None)
     sys.modules.pop("custom_components.ebay.oauth_errors", None)
     mod = importlib.import_module("custom_components.ebay.oauth_errors")
     err = mod.OAuth2TokenRequestError("boom")

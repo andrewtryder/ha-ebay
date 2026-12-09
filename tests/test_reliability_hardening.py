@@ -135,7 +135,7 @@ def test_bounded_retry_policy_transient_classification() -> None:
     assert not policy.is_transient_status(404)
 
     assert policy.is_transient_exception(TimeoutError())
-    assert policy.is_transient_exception(asyncio.TimeoutError())
+    assert policy.is_transient_exception(TimeoutError())
     assert policy.is_transient_exception(aiohttp.ClientConnectorError(Mock(), Mock()))
     assert policy.is_transient_exception(aiohttp.ServerDisconnectedError())
     assert policy.is_transient_exception(aiohttp.ClientPayloadError())

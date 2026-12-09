@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from typing import Any
 
 from homeassistant.components.calendar import (
@@ -115,7 +115,7 @@ class EbayListingCalendar(CoordinatorEntity[EbayDataUpdateCoordinator], Calendar
     @property
     def event(self) -> CalendarEvent | None:
         """Return the current or next upcoming listing end event."""
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         events = self._build_events(
             start_date=now - timedelta(minutes=CALENDAR_MARKER_MINUTES),
             end_date=now + timedelta(days=366),
@@ -160,14 +160,14 @@ class EbayListingCalendar(CoordinatorEntity[EbayDataUpdateCoordinator], Calendar
             if not isinstance(end_time, datetime):
                 continue
             if end_time.tzinfo is None:
-                end_time = end_time.replace(tzinfo=timezone.utc)
+                end_time = end_time.replace(tzinfo=UTC)
             else:
-                end_time = end_time.astimezone(timezone.utc)
+                end_time = end_time.astimezone(UTC)
             event_end = end_time + marker
             # Range overlap: event.end > start_date and event.start < end_date
             if event_end <= start_date or end_time >= end_date:
                 continue
-            if not include_past_in_window and event_end <= datetime.now(timezone.utc):
+            if not include_past_in_window and event_end <= datetime.now(UTC):
                 continue
             seen.add(item_id)
             events.append(

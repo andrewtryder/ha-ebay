@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 
@@ -95,7 +95,7 @@ def _get_user_response_xml(
         <Ack>{ack}</Ack>
         {error_xml}
         {user_xml}
-    </{root_tag}>""".encode("utf-8")
+    </{root_tag}>""".encode()
 
 
 # ==============================================================================
@@ -114,7 +114,7 @@ def test_account_identity_properties_and_pseudonyms() -> None:
         username="seller_one",
         binding_state=AccountBindingState.VERIFIED,
         provenance=AccountIdentityProvenance.AUTHENTICATED_GET_USER,
-        verified_at=datetime(2026, 10, 31, 12, 0, tzinfo=timezone.utc),
+        verified_at=datetime(2026, 10, 31, 12, 0, tzinfo=UTC),
     )
 
     assert identity.is_verified is True
@@ -135,7 +135,7 @@ def test_account_identity_properties_and_pseudonyms() -> None:
 
 def test_account_identity_serialization_roundtrip() -> None:
     """AccountIdentity serializes to dict and deserializes cleanly."""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     original = AccountIdentity(
         entry_id="entry-42",
         environment="sandbox",
@@ -465,7 +465,7 @@ async def test_verify_authenticated_account_network_exceptions() -> None:
     mock_session = Mock()
 
     # Timeout
-    mock_session.post.side_effect = asyncio.TimeoutError()
+    mock_session.post.side_effect = TimeoutError()
     res_timeout = await async_verify_authenticated_account(
         mock_session, environment="production", access_token="tok"
     )
