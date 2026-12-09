@@ -2,9 +2,10 @@
 """Opt-in, read-only parity validation tool for Trading XML vs Modern eBay APIs.
 
 Compares normalized snapshots in memory and prints ONLY sanitized aggregate
-coverage, mismatch counts, completeness flags, parity statuses, and timings.
-Never saves or emits raw tokens, credentials, client IDs, account identifiers,
-listing IDs, titles, usernames, or raw API response bodies.
+coverage, mismatch counts, completeness flags, parity statuses, retirement
+readiness assessments, and timings. Never saves or emits raw tokens,
+credentials, client IDs, account identifiers, listing IDs, titles, usernames,
+or raw API response bodies.
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ from custom_components.ebay.account_identity import (  # noqa: E402
     AccountEquivalence,
     AccountIdentity,
     AccountIdentityProvenance,
+    IdentityFailureReason,
     async_verify_authenticated_account,
     async_verify_graphql_account_identity,
     async_verify_modern_account_identity,
@@ -41,6 +43,7 @@ from custom_components.ebay.clients.errors import (  # noqa: E402
     EbayAuthError,
     EbayError,
     EbayGraphQLPermissionError,
+    EbayParseError,
 )
 from custom_components.ebay.clients.scopes import (  # noqa: E402
     CORE_SCOPE,
@@ -85,6 +88,76 @@ ALL_OPERATIONS = (
     "views",
 )
 
+KNOWN_WAIVERS: dict[str, str] = {
+    "seller_watchers": (
+        "Approve retirement of GetMyeBaySelling WatchCount "
+        "(ListingV2 schema does not expose watchCount)."
+    ),
+    "lifetime_views": (
+        "Approve retirement of GetSellerList lifetime HitCount "
+        "(30-day Sell Analytics traffic_report is semantically distinct)."
+    ),
+    "buyer_metadata_without_browse": (
+        "Approve titleless/imageless buyer watchlist and bidding listings "
+        "when REST Browse enrichment is disabled or unavailable."
+    ),
+}
+
+_COLLECTION_FIELD_SPECS: dict[str, dict[str, tuple[str, ...]]] = {
+    "watched": {
+        "required": (
+            "title",
+            "listing_type",
+            "current_price",
+            "currency",
+            "end_time",
+            "url",
+        ),
+        "optional": ("bid_count", "image"),
+        "unsupported": (),
+    },
+    "bidding": {
+        "required": (
+            "title",
+            "current_price",
+            "currency",
+            "max_bid",
+            "winning",
+            "end_time",
+            "url",
+        ),
+        "optional": ("bid_count", "image"),
+        "unsupported": (),
+    },
+    "selling": {
+        "required": (
+            "title",
+            "listing_type",
+            "current_price",
+            "currency",
+            "end_time",
+            "quantity",
+            "quantity_available",
+            "quantity_sold",
+            "url",
+        ),
+        "optional": ("bid_count", "questions", "image"),
+        "unsupported": ("watchers",),
+    },
+}
+
+_UNSUPPORTED_FIELD_WAIVERS: dict[tuple[str, str], str] = {
+    ("selling", "watchers"): "seller_watchers",
+    ("views", "lifetime_views"): "lifetime_views",
+}
+
+_OPTIONAL_WAIVER_OVERRIDES: dict[str, set[tuple[str, str]]] = {
+    "buyer_metadata_without_browse": {
+        ("watched", "title"),
+        ("bidding", "title"),
+    },
+}
+
 _PLACEHOLDER_MARKERS = frozenset(
     {
         "parity-check",
@@ -118,44 +191,6 @@ class ParityConfigError(ValueError):
     """Raised when CLI/environment configuration is invalid before network execution."""
 
 
-_COMPARED_FIELDS: dict[str, tuple[str, ...]] = {
-    "watched": (
-        "title",
-        "listing_type",
-        "current_price",
-        "currency",
-        "end_time",
-        "bid_count",
-        "url",
-        "image",
-    ),
-    "bidding": (
-        "title",
-        "current_price",
-        "currency",
-        "max_bid",
-        "winning",
-        "end_time",
-        "bid_count",
-        "url",
-    ),
-    "selling": (
-        "title",
-        "listing_type",
-        "current_price",
-        "currency",
-        "end_time",
-        "bid_count",
-        "questions",
-        "quantity",
-        "quantity_available",
-        "quantity_sold",
-        "url",
-        "image",
-    ),
-}
-
-
 def _is_placeholder(value: str) -> bool:
     clean = value.strip().lower()
     return not clean or clean in _PLACEHOLDER_MARKERS or clean.startswith("your_")
@@ -178,6 +213,25 @@ def _parse_operations(raw: str | None) -> list[str]:
     if not selected:
         raise ParityConfigError("At least one parity operation must be selected")
     return selected
+
+
+def _parse_waivers(cli_waivers: list[str] | None, env_waivers: str | None) -> set[str]:
+    tokens: list[str] = []
+    for item in cli_waivers or []:
+        tokens.extend(item.split(","))
+    if env_waivers:
+        tokens.extend(env_waivers.split(","))
+    approved: set[str] = set()
+    for token in tokens:
+        waiver = token.strip().lower()
+        if not waiver:
+            continue
+        if waiver not in KNOWN_WAIVERS:
+            raise ParityConfigError(
+                f"Unknown waiver {waiver!r}; choose from {', '.join(sorted(KNOWN_WAIVERS))}"
+            )
+        approved.add(waiver)
+    return approved
 
 
 def _parse_expiry_timestamp(raw: str | None) -> datetime | None:
@@ -213,6 +267,10 @@ def _validate_runtime_config(
         raise ParityConfigError(f"Unsupported site_id {site_id!r}")
 
     operations = _parse_operations(getattr(args, "operations", "all"))
+    approved_waivers = _parse_waivers(
+        getattr(args, "approve_waiver", None),
+        os.environ.get("EBAY_APPROVED_WAIVERS"),
+    )
 
     allow_prod = bool(getattr(args, "allow_production", False)) or (
         os.environ.get("EBAY_ALLOW_PRODUCTION", "").strip().lower()
@@ -259,6 +317,8 @@ def _validate_runtime_config(
         "site_id": site_id,
         "marketplace": marketplace_id_for_site(site_id),
         "operations": operations,
+        "approved_waivers": sorted(approved_waivers),
+        "no_browse": bool(getattr(args, "no_browse", False)),
         "allow_production": allow_prod,
         "access_token": access_token,
         "access_token_expires_at": expires_at,
@@ -289,18 +349,93 @@ def compare_item_collections(
     *,
     xml_truncated: bool = False,
     modern_truncated: bool = False,
+    approved_waivers: set[str]
+    | frozenset[str]
+    | tuple[str, ...]
+    | list[str]
+    | None = None,
+    unsupported_fields: tuple[str, ...] | list[str] | set[str] | None = None,
 ) -> dict[str, Any]:
-    """Compare normalized XML and modern item collections without leaking IDs or titles."""
+    """Compare normalized XML and modern item collections with strict field coverage.
+
+    Never treats fields absent from both providers as positive parity evidence,
+    distinguishes required/optional/unsupported fields, and tracks unmet
+    retirement-gate requirements separately from API connectivity.
+    """
     xml_ids = set(xml_items)
     modern_ids = set(modern_items)
     shared_ids = xml_ids & modern_ids
-    fields = _COMPARED_FIELDS.get(
-        kind, ("title", "current_price", "currency", "end_time")
+    waiver_set = set(approved_waivers or ())
+
+    spec = _COLLECTION_FIELD_SPECS.get(
+        kind,
+        {
+            "required": ("title", "current_price", "currency", "end_time"),
+            "optional": (),
+            "unsupported": (),
+        },
+    )
+    extra_unsupported = set(unsupported_fields or ())
+    base_required = list(spec["required"])
+    base_optional = list(spec["optional"])
+    base_unsupported = list(
+        dict.fromkeys([*spec["unsupported"], *sorted(extra_unsupported)])
     )
 
-    field_stats: dict[str, dict[str, int]] = {}
-    for field in fields:
+    waived_optional_fields: set[str] = set()
+    for waiver_id in waiver_set:
+        for w_kind, w_field in _OPTIONAL_WAIVER_OVERRIDES.get(waiver_id, set()):
+            if w_kind == kind:
+                waived_optional_fields.add(w_field)
+
+    required_fields: list[str] = []
+    optional_fields: list[str] = []
+    unsupported_only_fields: list[str] = list(base_unsupported)
+
+    for field in base_required:
+        if field in extra_unsupported:
+            continue
+        if field in waived_optional_fields:
+            optional_fields.append(field)
+        else:
+            required_fields.append(field)
+    for field in base_optional:
+        if field not in extra_unsupported and field not in optional_fields:
+            optional_fields.append(field)
+
+    all_fields = list(
+        dict.fromkeys([*required_fields, *optional_fields, *unsupported_only_fields])
+    )
+    field_stats: dict[str, dict[str, Any]] = {}
+
+    req_verified: list[str] = []
+    req_absent: list[str] = []
+    req_failed: list[str] = []
+    opt_verified: list[str] = []
+    opt_absent: list[str] = []
+    opt_mismatched: list[str] = []
+    opt_modern_missing: list[str] = []
+    opt_xml_missing: list[str] = []
+    unmet: list[str] = []
+    approved_limitations: list[str] = []
+
+    if xml_truncated or modern_truncated:
+        unmet.append("truncated_response")
+
+    representative_data_available = len(shared_ids) > 0
+    if len(xml_ids) == 0 and len(modern_ids) == 0:
+        unmet.append("insufficient_representative_data")
+    elif not representative_data_available:
+        unmet.append("no_overlapping_records")
+
+    only_xml = len(xml_ids - modern_ids)
+    only_modern = len(modern_ids - xml_ids)
+    if only_xml > 0 or only_modern > 0:
+        unmet.append("item_set_mismatch")
+
+    for field in all_fields:
         matched = 0
+        both_absent = 0
         mismatched = 0
         modern_missing = 0
         xml_missing = 0
@@ -308,7 +443,7 @@ def compare_item_collections(
             left = xml_items[item_id].get(field)
             right = modern_items[item_id].get(field)
             if left is None and right is None:
-                matched += 1
+                both_absent += 1
             elif left is not None and right is None:
                 modern_missing += 1
             elif left is None and right is not None:
@@ -317,22 +452,114 @@ def compare_item_collections(
                 matched += 1
             else:
                 mismatched += 1
+
+        if field in unsupported_only_fields:
+            tier = "unsupported"
+        elif field in required_fields:
+            tier = "required"
+        else:
+            tier = "optional"
+
         field_stats[field] = {
+            "tier": tier,
             "matched": matched,
+            "both_absent": both_absent,
             "mismatched": mismatched,
             "modern_missing": modern_missing,
             "xml_missing": xml_missing,
+            "compared_non_null": matched + mismatched,
         }
+
+        if tier == "required":
+            if mismatched > 0 or modern_missing > 0 or xml_missing > 0:
+                req_failed.append(field)
+                unmet.append(f"required_field_parity_failed:{field}")
+            elif matched > 0:
+                req_verified.append(field)
+            else:
+                req_absent.append(field)
+                unmet.append(f"unverified_required_field:{field}")
+        elif tier == "optional":
+            if mismatched > 0:
+                opt_mismatched.append(field)
+                unmet.append(f"optional_field_mismatch:{field}")
+            if modern_missing > 0:
+                opt_modern_missing.append(field)
+                if field in waived_optional_fields:
+                    approved_limitations.append(f"{kind}.{field}")
+            if xml_missing > 0:
+                opt_xml_missing.append(field)
+            if matched > 0 and mismatched == 0:
+                opt_verified.append(field)
+            elif (
+                matched == 0
+                and mismatched == 0
+                and modern_missing == 0
+                and xml_missing == 0
+            ):
+                opt_absent.append(field)
+        else:
+            waiver_id = _UNSUPPORTED_FIELD_WAIVERS.get((kind, field))
+            if field in spec["required"] and field in extra_unsupported:
+                # Explicitly unsupported required field must fail unless waived
+                req_failed.append(field)
+                if waiver_id and waiver_id in waiver_set:
+                    approved_limitations.append(f"{kind}.{field}")
+                else:
+                    unmet.append(f"unsupported_required_field:{field}")
+            elif waiver_id and waiver_id in waiver_set:
+                approved_limitations.append(f"{kind}.{field}")
+            elif waiver_id:
+                unmet.append(f"waiver_required:{waiver_id}")
+            else:
+                unmet.append(f"unsupported_field:{field}")
+
+    for field in waived_optional_fields:
+        if f"{kind}.{field}" not in approved_limitations:
+            approved_limitations.append(f"{kind}.{field}")
+
+    required_field_parity_verified = (
+        representative_data_available
+        and not (xml_truncated or modern_truncated)
+        and only_xml == 0
+        and only_modern == 0
+        and not req_failed
+        and not req_absent
+        and not opt_mismatched
+    )
 
     return {
         "kind": kind,
         "xml_count": len(xml_ids),
         "modern_count": len(modern_ids),
         "overlap_count": len(shared_ids),
-        "only_in_xml_count": len(xml_ids - modern_ids),
-        "only_in_modern_count": len(modern_ids - xml_ids),
+        "compared_records": len(shared_ids),
+        "only_in_xml_count": only_xml,
+        "only_in_modern_count": only_modern,
         "xml_truncated": bool(xml_truncated),
         "modern_truncated": bool(modern_truncated),
+        "representative_data_available": representative_data_available,
+        "required_field_parity_verified": required_field_parity_verified,
+        "field_coverage": {
+            "required": {
+                "verified_fields": req_verified,
+                "unverified_absent_fields": req_absent,
+                "failed_fields": req_failed,
+            },
+            "optional": {
+                "verified_fields": opt_verified,
+                "unverified_absent_fields": opt_absent,
+                "mismatched_fields": opt_mismatched,
+                "modern_missing_fields": opt_modern_missing,
+                "xml_missing_fields": opt_xml_missing,
+            },
+            "unsupported": list(unsupported_only_fields),
+        },
+        "unsupported_fields": list(unsupported_only_fields),
+        "approved_waivers": sorted(waiver_set),
+        "approved_feature_limitations": sorted(dict.fromkeys(approved_limitations)),
+        "unmet_retirement_requirements": unmet,
+        "xml_retirement_ready": len(unmet) == 0,
         "field_stats": field_stats,
     }
 
@@ -384,9 +611,19 @@ def compare_classification(
     modern_cancelled_count = sum(
         1 for v in modern_classification.values() if v == "cancelled"
     )
+    total_records = (
+        len(xml_classification)
+        + len(modern_classification)
+        + resolved_xml_sold
+        + resolved_xml_unsold
+        + resolved_mod_sold
+        + resolved_mod_unsold
+    )
+    representative_data_available = total_records > 0
     return {
         "xml_total": len(xml_classification),
         "modern_total": len(modern_classification),
+        "compared_records": len(shared_ids),
         "xml_sold_count": resolved_xml_sold,
         "modern_sold_count": resolved_mod_sold,
         "sold_count_match": resolved_xml_sold == resolved_mod_sold,
@@ -405,6 +642,7 @@ def compare_classification(
         "mismatched_status_count": len(shared_ids) - matched,
         "xml_truncated": bool(xml_truncated),
         "modern_truncated": bool(modern_truncated),
+        "representative_data_available": representative_data_available,
     }
 
 
@@ -435,16 +673,16 @@ def compare_offer_counts(
             matched += 1
         else:
             mismatched += 1
+    xml_with_offers = sum(1 for count in normalized_xml.values() if count > 0)
+    modern_with_offers = sum(1 for count in modern_offer_counts.values() if count > 0)
     return {
         "compared_listings": matched + mismatched,
+        "compared_records": matched + mismatched,
         "matched_offer_counts": matched,
         "mismatched_offer_counts": mismatched,
-        "xml_listings_with_offers": sum(
-            1 for count in normalized_xml.values() if count > 0
-        ),
-        "modern_listings_with_offers": sum(
-            1 for count in modern_offer_counts.values() if count > 0
-        ),
+        "xml_listings_with_offers": xml_with_offers,
+        "modern_listings_with_offers": modern_with_offers,
+        "representative_data_available": (xml_with_offers + modern_with_offers) > 0,
         "xml_truncated": bool(xml_truncated),
         "modern_truncated": bool(modern_truncated),
     }
@@ -483,12 +721,15 @@ def compare_views_semantics(
         "xml_items_with_lifetime_views": len(normalized_xml),
         "analytics_items_with_30d_views": len(analytics_views_30d),
         "overlap_count": both,
+        "compared_records": both,
         "exact_equal_count": equal,
         "lifetime_exceeded_30d_count": lifetime_higher,
         "xml_truncated": bool(xml_truncated),
         "analytics_partial": bool(analytics_partial),
+        "representative_data_available": len(normalized_xml) > 0,
         "modern_lifetime_views_available": False,
         "semantic_parity": False,
+        "unsupported_fields": ["lifetime_views"],
     }
 
 
@@ -556,6 +797,65 @@ def compare_identities(
     }
 
 
+def _operation_assessment(
+    *,
+    status: str,
+    api_access_verified: bool,
+    schema_compatibility_verified: bool,
+    representative_data_available: bool,
+    required_field_parity_verified: bool,
+    compared_records: int,
+    field_coverage: dict[str, Any] | None = None,
+    unsupported_fields: list[str] | None = None,
+    approved_waivers: list[str] | None = None,
+    approved_feature_limitations: list[str] | None = None,
+    unmet_retirement_requirements: list[str] | None = None,
+    externally_blocked: bool = False,
+) -> dict[str, Any]:
+    unmet = list(dict.fromkeys(unmet_retirement_requirements or ()))
+    ready = (
+        status == ParityStatus.PASS.value
+        and api_access_verified
+        and schema_compatibility_verified
+        and representative_data_available
+        and required_field_parity_verified
+        and not externally_blocked
+        and not unmet
+    )
+    return {
+        "status": status,
+        "api_access_verified": api_access_verified,
+        "schema_compatibility_verified": schema_compatibility_verified,
+        "representative_data_available": representative_data_available,
+        "required_field_parity_verified": required_field_parity_verified,
+        "compared_records": compared_records,
+        "field_coverage": field_coverage
+        or {
+            "required": {
+                "verified_fields": [],
+                "unverified_absent_fields": [],
+                "failed_fields": [],
+            },
+            "optional": {
+                "verified_fields": [],
+                "unverified_absent_fields": [],
+                "mismatched_fields": [],
+                "modern_missing_fields": [],
+                "xml_missing_fields": [],
+            },
+            "unsupported": list(unsupported_fields or ()),
+        },
+        "unsupported_fields": list(unsupported_fields or ()),
+        "approved_waivers": sorted(dict.fromkeys(approved_waivers or ())),
+        "approved_feature_limitations": sorted(
+            dict.fromkeys(approved_feature_limitations or ())
+        ),
+        "unmet_retirement_requirements": unmet,
+        "xml_retirement_ready": ready,
+        "externally_blocked": externally_blocked,
+    }
+
+
 def build_sanitized_parity_report(
     *,
     environment: str,
@@ -566,13 +866,18 @@ def build_sanitized_parity_report(
     mode: str = "live",
     overall_status: str | None = None,
     operation_statuses: dict[str, str] | None = None,
+    operation_assessments: dict[str, dict[str, Any]] | None = None,
+    approved_waivers: list[str] | None = None,
 ) -> dict[str, Any]:
     """Assemble a strict privacy-safe aggregate parity report."""
+    is_live = mode == "live"
     report: dict[str, Any] = {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "mode": mode,
+        "live_verification_performed": is_live,
         "environment": environment,
         "site_id": site_id,
+        "approved_waivers": sorted(dict.fromkeys(approved_waivers or ())),
         "sections": sections,
         "timings_ms": {k: round(v, 1) for k, v in timings_ms.items()},
         "errors": dict(errors),
@@ -581,6 +886,44 @@ def build_sanitized_parity_report(
         report["overall_status"] = overall_status
     if operation_statuses is not None:
         report["operation_statuses"] = dict(operation_statuses)
+    if operation_assessments is not None:
+        report["operation_assessments"] = dict(operation_assessments)
+        selected_vals = list(operation_assessments.values())
+        report["retirement_readiness"] = {
+            "api_access_verified": is_live
+            and bool(selected_vals)
+            and all(v["api_access_verified"] for v in selected_vals),
+            "schema_compatibility_verified": is_live
+            and bool(selected_vals)
+            and all(v["schema_compatibility_verified"] for v in selected_vals),
+            "representative_data_available": is_live
+            and bool(selected_vals)
+            and all(v["representative_data_available"] for v in selected_vals),
+            "required_field_parity_verified": is_live
+            and bool(selected_vals)
+            and all(v["required_field_parity_verified"] for v in selected_vals),
+            "approved_feature_limitations": sorted(
+                {
+                    lim
+                    for v in selected_vals
+                    for lim in v.get("approved_feature_limitations") or ()
+                }
+            ),
+            "xml_retirement_ready": is_live
+            and bool(selected_vals)
+            and all(v["xml_retirement_ready"] for v in selected_vals),
+            "externally_blocked": any(v["externally_blocked"] for v in selected_vals),
+            "ready_operations": sorted(
+                op
+                for op, v in operation_assessments.items()
+                if v["xml_retirement_ready"]
+            ),
+            "blocked_operations": sorted(
+                op
+                for op, v in operation_assessments.items()
+                if not v["xml_retirement_ready"]
+            ),
+        }
     return report
 
 
@@ -609,10 +952,55 @@ def _item_collection_status(comparison: dict[str, Any]) -> str:
         return ParityStatus.INCONCLUSIVE.value
     if comparison["only_in_xml_count"] or comparison["only_in_modern_count"]:
         return ParityStatus.FAIL.value
+    field_cov = comparison.get("field_coverage") or {}
+    req_cov = field_cov.get("required") or {}
+    opt_cov = field_cov.get("optional") or {}
+    if req_cov.get("failed_fields") or opt_cov.get("mismatched_fields"):
+        return ParityStatus.FAIL.value
+    # Fallback for direct/synthetic dicts that only include field_stats
     for stats in (comparison.get("field_stats") or {}).values():
         if stats.get("mismatched", 0) > 0:
             return ParityStatus.FAIL.value
+        if stats.get("tier") == "required" and (
+            stats.get("modern_missing", 0) > 0 or stats.get("xml_missing", 0) > 0
+        ):
+            return ParityStatus.FAIL.value
+    if not comparison.get("representative_data_available", False):
+        return ParityStatus.INCONCLUSIVE.value
+    if req_cov.get("unverified_absent_fields"):
+        return ParityStatus.INCONCLUSIVE.value
+    unmet = comparison.get("unmet_retirement_requirements") or []
+    if any(
+        item.startswith("waiver_required:") or item.startswith("unsupported_field:")
+        for item in unmet
+    ):
+        return ParityStatus.UNSUPPORTED.value
+    if any(item.startswith("unsupported_required_field:") for item in unmet):
+        return ParityStatus.FAIL.value
     return ParityStatus.PASS.value
+
+
+def _assessment_from_item_comparison(
+    comparison: dict[str, Any], status: str
+) -> dict[str, Any]:
+    return _operation_assessment(
+        status=status,
+        api_access_verified=True,
+        schema_compatibility_verified=True,
+        representative_data_available=bool(
+            comparison.get("representative_data_available", False)
+        ),
+        required_field_parity_verified=bool(
+            comparison.get("required_field_parity_verified", False)
+        ),
+        compared_records=int(comparison.get("compared_records", 0)),
+        field_coverage=comparison.get("field_coverage"),
+        unsupported_fields=comparison.get("unsupported_fields"),
+        approved_waivers=comparison.get("approved_waivers"),
+        approved_feature_limitations=comparison.get("approved_feature_limitations"),
+        unmet_retirement_requirements=comparison.get("unmet_retirement_requirements"),
+        externally_blocked=(status == ParityStatus.EXTERNALLY_BLOCKED.value),
+    )
 
 
 async def _fetch_xml_best_offers(client: EbayApiClient) -> tuple[dict[str, int], bool]:
@@ -638,6 +1026,8 @@ async def _run_live_parity(config: dict[str, Any]) -> tuple[dict[str, Any], int]
     site_id: str = config["site_id"]
     selected_ops: list[str] = config["operations"]
     granted_scopes: set[str] | None = config["granted_scopes"]
+    approved_waivers: set[str] = set(config.get("approved_waivers") or ())
+    no_browse: bool = bool(config.get("no_browse", False))
 
     sections: dict[str, Any] = {}
     timings_ms: dict[str, float] = {}
@@ -645,6 +1035,7 @@ async def _run_live_parity(config: dict[str, Any]) -> tuple[dict[str, Any], int]
     statuses: dict[str, str] = {
         op: ParityStatus.NOT_TESTED.value for op in ALL_OPERATIONS
     }
+    assessments: dict[str, dict[str, Any]] = {}
 
     async with aiohttp.ClientSession() as session:
         client = EbayApiClient(
@@ -668,6 +1059,19 @@ async def _run_live_parity(config: dict[str, Any]) -> tuple[dict[str, Any], int]
             token = await client.async_get_access_token()
         except EbayError as exc:
             errors["auth"] = type(exc).__name__
+            for op in selected_ops:
+                statuses[op] = ParityStatus.EXTERNALLY_BLOCKED.value
+                assessments[op] = _operation_assessment(
+                    status=ParityStatus.EXTERNALLY_BLOCKED.value,
+                    api_access_verified=False,
+                    schema_compatibility_verified=False,
+                    representative_data_available=False,
+                    required_field_parity_verified=False,
+                    compared_records=0,
+                    approved_waivers=sorted(approved_waivers),
+                    unmet_retirement_requirements=["oauth_token_unavailable"],
+                    externally_blocked=True,
+                )
             report = build_sanitized_parity_report(
                 environment=env,
                 site_id=site_id,
@@ -676,7 +1080,9 @@ async def _run_live_parity(config: dict[str, Any]) -> tuple[dict[str, Any], int]
                 errors=errors,
                 mode="live",
                 overall_status=ParityStatus.EXTERNALLY_BLOCKED.value,
-                operation_statuses=statuses,
+                operation_statuses={op: statuses[op] for op in selected_ops},
+                operation_assessments=assessments,
+                approved_waivers=sorted(approved_waivers),
             )
             return report, EXIT_EXTERNALLY_BLOCKED
 
@@ -724,43 +1130,95 @@ async def _run_live_parity(config: dict[str, Any]) -> tuple[dict[str, Any], int]
         id_summary = compare_identities(xml_id, rest_id, gql_id, dual_id)
         sections["identity"] = id_summary
 
-        same_account_ok = True
-        if not _has_required_scope(granted_scopes, SCOPE_IDENTITY_READONLY):
-            id_status = ParityStatus.EXTERNALLY_BLOCKED.value
-            errors["identity_scope"] = "missing_identity_readonly_scope"
-        elif (
-            id_summary["rest_identity_verified"]
-            and id_summary["graphql_user_verified"]
-            and id_summary["rest_and_graphql_user_id_match"] is True
-            and (
-                not _has_required_scope(granted_scopes, CORE_SCOPE)
-                or (
-                    id_summary["xml_verified"]
-                    and id_summary["dual_verified_durable_continuity"] is True
-                    and id_summary["username_consistent"] is not False
-                )
+        has_core = _has_required_scope(granted_scopes, CORE_SCOPE)
+        has_id_scope = _has_required_scope(granted_scopes, SCOPE_IDENTITY_READONLY)
+        modern_id_verified = bool(
+            id_summary["rest_identity_verified"] and id_summary["graphql_user_verified"]
+        )
+        id_schema_ok = modern_id_verified and not any(
+            ident is not None
+            and not ident.is_verified
+            and ident.failure_reason
+            in (
+                IdentityFailureReason.MALFORMED_RESPONSE,
+                IdentityFailureReason.MISSING_IDENTIFIER,
             )
-        ):
-            id_status = ParityStatus.PASS.value
+            for ident in (rest_id, gql_id, xml_id)
+        )
+        id_unmet: list[str] = []
+        id_blocked = False
+        same_account_ok = True
+
+        if not has_id_scope:
+            id_status = ParityStatus.EXTERNALLY_BLOCKED.value
+            id_blocked = True
+            same_account_ok = False
+            errors["identity_scope"] = "missing_identity_readonly_scope"
+            id_unmet.append("missing_identity_readonly_scope")
         elif (
             rest_id is not None
             and not rest_id.is_verified
-            and rest_id.failure_reason.value == "auth_failed"
+            and rest_id.failure_reason == IdentityFailureReason.AUTH_FAILED
         ) or (
             gql_id is not None
             and not gql_id.is_verified
-            and gql_id.failure_reason.value == "auth_failed"
+            and gql_id.failure_reason == IdentityFailureReason.AUTH_FAILED
         ):
             id_status = ParityStatus.EXTERNALLY_BLOCKED.value
+            id_blocked = True
             same_account_ok = False
-        else:
+            id_unmet.append("identity_auth_blocked")
+        elif (
+            not modern_id_verified
+            or id_summary["rest_and_graphql_user_id_match"] is not True
+        ):
             id_status = ParityStatus.FAIL.value
             same_account_ok = False
-
-        if "identity" in selected_ops:
-            statuses["identity"] = id_status
+            id_unmet.append("modern_identity_parity_failed")
+        elif not has_core:
+            id_status = ParityStatus.EXTERNALLY_BLOCKED.value
+            id_blocked = True
+            errors["identity_xml_scope"] = "missing_core_scope"
+            id_unmet.append("missing_core_scope_for_dual_identity_continuity")
+        elif not (
+            id_summary["xml_verified"]
+            and id_summary["dual_verified_durable_continuity"] is True
+            and id_summary["username_consistent"] is not False
+        ):
+            id_status = ParityStatus.FAIL.value
+            same_account_ok = False
+            id_unmet.append("dual_identity_continuity_failed")
         else:
-            statuses["identity"] = id_status
+            id_status = ParityStatus.PASS.value
+
+        statuses["identity"] = id_status
+        if "identity" in selected_ops:
+            assessments["identity"] = _operation_assessment(
+                status=id_status,
+                api_access_verified=bool(
+                    modern_id_verified and (not has_core or id_summary["xml_verified"])
+                ),
+                schema_compatibility_verified=id_schema_ok,
+                representative_data_available=bool(
+                    modern_id_verified or id_summary["xml_verified"]
+                ),
+                required_field_parity_verified=(
+                    id_summary["rest_and_graphql_user_id_match"] is True
+                    and (
+                        not has_core
+                        or (
+                            id_summary["dual_verified_durable_continuity"] is True
+                            and id_summary["username_consistent"] is not False
+                        )
+                    )
+                ),
+                compared_records=1
+                if (modern_id_verified and id_summary["xml_verified"])
+                else 0,
+                approved_waivers=sorted(approved_waivers),
+                unmet_retirement_requirements=id_unmet,
+                externally_blocked=id_blocked,
+            )
 
         if (
             rest_id is not None
@@ -775,6 +1233,23 @@ async def _run_live_parity(config: dict[str, Any]) -> tuple[dict[str, Any], int]
 
         if not same_account_ok and any(op != "identity" for op in selected_ops):
             errors["aborted"] = "identity_continuity_not_verified"
+            for op in selected_ops:
+                if op == "identity":
+                    continue
+                statuses[op] = id_status
+                assessments[op] = _operation_assessment(
+                    status=id_status,
+                    api_access_verified=False,
+                    schema_compatibility_verified=False,
+                    representative_data_available=False,
+                    required_field_parity_verified=False,
+                    compared_records=0,
+                    approved_waivers=sorted(approved_waivers),
+                    unmet_retirement_requirements=["identity_continuity_not_verified"],
+                    externally_blocked=(
+                        id_status == ParityStatus.EXTERNALLY_BLOCKED.value
+                    ),
+                )
             report = build_sanitized_parity_report(
                 environment=env,
                 site_id=site_id,
@@ -783,7 +1258,9 @@ async def _run_live_parity(config: dict[str, Any]) -> tuple[dict[str, Any], int]
                 errors=errors,
                 mode="live",
                 overall_status=id_status,
-                operation_statuses=statuses,
+                operation_statuses={op: statuses[op] for op in selected_ops},
+                operation_assessments=assessments,
+                approved_waivers=sorted(approved_waivers),
             )
             exit_code = (
                 EXIT_EXTERNALLY_BLOCKED
@@ -800,6 +1277,7 @@ async def _run_live_parity(config: dict[str, Any]) -> tuple[dict[str, Any], int]
         xml_w_trunc = False
         xml_b_trunc = False
         xml_buying_status: str | None = None
+        xml_buying_schema_ok = True
         if need_watchlist or need_bidding:
             if not _has_required_scope(granted_scopes, CORE_SCOPE):
                 xml_buying_status = ParityStatus.EXTERNALLY_BLOCKED.value
@@ -814,23 +1292,54 @@ async def _run_live_parity(config: dict[str, Any]) -> tuple[dict[str, Any], int]
                         xml_b_trunc,
                     ) = await client._fetch_buying_pages()
                     timings_ms["buying_xml"] = (time.monotonic() - t0) * 1000
-                except EbayError as exc:
+                except (EbayError, aiohttp.ClientError, TimeoutError) as exc:
                     errors["buying_xml"] = type(exc).__name__
                     xml_buying_status = _classify_error_status(exc)
+                    xml_buying_schema_ok = not isinstance(exc, EbayParseError)
 
         if need_watchlist:
             if not _has_required_scope(granted_scopes, SCOPE_BUY_WATCHLIST_READ):
                 statuses["watchlist"] = ParityStatus.EXTERNALLY_BLOCKED.value
                 errors["watched_modern"] = "missing_buy_watchlist_read_scope"
+                assessments["watchlist"] = _operation_assessment(
+                    status=ParityStatus.EXTERNALLY_BLOCKED.value,
+                    api_access_verified=(xml_watched is not None),
+                    schema_compatibility_verified=False,
+                    representative_data_available=False,
+                    required_field_parity_verified=False,
+                    compared_records=0,
+                    approved_waivers=sorted(approved_waivers),
+                    unmet_retirement_requirements=["missing_buy_watchlist_read_scope"],
+                    externally_blocked=True,
+                )
             elif xml_watched is None:
-                statuses["watchlist"] = xml_buying_status or ParityStatus.FAIL.value
+                err_status = xml_buying_status or ParityStatus.FAIL.value
+                statuses["watchlist"] = err_status
+                assessments["watchlist"] = _operation_assessment(
+                    status=err_status,
+                    api_access_verified=False,
+                    schema_compatibility_verified=xml_buying_schema_ok,
+                    representative_data_available=False,
+                    required_field_parity_verified=False,
+                    compared_records=0,
+                    approved_waivers=sorted(approved_waivers),
+                    unmet_retirement_requirements=[
+                        "buying_xml_blocked"
+                        if err_status == ParityStatus.EXTERNALLY_BLOCKED.value
+                        else "buying_xml_failed"
+                    ],
+                    externally_blocked=(
+                        err_status == ParityStatus.EXTERNALLY_BLOCKED.value
+                    ),
+                )
             else:
                 try:
                     t0 = time.monotonic()
+                    watch_kwargs = {"enrich_browse": False} if no_browse else {}
                     (
                         modern_watched,
                         mod_w_trunc,
-                    ) = await client.async_fetch_modern_watchlist()
+                    ) = await client.async_fetch_modern_watchlist(**watch_kwargs)
                     timings_ms["watched_modern"] = (time.monotonic() - t0) * 1000
                     comp = compare_item_collections(
                         "watched",
@@ -838,26 +1347,77 @@ async def _run_live_parity(config: dict[str, Any]) -> tuple[dict[str, Any], int]
                         modern_watched,
                         xml_truncated=xml_w_trunc,
                         modern_truncated=mod_w_trunc,
+                        approved_waivers=approved_waivers,
                     )
                     sections["watched"] = comp
-                    statuses["watchlist"] = _item_collection_status(comp)
-                except EbayError as exc:
+                    op_status = _item_collection_status(comp)
+                    statuses["watchlist"] = op_status
+                    assessments["watchlist"] = _assessment_from_item_comparison(
+                        comp, op_status
+                    )
+                except (EbayError, aiohttp.ClientError, TimeoutError) as exc:
                     errors["watched_modern"] = type(exc).__name__
-                    statuses["watchlist"] = _classify_error_status(exc)
+                    err_status = _classify_error_status(exc)
+                    statuses["watchlist"] = err_status
+                    assessments["watchlist"] = _operation_assessment(
+                        status=err_status,
+                        api_access_verified=False,
+                        schema_compatibility_verified=not isinstance(
+                            exc, EbayParseError
+                        ),
+                        representative_data_available=bool(xml_watched),
+                        required_field_parity_verified=False,
+                        compared_records=0,
+                        approved_waivers=sorted(approved_waivers),
+                        unmet_retirement_requirements=["watched_modern_request_failed"],
+                        externally_blocked=(
+                            err_status == ParityStatus.EXTERNALLY_BLOCKED.value
+                        ),
+                    )
 
         if need_bidding:
             if not _has_required_scope(granted_scopes, SCOPE_BUY_AUCTION_READ):
                 statuses["bidding"] = ParityStatus.EXTERNALLY_BLOCKED.value
                 errors["bidding_modern"] = "missing_buy_auction_read_scope"
+                assessments["bidding"] = _operation_assessment(
+                    status=ParityStatus.EXTERNALLY_BLOCKED.value,
+                    api_access_verified=(xml_bidding is not None),
+                    schema_compatibility_verified=False,
+                    representative_data_available=False,
+                    required_field_parity_verified=False,
+                    compared_records=0,
+                    approved_waivers=sorted(approved_waivers),
+                    unmet_retirement_requirements=["missing_buy_auction_read_scope"],
+                    externally_blocked=True,
+                )
             elif xml_bidding is None:
-                statuses["bidding"] = xml_buying_status or ParityStatus.FAIL.value
+                err_status = xml_buying_status or ParityStatus.FAIL.value
+                statuses["bidding"] = err_status
+                assessments["bidding"] = _operation_assessment(
+                    status=err_status,
+                    api_access_verified=False,
+                    schema_compatibility_verified=xml_buying_schema_ok,
+                    representative_data_available=False,
+                    required_field_parity_verified=False,
+                    compared_records=0,
+                    approved_waivers=sorted(approved_waivers),
+                    unmet_retirement_requirements=[
+                        "buying_xml_blocked"
+                        if err_status == ParityStatus.EXTERNALLY_BLOCKED.value
+                        else "buying_xml_failed"
+                    ],
+                    externally_blocked=(
+                        err_status == ParityStatus.EXTERNALLY_BLOCKED.value
+                    ),
+                )
             else:
                 try:
                     t0 = time.monotonic()
+                    bid_kwargs = {"enrich_browse": False} if no_browse else {}
                     (
                         modern_bidding,
                         mod_b_trunc,
-                    ) = await client.async_fetch_modern_bidding()
+                    ) = await client.async_fetch_modern_bidding(**bid_kwargs)
                     timings_ms["bidding_modern"] = (time.monotonic() - t0) * 1000
                     comp = compare_item_collections(
                         "bidding",
@@ -865,12 +1425,33 @@ async def _run_live_parity(config: dict[str, Any]) -> tuple[dict[str, Any], int]
                         modern_bidding,
                         xml_truncated=xml_b_trunc,
                         modern_truncated=mod_b_trunc,
+                        approved_waivers=approved_waivers,
                     )
                     sections["bidding"] = comp
-                    statuses["bidding"] = _item_collection_status(comp)
-                except EbayError as exc:
+                    op_status = _item_collection_status(comp)
+                    statuses["bidding"] = op_status
+                    assessments["bidding"] = _assessment_from_item_comparison(
+                        comp, op_status
+                    )
+                except (EbayError, aiohttp.ClientError, TimeoutError) as exc:
                     errors["bidding_modern"] = type(exc).__name__
-                    statuses["bidding"] = _classify_error_status(exc)
+                    err_status = _classify_error_status(exc)
+                    statuses["bidding"] = err_status
+                    assessments["bidding"] = _operation_assessment(
+                        status=err_status,
+                        api_access_verified=False,
+                        schema_compatibility_verified=not isinstance(
+                            exc, EbayParseError
+                        ),
+                        representative_data_available=bool(xml_bidding),
+                        required_field_parity_verified=False,
+                        compared_records=0,
+                        approved_waivers=sorted(approved_waivers),
+                        unmet_retirement_requirements=["bidding_modern_request_failed"],
+                        externally_blocked=(
+                            err_status == ParityStatus.EXTERNALLY_BLOCKED.value
+                        ),
+                    )
 
         # Selling active listings
         xml_selling: dict[str, dict[str, Any]] | None = None
@@ -879,22 +1460,61 @@ async def _run_live_parity(config: dict[str, Any]) -> tuple[dict[str, Any], int]
             if not _has_required_scope(granted_scopes, CORE_SCOPE):
                 statuses["selling"] = ParityStatus.EXTERNALLY_BLOCKED.value
                 errors["selling_xml"] = "missing_core_scope"
+                assessments["selling"] = _operation_assessment(
+                    status=ParityStatus.EXTERNALLY_BLOCKED.value,
+                    api_access_verified=False,
+                    schema_compatibility_verified=False,
+                    representative_data_available=False,
+                    required_field_parity_verified=False,
+                    compared_records=0,
+                    unsupported_fields=["watchers"],
+                    approved_waivers=sorted(approved_waivers),
+                    unmet_retirement_requirements=["missing_core_scope"],
+                    externally_blocked=True,
+                )
             elif not _has_required_scope(granted_scopes, SCOPE_SELL_LISTING_READ):
                 statuses["selling"] = ParityStatus.EXTERNALLY_BLOCKED.value
                 errors["selling_modern"] = "missing_sell_listing_read_scope"
+                assessments["selling"] = _operation_assessment(
+                    status=ParityStatus.EXTERNALLY_BLOCKED.value,
+                    api_access_verified=False,
+                    schema_compatibility_verified=False,
+                    representative_data_available=False,
+                    required_field_parity_verified=False,
+                    compared_records=0,
+                    unsupported_fields=["watchers"],
+                    approved_waivers=sorted(approved_waivers),
+                    unmet_retirement_requirements=["missing_sell_listing_read_scope"],
+                    externally_blocked=True,
+                )
             else:
                 xml_selling_err_status: str | None = None
+                xml_selling_schema_ok = True
                 try:
                     t0 = time.monotonic()
                     xml_selling, xml_s_trunc = await client._fetch_selling_pages()
                     timings_ms["selling_xml"] = (time.monotonic() - t0) * 1000
-                except EbayError as exc:
+                except (EbayError, aiohttp.ClientError, TimeoutError) as exc:
                     errors["selling_xml"] = type(exc).__name__
                     xml_selling_err_status = _classify_error_status(exc)
+                    xml_selling_schema_ok = not isinstance(exc, EbayParseError)
 
                 if xml_selling is None:
-                    statuses["selling"] = (
-                        xml_selling_err_status or ParityStatus.FAIL.value
+                    err_status = xml_selling_err_status or ParityStatus.FAIL.value
+                    statuses["selling"] = err_status
+                    assessments["selling"] = _operation_assessment(
+                        status=err_status,
+                        api_access_verified=False,
+                        schema_compatibility_verified=xml_selling_schema_ok,
+                        representative_data_available=False,
+                        required_field_parity_verified=False,
+                        compared_records=0,
+                        unsupported_fields=["watchers"],
+                        approved_waivers=sorted(approved_waivers),
+                        unmet_retirement_requirements=["selling_xml_request_failed"],
+                        externally_blocked=(
+                            err_status == ParityStatus.EXTERNALLY_BLOCKED.value
+                        ),
                     )
                 else:
                     try:
@@ -910,12 +1530,36 @@ async def _run_live_parity(config: dict[str, Any]) -> tuple[dict[str, Any], int]
                             modern_selling,
                             xml_truncated=xml_s_trunc,
                             modern_truncated=mod_s_trunc,
+                            approved_waivers=approved_waivers,
                         )
                         sections["selling"] = comp
-                        statuses["selling"] = _item_collection_status(comp)
-                    except EbayError as exc:
+                        op_status = _item_collection_status(comp)
+                        statuses["selling"] = op_status
+                        assessments["selling"] = _assessment_from_item_comparison(
+                            comp, op_status
+                        )
+                    except (EbayError, aiohttp.ClientError, TimeoutError) as exc:
                         errors["selling_modern"] = type(exc).__name__
-                        statuses["selling"] = _classify_error_status(exc)
+                        err_status = _classify_error_status(exc)
+                        statuses["selling"] = err_status
+                        assessments["selling"] = _operation_assessment(
+                            status=err_status,
+                            api_access_verified=False,
+                            schema_compatibility_verified=not isinstance(
+                                exc, EbayParseError
+                            ),
+                            representative_data_available=bool(xml_selling),
+                            required_field_parity_verified=False,
+                            compared_records=0,
+                            unsupported_fields=["watchers"],
+                            approved_waivers=sorted(approved_waivers),
+                            unmet_retirement_requirements=[
+                                "selling_modern_request_failed"
+                            ],
+                            externally_blocked=(
+                                err_status == ParityStatus.EXTERNALLY_BLOCKED.value
+                            ),
+                        )
 
         # Sold / Unsold classification & exact counts
         if "sold_unsold" in selected_ops:
@@ -928,25 +1572,65 @@ async def _run_live_parity(config: dict[str, Any]) -> tuple[dict[str, Any], int]
             if not _has_required_scope(granted_scopes, CORE_SCOPE):
                 statuses["sold_unsold"] = ParityStatus.EXTERNALLY_BLOCKED.value
                 errors["sold_unsold_xml"] = "missing_core_scope"
+                assessments["sold_unsold"] = _operation_assessment(
+                    status=ParityStatus.EXTERNALLY_BLOCKED.value,
+                    api_access_verified=False,
+                    schema_compatibility_verified=False,
+                    representative_data_available=False,
+                    required_field_parity_verified=False,
+                    compared_records=0,
+                    approved_waivers=sorted(approved_waivers),
+                    unmet_retirement_requirements=["missing_core_scope"],
+                    externally_blocked=True,
+                )
             elif not (
                 _has_required_scope(granted_scopes, SCOPE_SELL_LISTING_READ)
                 and has_order_or_commitment
             ):
                 statuses["sold_unsold"] = ParityStatus.EXTERNALLY_BLOCKED.value
                 errors["sold_unsold_modern"] = "missing_sold_unsold_scopes"
+                assessments["sold_unsold"] = _operation_assessment(
+                    status=ParityStatus.EXTERNALLY_BLOCKED.value,
+                    api_access_verified=False,
+                    schema_compatibility_verified=False,
+                    representative_data_available=False,
+                    required_field_parity_verified=False,
+                    compared_records=0,
+                    approved_waivers=sorted(approved_waivers),
+                    unmet_retirement_requirements=["missing_sold_unsold_scopes"],
+                    externally_blocked=True,
+                )
             else:
                 xml_cls_data: tuple[dict[str, str], int, int, bool] | None = None
                 xml_cls_err: str | None = None
+                xml_cls_schema_ok = True
                 try:
                     t0 = time.monotonic()
                     xml_cls_data = await client.async_fetch_sold_unsold_classification()
                     timings_ms["sold_unsold_xml"] = (time.monotonic() - t0) * 1000
-                except EbayError as exc:
+                except (EbayError, aiohttp.ClientError, TimeoutError) as exc:
                     errors["sold_unsold_xml"] = type(exc).__name__
                     xml_cls_err = _classify_error_status(exc)
+                    xml_cls_schema_ok = not isinstance(exc, EbayParseError)
 
                 if xml_cls_data is None:
-                    statuses["sold_unsold"] = xml_cls_err or ParityStatus.FAIL.value
+                    err_status = xml_cls_err or ParityStatus.FAIL.value
+                    statuses["sold_unsold"] = err_status
+                    assessments["sold_unsold"] = _operation_assessment(
+                        status=err_status,
+                        api_access_verified=False,
+                        schema_compatibility_verified=xml_cls_schema_ok,
+                        representative_data_available=False,
+                        required_field_parity_verified=False,
+                        compared_records=0,
+                        approved_waivers=sorted(approved_waivers),
+                        unmet_retirement_requirements=[
+                            "sold_unsold_xml_request_failed"
+                        ],
+                        externally_blocked=(
+                            err_status == ParityStatus.EXTERNALLY_BLOCKED.value
+                        ),
+                    )
                 else:
                     try:
                         t0 = time.monotonic()
@@ -971,8 +1655,27 @@ async def _run_live_parity(config: dict[str, Any]) -> tuple[dict[str, Any], int]
                             modern_truncated=mod_cls_trunc,
                         )
                         sections["sold_unsold"] = comp
+                        unmet_cls: list[str] = []
                         if comp["xml_truncated"] or comp["modern_truncated"]:
-                            statuses["sold_unsold"] = ParityStatus.INCONCLUSIVE.value
+                            unmet_cls.append("truncated_response")
+                        if not comp["sold_count_match"]:
+                            unmet_cls.append("sold_count_mismatch")
+                        if not comp["unsold_count_match"]:
+                            unmet_cls.append("unsold_count_mismatch")
+                        if comp["mismatched_status_count"] > 0:
+                            unmet_cls.append("classification_status_mismatch")
+                        if (
+                            comp["only_in_xml_count"] > 0
+                            or comp["only_in_modern_count"] > 0
+                        ):
+                            unmet_cls.append("classification_item_set_mismatch")
+                        if comp["modern_unknown_count"] > 0:
+                            unmet_cls.append("modern_unknown_classification")
+                        if not comp["representative_data_available"]:
+                            unmet_cls.append("insufficient_representative_data")
+
+                        if comp["xml_truncated"] or comp["modern_truncated"]:
+                            op_status = ParityStatus.INCONCLUSIVE.value
                         elif (
                             not comp["sold_count_match"]
                             or not comp["unsold_count_match"]
@@ -981,36 +1684,108 @@ async def _run_live_parity(config: dict[str, Any]) -> tuple[dict[str, Any], int]
                             or comp["only_in_modern_count"] > 0
                             or comp["modern_unknown_count"] > 0
                         ):
-                            statuses["sold_unsold"] = ParityStatus.FAIL.value
+                            op_status = ParityStatus.FAIL.value
+                        elif not comp["representative_data_available"]:
+                            op_status = ParityStatus.INCONCLUSIVE.value
                         else:
-                            statuses["sold_unsold"] = ParityStatus.PASS.value
-                    except EbayError as exc:
+                            op_status = ParityStatus.PASS.value
+
+                        statuses["sold_unsold"] = op_status
+                        assessments["sold_unsold"] = _operation_assessment(
+                            status=op_status,
+                            api_access_verified=True,
+                            schema_compatibility_verified=True,
+                            representative_data_available=bool(
+                                comp["representative_data_available"]
+                            ),
+                            required_field_parity_verified=(
+                                op_status == ParityStatus.PASS.value
+                            ),
+                            compared_records=int(comp["compared_records"]),
+                            approved_waivers=sorted(approved_waivers),
+                            unmet_retirement_requirements=unmet_cls,
+                        )
+                    except (EbayError, aiohttp.ClientError, TimeoutError) as exc:
                         errors["sold_unsold_modern"] = type(exc).__name__
-                        statuses["sold_unsold"] = _classify_error_status(exc)
+                        err_status = _classify_error_status(exc)
+                        statuses["sold_unsold"] = err_status
+                        assessments["sold_unsold"] = _operation_assessment(
+                            status=err_status,
+                            api_access_verified=False,
+                            schema_compatibility_verified=not isinstance(
+                                exc, EbayParseError
+                            ),
+                            representative_data_available=bool(xml_cls_data[0]),
+                            required_field_parity_verified=False,
+                            compared_records=0,
+                            approved_waivers=sorted(approved_waivers),
+                            unmet_retirement_requirements=[
+                                "sold_unsold_modern_request_failed"
+                            ],
+                            externally_blocked=(
+                                err_status == ParityStatus.EXTERNALLY_BLOCKED.value
+                            ),
+                        )
 
         # Active Best Offers via actual GetBestOffers vs sellerNegotiationHistory
         if "active_offers" in selected_ops:
             if not _has_required_scope(granted_scopes, CORE_SCOPE):
                 statuses["active_offers"] = ParityStatus.EXTERNALLY_BLOCKED.value
                 errors["offers_xml"] = "missing_core_scope"
+                assessments["active_offers"] = _operation_assessment(
+                    status=ParityStatus.EXTERNALLY_BLOCKED.value,
+                    api_access_verified=False,
+                    schema_compatibility_verified=False,
+                    representative_data_available=False,
+                    required_field_parity_verified=False,
+                    compared_records=0,
+                    approved_waivers=sorted(approved_waivers),
+                    unmet_retirement_requirements=["missing_core_scope"],
+                    externally_blocked=True,
+                )
             elif not _has_required_scope(granted_scopes, SCOPE_SELL_OFFER_READ):
                 statuses["active_offers"] = ParityStatus.EXTERNALLY_BLOCKED.value
                 errors["offers_modern"] = "missing_sell_offer_read_scope"
+                assessments["active_offers"] = _operation_assessment(
+                    status=ParityStatus.EXTERNALLY_BLOCKED.value,
+                    api_access_verified=False,
+                    schema_compatibility_verified=False,
+                    representative_data_available=False,
+                    required_field_parity_verified=False,
+                    compared_records=0,
+                    approved_waivers=sorted(approved_waivers),
+                    unmet_retirement_requirements=["missing_sell_offer_read_scope"],
+                    externally_blocked=True,
+                )
             else:
                 xml_offers: dict[str, int] | None = None
                 xml_offers_trunc = False
                 xml_offers_err: str | None = None
+                xml_offers_schema_ok = True
                 try:
                     t0 = time.monotonic()
                     xml_offers, xml_offers_trunc = await _fetch_xml_best_offers(client)
                     timings_ms["offers_xml"] = (time.monotonic() - t0) * 1000
-                except EbayError as exc:
+                except (EbayError, aiohttp.ClientError, TimeoutError) as exc:
                     errors["offers_xml"] = type(exc).__name__
                     xml_offers_err = _classify_error_status(exc)
+                    xml_offers_schema_ok = not isinstance(exc, EbayParseError)
 
                 if xml_offers is None:
-                    statuses["active_offers"] = (
-                        xml_offers_err or ParityStatus.FAIL.value
+                    err_status = xml_offers_err or ParityStatus.FAIL.value
+                    statuses["active_offers"] = err_status
+                    assessments["active_offers"] = _operation_assessment(
+                        status=err_status,
+                        api_access_verified=False,
+                        schema_compatibility_verified=xml_offers_schema_ok,
+                        representative_data_available=False,
+                        required_field_parity_verified=False,
+                        compared_records=0,
+                        approved_waivers=sorted(approved_waivers),
+                        unmet_retirement_requirements=["offers_xml_request_failed"],
+                        externally_blocked=(
+                            err_status == ParityStatus.EXTERNALLY_BLOCKED.value
+                        ),
                     )
                 else:
                     try:
@@ -1027,21 +1802,77 @@ async def _run_live_parity(config: dict[str, Any]) -> tuple[dict[str, Any], int]
                             modern_truncated=mod_offers_trunc,
                         )
                         sections["active_offers"] = comp
+                        unmet_offers: list[str] = []
                         if comp["xml_truncated"] or comp["modern_truncated"]:
-                            statuses["active_offers"] = ParityStatus.INCONCLUSIVE.value
+                            unmet_offers.append("truncated_response")
+                        if comp["mismatched_offer_counts"] > 0:
+                            unmet_offers.append("offer_count_mismatch")
+                        if not comp["representative_data_available"]:
+                            unmet_offers.append("insufficient_representative_data")
+
+                        if comp["xml_truncated"] or comp["modern_truncated"]:
+                            op_status = ParityStatus.INCONCLUSIVE.value
                         elif comp["mismatched_offer_counts"] > 0:
-                            statuses["active_offers"] = ParityStatus.FAIL.value
+                            op_status = ParityStatus.FAIL.value
+                        elif not comp["representative_data_available"]:
+                            op_status = ParityStatus.INCONCLUSIVE.value
                         else:
-                            statuses["active_offers"] = ParityStatus.PASS.value
-                    except EbayError as exc:
+                            op_status = ParityStatus.PASS.value
+
+                        statuses["active_offers"] = op_status
+                        assessments["active_offers"] = _operation_assessment(
+                            status=op_status,
+                            api_access_verified=True,
+                            schema_compatibility_verified=True,
+                            representative_data_available=bool(
+                                comp["representative_data_available"]
+                            ),
+                            required_field_parity_verified=(
+                                op_status == ParityStatus.PASS.value
+                            ),
+                            compared_records=int(comp["compared_records"]),
+                            approved_waivers=sorted(approved_waivers),
+                            unmet_retirement_requirements=unmet_offers,
+                        )
+                    except (EbayError, aiohttp.ClientError, TimeoutError) as exc:
                         errors["offers_modern"] = type(exc).__name__
-                        statuses["active_offers"] = _classify_error_status(exc)
+                        err_status = _classify_error_status(exc)
+                        statuses["active_offers"] = err_status
+                        assessments["active_offers"] = _operation_assessment(
+                            status=err_status,
+                            api_access_verified=False,
+                            schema_compatibility_verified=not isinstance(
+                                exc, EbayParseError
+                            ),
+                            representative_data_available=bool(xml_offers),
+                            required_field_parity_verified=False,
+                            compared_records=0,
+                            approved_waivers=sorted(approved_waivers),
+                            unmet_retirement_requirements=[
+                                "offers_modern_request_failed"
+                            ],
+                            externally_blocked=(
+                                err_status == ParityStatus.EXTERNALLY_BLOCKED.value
+                            ),
+                        )
 
         # Views: GetSellerList lifetime views vs optional 30d Analytics (never equivalent)
         if "views" in selected_ops:
             if not _has_required_scope(granted_scopes, CORE_SCOPE):
                 statuses["views"] = ParityStatus.EXTERNALLY_BLOCKED.value
                 errors["views_xml"] = "missing_core_scope"
+                assessments["views"] = _operation_assessment(
+                    status=ParityStatus.EXTERNALLY_BLOCKED.value,
+                    api_access_verified=False,
+                    schema_compatibility_verified=False,
+                    representative_data_available=False,
+                    required_field_parity_verified=False,
+                    compared_records=0,
+                    unsupported_fields=["lifetime_views"],
+                    approved_waivers=sorted(approved_waivers),
+                    unmet_retirement_requirements=["missing_core_scope"],
+                    externally_blocked=True,
+                )
             else:
                 xml_views: dict[str, int] | None = None
                 xml_views_trunc = False
@@ -1049,9 +1880,26 @@ async def _run_live_parity(config: dict[str, Any]) -> tuple[dict[str, Any], int]
                     t0 = time.monotonic()
                     xml_views, xml_views_trunc = await client._fetch_seller_list_views()
                     timings_ms["views_xml"] = (time.monotonic() - t0) * 1000
-                except EbayError as exc:
+                except (EbayError, aiohttp.ClientError, TimeoutError) as exc:
                     errors["views_xml"] = type(exc).__name__
-                    statuses["views"] = _classify_error_status(exc)
+                    err_status = _classify_error_status(exc)
+                    statuses["views"] = err_status
+                    assessments["views"] = _operation_assessment(
+                        status=err_status,
+                        api_access_verified=False,
+                        schema_compatibility_verified=not isinstance(
+                            exc, EbayParseError
+                        ),
+                        representative_data_available=False,
+                        required_field_parity_verified=False,
+                        compared_records=0,
+                        unsupported_fields=["lifetime_views"],
+                        approved_waivers=sorted(approved_waivers),
+                        unmet_retirement_requirements=["views_xml_request_failed"],
+                        externally_blocked=(
+                            err_status == ParityStatus.EXTERNALLY_BLOCKED.value
+                        ),
+                    )
 
                 if xml_views is not None:
                     analytics_views: dict[str, int] = {}
@@ -1068,16 +1916,54 @@ async def _run_live_parity(config: dict[str, Any]) -> tuple[dict[str, Any], int]
                             timings_ms["views_analytics_30d"] = (
                                 time.monotonic() - t0
                             ) * 1000
-                        except EbayError as exc:
+                        except (EbayError, aiohttp.ClientError, TimeoutError) as exc:
                             errors["views_analytics_30d"] = type(exc).__name__
                             analytics_partial = True
-                    sections["views"] = compare_views_semantics(
+                    comp = compare_views_semantics(
                         xml_views,
                         analytics_views,
                         xml_truncated=xml_views_trunc,
                         analytics_partial=analytics_partial,
                     )
-                    statuses["views"] = ParityStatus.UNSUPPORTED.value
+                    sections["views"] = comp
+                    views_unmet: list[str] = []
+                    views_limitations: list[str] = []
+                    if xml_views_trunc or analytics_partial:
+                        views_unmet.append("truncated_or_partial_response")
+                    if not comp["representative_data_available"]:
+                        views_unmet.append("insufficient_representative_data")
+                    waived_views = "lifetime_views" in approved_waivers
+                    if waived_views:
+                        views_limitations.append("views.lifetime_views")
+                    else:
+                        views_unmet.append("waiver_required:lifetime_views")
+
+                    if (
+                        xml_views_trunc
+                        or analytics_partial
+                        or not comp["representative_data_available"]
+                    ):
+                        v_status = ParityStatus.INCONCLUSIVE.value
+                    elif not waived_views:
+                        v_status = ParityStatus.UNSUPPORTED.value
+                    else:
+                        v_status = ParityStatus.PASS.value
+
+                    statuses["views"] = v_status
+                    assessments["views"] = _operation_assessment(
+                        status=v_status,
+                        api_access_verified=True,
+                        schema_compatibility_verified=True,
+                        representative_data_available=bool(
+                            comp["representative_data_available"]
+                        ),
+                        required_field_parity_verified=waived_views,
+                        compared_records=int(comp["xml_items_with_lifetime_views"]),
+                        unsupported_fields=["lifetime_views"],
+                        approved_waivers=sorted(approved_waivers),
+                        approved_feature_limitations=views_limitations,
+                        unmet_retirement_requirements=views_unmet,
+                    )
 
     selected_statuses = [statuses[op] for op in selected_ops]
     if any(s == ParityStatus.FAIL.value for s in selected_statuses):
@@ -1092,18 +1978,15 @@ async def _run_live_parity(config: dict[str, Any]) -> tuple[dict[str, Any], int]
     elif any(s == ParityStatus.EXTERNALLY_BLOCKED.value for s in selected_statuses):
         overall = ParityStatus.EXTERNALLY_BLOCKED.value
         exit_code = EXIT_EXTERNALLY_BLOCKED
-    elif selected_ops == ["views"] or (
-        len(selected_ops) == 1
-        and selected_statuses[0] == ParityStatus.UNSUPPORTED.value
-    ):
-        overall = ParityStatus.UNSUPPORTED.value
-        exit_code = EXIT_PARITY_OR_API_FAIL
     elif any(s == ParityStatus.UNSUPPORTED.value for s in selected_statuses):
         overall = ParityStatus.UNSUPPORTED.value
-        exit_code = EXIT_PASS
-    else:
+        exit_code = EXIT_PARITY_OR_API_FAIL
+    elif all(assessments[op]["xml_retirement_ready"] for op in selected_ops):
         overall = ParityStatus.PASS.value
         exit_code = EXIT_PASS
+    else:
+        overall = ParityStatus.INCONCLUSIVE.value
+        exit_code = EXIT_PARITY_OR_API_FAIL
 
     report = build_sanitized_parity_report(
         environment=env,
@@ -1114,6 +1997,8 @@ async def _run_live_parity(config: dict[str, Any]) -> tuple[dict[str, Any], int]
         mode="live",
         overall_status=overall,
         operation_statuses={op: statuses[op] for op in selected_ops},
+        operation_assessments={op: assessments[op] for op in selected_ops},
+        approved_waivers=sorted(approved_waivers),
     )
     return report, exit_code
 
@@ -1134,6 +2019,20 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     parser.add_argument(
+        "--approve-waiver",
+        action="append",
+        default=[],
+        help=(
+            "Explicitly approve known schema limitation waiver(s) "
+            f"({', '.join(sorted(KNOWN_WAIVERS))})."
+        ),
+    )
+    parser.add_argument(
+        "--no-browse",
+        action="store_true",
+        help="Disable REST Browse enrichment when verifying buyer GraphQL operations.",
+    )
+    parser.add_argument(
         "--allow-production",
         action="store_true",
         help="Explicit opt-in required for live production execution.",
@@ -1151,6 +2050,7 @@ def main(argv: list[str] | None = None) -> int:
             json.dumps(
                 {
                     "status": ParityStatus.NOT_TESTED.value,
+                    "live_verification_performed": False,
                     "error_category": "configuration_error",
                     "error": str(exc),
                 },
@@ -1162,6 +2062,19 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.dry_run:
         has_token = bool(config["access_token"] or config["refresh_token"])
+        dry_assessments = {
+            op: _operation_assessment(
+                status=ParityStatus.NOT_TESTED.value,
+                api_access_verified=False,
+                schema_compatibility_verified=False,
+                representative_data_available=False,
+                required_field_parity_verified=False,
+                compared_records=0,
+                approved_waivers=config["approved_waivers"],
+                unmet_retirement_requirements=["live_verification_not_run"],
+            )
+            for op in config["operations"]
+        }
         report = build_sanitized_parity_report(
             environment=config["environment"],
             site_id=config["site_id"],
@@ -1170,7 +2083,10 @@ def main(argv: list[str] | None = None) -> int:
                     "credentials_configured": has_token,
                     "scopes_configured": config["scopes_configured"],
                     "selected_operations": config["operations"],
+                    "approved_waivers": config["approved_waivers"],
+                    "no_browse": config["no_browse"],
                     "allow_production": config["allow_production"],
+                    "live_verification_performed": False,
                 }
             },
             timings_ms={},
@@ -1180,6 +2096,8 @@ def main(argv: list[str] | None = None) -> int:
             operation_statuses={
                 op: ParityStatus.NOT_TESTED.value for op in config["operations"]
             },
+            operation_assessments=dry_assessments,
+            approved_waivers=config["approved_waivers"],
         )
         print(json.dumps(report, indent=2))
         return EXIT_PASS
