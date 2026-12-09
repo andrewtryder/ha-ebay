@@ -9,11 +9,13 @@ from homeassistant.helpers import selector
 import voluptuous as vol
 
 from .clients.scopes import (
+    CORE_SCOPE,
     has_core_scope,
     has_modern_core_scopes,
     infer_auth_mode,
     missing_scopes_for_options,
     normalize_modern_capabilities,
+    parse_scope_set,
 )
 from .const import (
     ALLOWED_PER_ITEM_CAPS,
@@ -59,6 +61,7 @@ from .options_parse import (
 )
 
 OPTIONS_MENU = [
+    "api_authorization",
     "general",
     "buying_alerts",
     "selling",
@@ -69,6 +72,21 @@ OPTIONS_MENU = [
 ]
 
 _MISSING_SCOPE_NOTE = "Reauthorization will be required when you save."
+
+_AUTH_MODE_LABELS: dict[str, str] = {
+    AUTH_MODE_LEGACY: "Compatibility mode (Legacy Trading XML)",
+    AUTH_MODE_DUAL: "Modern API upgrade (Modern APIs + Trading XML fallback)",
+    AUTH_MODE_MODERN_ONLY: "Modern APIs only (GraphQL & REST, zero Trading XML)",
+}
+
+_CAPABILITY_LABELS: dict[str, str] = {
+    "watchlist": "Buyer: Watchlist (buy.watchlist.read)",
+    "bidding": "Buyer: Bidding activity (buy.auction.read)",
+    "listings": "Seller: Active & ended listings (sell.listing.read)",
+    "offers": "Seller: Best offers / negotiations (sell.offer.read)",
+    "orders": "Seller: Orders (sell.order.read)",
+    "commitments": "Seller: Item commitments (sell.commitment.read)",
+}
 
 
 class EbayOptionsFlow(config_entries.OptionsFlow):
@@ -158,6 +176,108 @@ class EbayOptionsFlow(config_entries.OptionsFlow):
         """Show the options section menu."""
         self._ensure_draft()
         return self.async_show_menu(step_id="init", menu_options=OPTIONS_MENU)
+
+    def _auth_status_placeholders(self, draft: dict[str, Any]) -> dict[str, str]:
+        """Return non-secret authorization mode, scope, and denial placeholders."""
+        granted_raw = self._config_entry.data.get(CONF_OAUTH_SCOPES)
+        current_mode_key = infer_auth_mode(granted_raw, self._config_entry.options)
+        current_mode = _AUTH_MODE_LABELS.get(current_mode_key, current_mode_key)
+
+        if granted_raw is None:
+            granted_summary = "Unknown (v1.3.0 legacy entry — continues working without reauthorization)"
+        else:
+            granted_set = parse_scope_set(granted_raw)
+            if not granted_set:
+                granted_summary = "None"
+            else:
+                short_names = [
+                    "api_scope (Trading/Browse)"
+                    if scope == CORE_SCOPE
+                    else scope.rsplit("/", 1)[-1]
+                    for scope in sorted(granted_set)
+                ]
+                granted_summary = ", ".join(short_names)
+
+        denied_summary = "None detected"
+        coordinator = getattr(self._config_entry, "runtime_data", None)
+        api = getattr(coordinator, "api", None) if coordinator is not None else None
+        cache = getattr(api, "capability_cache", None) if api is not None else None
+        if cache is not None and callable(getattr(cache, "denied_operations", None)):
+            denied = cache.denied_operations()
+            if isinstance(denied, dict) and denied:
+                denied_summary = ", ".join(
+                    f"{op} ({reason})" for op, reason in sorted(denied.items())
+                )
+
+        return {
+            "current_mode": current_mode,
+            "granted_scopes_summary": granted_summary,
+            "denied_capabilities_summary": denied_summary,
+            "missing_scope_note": self._missing_scope_note(
+                CONF_MODERN_API_ENABLED,
+                CONF_AUTH_MODE,
+                CONF_BROWSE_ENRICHMENT_ENABLED,
+            ),
+            "target_mode": _AUTH_MODE_LABELS.get(
+                str(draft.get(CONF_AUTH_MODE) or current_mode_key),
+                current_mode,
+            ),
+        }
+
+    async def async_step_api_authorization(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        """Guided API authorization mode and modern capability upgrade step."""
+        draft = self._ensure_draft()
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            candidate = {**draft, **user_input}
+            auth_mode = str(candidate.get(CONF_AUTH_MODE) or AUTH_MODE_LEGACY)
+            if CONF_MODERN_CAPABILITIES in user_input:
+                caps = normalize_modern_capabilities(
+                    user_input.get(CONF_MODERN_CAPABILITIES)
+                )
+                candidate[CONF_MODERN_CAPABILITIES] = (
+                    caps if caps is not None else list(ALL_MODERN_CAPABILITIES)
+                )
+            else:
+                existing_caps = normalize_modern_capabilities(
+                    candidate.get(CONF_MODERN_CAPABILITIES)
+                )
+                candidate[CONF_MODERN_CAPABILITIES] = (
+                    existing_caps
+                    if existing_caps is not None
+                    else list(ALL_MODERN_CAPABILITIES)
+                )
+
+            if auth_mode not in AUTH_MODES:
+                errors[CONF_AUTH_MODE] = "invalid_auth_mode"
+            else:
+                candidate[CONF_AUTH_MODE] = auth_mode
+                candidate[CONF_MODERN_API_ENABLED] = auth_mode != AUTH_MODE_LEGACY
+                if (
+                    auth_mode == AUTH_MODE_MODERN_ONLY
+                    and not candidate[CONF_MODERN_CAPABILITIES]
+                    and (
+                        bool(candidate.get(CONF_BUYING_ENABLED, True))
+                        or bool(candidate.get(CONF_SELLING_ENABLED, True))
+                    )
+                ):
+                    errors[CONF_MODERN_CAPABILITIES] = "modern_capabilities_required"
+
+            if not errors:
+                draft.update(candidate)
+                return await self.async_step_init()
+            draft_for_form = candidate
+        else:
+            draft_for_form = draft
+
+        return self.async_show_form(
+            step_id="api_authorization",
+            data_schema=_schema_api_authorization(draft_for_form),
+            errors=errors,
+            description_placeholders=self._auth_status_placeholders(draft_for_form),
+        )
 
     async def async_step_general(
         self, user_input: dict[str, Any] | None = None
@@ -512,34 +632,61 @@ class EbayOptionsFlow(config_entries.OptionsFlow):
         self.hass.config_entries.async_update_entry(self._config_entry, data=data)
 
 
-def _schema_general(options: dict[str, Any]) -> vol.Schema:
-    """Build the General options schema."""
-    auth_mode_options = [
-        selector.SelectOptionDict(
-            value=AUTH_MODE_LEGACY,
-            label="Legacy Trading XML (compatible)",
-        ),
-        selector.SelectOptionDict(
-            value=AUTH_MODE_DUAL,
-            label="Transitional dual (Modern + Trading XML fallback)",
-        ),
-        selector.SelectOptionDict(
-            value=AUTH_MODE_MODERN_ONLY,
-            label="Modern-only (GraphQL & REST, zero Trading XML)",
-        ),
+def _auth_mode_select_options() -> list[selector.SelectOptionDict]:
+    """Return understandable authorization mode options."""
+    return [
+        selector.SelectOptionDict(value=mode, label=_AUTH_MODE_LABELS[mode])
+        for mode in AUTH_MODES
     ]
-    capability_labels = {
-        "watchlist": "Watchlist (buy.watchlist.read)",
-        "bidding": "Bidding activity (buy.auction.read)",
-        "listings": "Seller active & ended listings (sell.listing.read)",
-        "offers": "Best offers / negotiations (sell.offer.read)",
-        "orders": "Seller orders (sell.order.read)",
-        "commitments": "Seller item commitments (sell.commitment.read)",
-    }
-    capability_options = [
-        selector.SelectOptionDict(value=cap, label=capability_labels.get(cap, cap))
+
+
+def _modern_capability_select_options() -> list[selector.SelectOptionDict]:
+    """Return modern GraphQL capability select options."""
+    return [
+        selector.SelectOptionDict(value=cap, label=_CAPABILITY_LABELS.get(cap, cap))
         for cap in ALL_MODERN_CAPABILITIES
     ]
+
+
+def _schema_api_authorization(options: dict[str, Any]) -> vol.Schema:
+    """Build the guided API authorization upgrade schema."""
+    current_caps = normalize_modern_capabilities(options.get(CONF_MODERN_CAPABILITIES))
+    if current_caps is None:
+        current_caps = list(ALL_MODERN_CAPABILITIES)
+    current_mode = str(options.get(CONF_AUTH_MODE) or AUTH_MODE_LEGACY)
+    if current_mode not in AUTH_MODES:
+        current_mode = AUTH_MODE_LEGACY
+    return vol.Schema(
+        {
+            vol.Required(
+                CONF_AUTH_MODE,
+                default=current_mode,
+            ): selector.SelectSelector(
+                selector.SelectSelectorConfig(
+                    options=_auth_mode_select_options(),
+                    mode=selector.SelectSelectorMode.DROPDOWN,
+                )
+            ),
+            vol.Optional(
+                CONF_MODERN_CAPABILITIES,
+                default=current_caps,
+            ): selector.SelectSelector(
+                selector.SelectSelectorConfig(
+                    options=_modern_capability_select_options(),
+                    multiple=True,
+                    mode=selector.SelectSelectorMode.DROPDOWN,
+                )
+            ),
+            vol.Optional(
+                CONF_BROWSE_ENRICHMENT_ENABLED,
+                default=bool(options.get(CONF_BROWSE_ENRICHMENT_ENABLED, False)),
+            ): bool,
+        }
+    )
+
+
+def _schema_general(options: dict[str, Any]) -> vol.Schema:
+    """Build the General options schema."""
     current_caps = normalize_modern_capabilities(options.get(CONF_MODERN_CAPABILITIES))
     if current_caps is None:
         current_caps = list(ALL_MODERN_CAPABILITIES)
@@ -556,7 +703,7 @@ def _schema_general(options: dict[str, Any]) -> vol.Schema:
                 default=current_mode,
             ): selector.SelectSelector(
                 selector.SelectSelectorConfig(
-                    options=auth_mode_options,
+                    options=_auth_mode_select_options(),
                     mode=selector.SelectSelectorMode.DROPDOWN,
                 )
             ),
@@ -573,7 +720,7 @@ def _schema_general(options: dict[str, Any]) -> vol.Schema:
                 default=current_caps,
             ): selector.SelectSelector(
                 selector.SelectSelectorConfig(
-                    options=capability_options,
+                    options=_modern_capability_select_options(),
                     multiple=True,
                     mode=selector.SelectSelectorMode.DROPDOWN,
                 )

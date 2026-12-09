@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 import logging
 import secrets
 import unicodedata
@@ -24,7 +25,12 @@ from .account_identity import (
     is_displayable_username,
     merge_verified_reauth_identity,
 )
-from .options_flow import EbayOptionsFlow
+from .options_flow import (
+    EbayOptionsFlow,
+    _AUTH_MODE_LABELS,
+    _auth_mode_select_options,
+    _modern_capability_select_options,
+)
 from .api import EbayApiClient, EbayAuthError
 from .clients.endpoints import (
     build_consent_url,
@@ -33,13 +39,18 @@ from .clients.endpoints import (
 )
 from .clients.scopes import (
     CORE_SCOPE,
+    MODERN_CAPABILITY_SCOPES,
+    MODERN_READ_SCOPES,
     has_core_scope,
     has_modern_core_scopes,
     infer_auth_mode,
+    normalize_modern_capabilities,
+    parse_scope_set,
     resolve_granted_scopes,
     scopes_for_options,
 )
 from .const import (
+    ALL_MODERN_CAPABILITIES,
     AUTH_MODE_DUAL,
     AUTH_MODE_LEGACY,
     AUTH_MODE_MODERN_ONLY,
@@ -49,14 +60,17 @@ from .const import (
     CONF_ACCOUNT_USERNAME,
     CONF_AUTH_MODE,
     CONF_BROWSE_ENRICHMENT_ENABLED,
+    CONF_BUYING_ENABLED,
     CONF_CLIENT_ID,
     CONF_CLIENT_SECRET,
     CONF_ENVIRONMENT,
     CONF_MODERN_API_ENABLED,
+    CONF_MODERN_CAPABILITIES,
     CONF_OAUTH_SCOPES,
     CONF_PENDING_OPTIONS,
     CONF_REAUTH_GENERATION,
     CONF_RUNAME,
+    CONF_SELLING_ENABLED,
     CONF_SITE_ID,
     DEFAULT_OPTIONS,
     DEFAULT_SITE_ID,
@@ -92,6 +106,7 @@ class EbayConfigFlow(config_entry_oauth2_flow.AbstractOAuth2FlowHandler, domain=
         self._consent_url: str | None = None
         self._oauth_mode = OAUTH_MODE_CALLBACK
         self._requested_scopes = CORE_SCOPE
+        self._retry_error: str | None = None
 
     @property
     def logger(self) -> logging.Logger:
@@ -194,6 +209,23 @@ class EbayConfigFlow(config_entry_oauth2_flow.AbstractOAuth2FlowHandler, domain=
             description_placeholders=self._setup_description_placeholders(),
         )
 
+    async def async_step_auth(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        """Handle OAuth authorization step, catching scope denials for safe retry."""
+        if isinstance(user_input, dict):
+            error = str(user_input.get("error") or "").strip().lower()
+            requested_set = parse_scope_set(self._requested_scopes)
+            if error in {
+                "invalid_scope",
+                "unauthorized_scope",
+                "access_denied",
+                "invalid_request",
+            } and bool(requested_set & set(MODERN_READ_SCOPES)):
+                self._retry_error = "unsupported_scope_retry"
+                return await self.async_step_adjust_capabilities()
+        return await super().async_step_auth(user_input)
+
     async def async_oauth_create_entry(
         self, data: dict[str, Any]
     ) -> config_entries.ConfigFlowResult:
@@ -216,7 +248,7 @@ class EbayConfigFlow(config_entry_oauth2_flow.AbstractOAuth2FlowHandler, domain=
             reauth_entry = self._get_reauth_entry()
             pending_opts = reauth_entry.data.get(CONF_PENDING_OPTIONS)
             if (
-                isinstance(pending_opts, dict)
+                isinstance(pending_opts, Mapping)
                 and pending_opts.get(CONF_AUTH_MODE) in AUTH_MODES
             ):
                 requested_mode = pending_opts.get(CONF_AUTH_MODE)
@@ -224,6 +256,12 @@ class EbayConfigFlow(config_entry_oauth2_flow.AbstractOAuth2FlowHandler, domain=
                 requested_mode = (getattr(reauth_entry, "options", {}) or {}).get(
                     CONF_AUTH_MODE
                 ) or reauth_entry.data.get(CONF_AUTH_MODE)
+        if not granted_legacy and not granted_modern:
+            self._clear_pending_options_on_reauth_entry()
+            return self.async_abort(reason="insufficient_scopes")
+        if requested_mode == AUTH_MODE_MODERN_ONLY and not granted_modern:
+            self._clear_pending_options_on_reauth_entry()
+            return self.async_abort(reason="insufficient_scopes")
         if requested_mode == AUTH_MODE_MODERN_ONLY and granted_modern:
             effective_auth_mode = AUTH_MODE_MODERN_ONLY
         elif not granted_legacy and granted_modern:
@@ -258,6 +296,7 @@ class EbayConfigFlow(config_entry_oauth2_flow.AbstractOAuth2FlowHandler, domain=
                     account_identity.failure_reason,
                     entry_id,
                 )
+                self._clear_pending_options_on_reauth_entry()
                 return self.async_abort(reason="cannot_connect")
 
             if account_identity.identifier_type not in (
@@ -268,6 +307,7 @@ class EbayConfigFlow(config_entry_oauth2_flow.AbstractOAuth2FlowHandler, domain=
                     "Reauthorization aborted: newly authenticated account lacks durable identifier for entry_id=%s",
                     entry_id,
                 )
+                self._clear_pending_options_on_reauth_entry()
                 return self.async_abort(reason="account_unverifiable")
 
             existing_identity = get_entry_account_identity(entry)
@@ -282,6 +322,7 @@ class EbayConfigFlow(config_entry_oauth2_flow.AbstractOAuth2FlowHandler, domain=
                     "Reauthorization aborted: account mismatch detected for entry_id=%s",
                     entry_id,
                 )
+                self._clear_pending_options_on_reauth_entry()
                 return self.async_abort(reason="account_mismatch")
 
             if equiv != AccountEquivalence.SAME:
@@ -290,6 +331,7 @@ class EbayConfigFlow(config_entry_oauth2_flow.AbstractOAuth2FlowHandler, domain=
                     entry_id,
                     equiv,
                 )
+                self._clear_pending_options_on_reauth_entry()
                 return self.async_abort(reason="account_unverifiable")
 
             merged_identity = merge_verified_reauth_identity(
@@ -385,14 +427,18 @@ class EbayConfigFlow(config_entry_oauth2_flow.AbstractOAuth2FlowHandler, domain=
             initial_options[CONF_BROWSE_ENRICHMENT_ENABLED] = bool(
                 self._data[CONF_BROWSE_ENRICHMENT_ENABLED]
             )
+        if CONF_MODERN_CAPABILITIES in self._data:
+            caps = normalize_modern_capabilities(self._data[CONF_MODERN_CAPABILITIES])
+            if caps is not None:
+                initial_options[CONF_MODERN_CAPABILITIES] = caps
         return self.async_create_entry(
             title=title,
             data=entry_data,
             options=initial_options,
         )
 
-    def async_remove(self) -> None:
-        """Discard pending options when reauth is cancelled or fails."""
+    def _clear_pending_options_on_reauth_entry(self) -> None:
+        """Discard pending options from the reauth entry without touching credentials."""
         if self.source != config_entries.SOURCE_REAUTH:
             return
         try:
@@ -408,6 +454,10 @@ class EbayConfigFlow(config_entry_oauth2_flow.AbstractOAuth2FlowHandler, domain=
         }
         self.hass.config_entries.async_update_entry(entry, data=data)
 
+    def async_remove(self) -> None:
+        """Discard pending options when reauth is cancelled or fails."""
+        self._clear_pending_options_on_reauth_entry()
+
     def _finish_reauth(
         self,
         entry_data: dict[str, Any],
@@ -415,7 +465,7 @@ class EbayConfigFlow(config_entry_oauth2_flow.AbstractOAuth2FlowHandler, domain=
         *,
         effective_auth_mode: str | None = None,
     ) -> config_entries.ConfigFlowResult:
-        """Update the reauth entry, committing pending options and staged title when present."""
+        """Update the reauth entry, committing pending options and reconciling partial grants."""
         entry = self._get_reauth_entry()
         pending = entry.data.get(CONF_PENDING_OPTIONS)
         cleaned = {
@@ -426,6 +476,7 @@ class EbayConfigFlow(config_entry_oauth2_flow.AbstractOAuth2FlowHandler, domain=
                 CONF_PENDING_OPTIONS,
                 "manual_authorization",
                 CONF_BROWSE_ENRICHMENT_ENABLED,
+                CONF_MODERN_CAPABILITIES,
             )
         }
         raw_generation = entry.data.get(CONF_REAUTH_GENERATION)
@@ -438,19 +489,55 @@ class EbayConfigFlow(config_entry_oauth2_flow.AbstractOAuth2FlowHandler, domain=
         kwargs: dict[str, Any] = {"data": cleaned}
         if title is not None and title != getattr(entry, "title", None):
             kwargs["title"] = title
-        if isinstance(pending, dict):
-            committed = dict(pending)
-            if effective_auth_mode == AUTH_MODE_MODERN_ONLY:
+
+        granted_set = parse_scope_set(entry_data.get(CONF_OAUTH_SCOPES))
+        granted_caps = [
+            cap
+            for cap, scope in MODERN_CAPABILITY_SCOPES.items()
+            if scope in granted_set
+        ]
+        existing_opts = dict(getattr(entry, "options", {}) or {})
+        committed: dict[str, Any] | None = (
+            dict(pending) if isinstance(pending, Mapping) else None
+        )
+        if committed is None and (
+            effective_auth_mode in (AUTH_MODE_DUAL, AUTH_MODE_MODERN_ONLY)
+            or CONF_BROWSE_ENRICHMENT_ENABLED in self._data
+            or CONF_MODERN_CAPABILITIES in self._data
+        ):
+            committed = dict(existing_opts)
+
+        if committed is not None:
+            if CONF_BROWSE_ENRICHMENT_ENABLED in self._data:
+                committed[CONF_BROWSE_ENRICHMENT_ENABLED] = bool(
+                    self._data[CONF_BROWSE_ENRICHMENT_ENABLED]
+                )
+            if CONF_MODERN_CAPABILITIES in self._data:
+                adjusted_caps = normalize_modern_capabilities(
+                    self._data[CONF_MODERN_CAPABILITIES]
+                )
+                if adjusted_caps is not None:
+                    committed[CONF_MODERN_CAPABILITIES] = adjusted_caps
+            if effective_auth_mode in (AUTH_MODE_DUAL, AUTH_MODE_MODERN_ONLY):
                 committed[CONF_MODERN_API_ENABLED] = True
-                committed[CONF_AUTH_MODE] = AUTH_MODE_MODERN_ONLY
-            elif effective_auth_mode == AUTH_MODE_DUAL:
-                committed.setdefault(CONF_AUTH_MODE, AUTH_MODE_DUAL)
+                committed[CONF_AUTH_MODE] = effective_auth_mode
+                if granted_caps:
+                    req_caps = normalize_modern_capabilities(
+                        committed.get(CONF_MODERN_CAPABILITIES)
+                    )
+                    if req_caps is not None:
+                        reconciled = [c for c in req_caps if c in granted_caps]
+                        committed[CONF_MODERN_CAPABILITIES] = (
+                            reconciled if reconciled else granted_caps
+                        )
+                    else:
+                        committed[CONF_MODERN_CAPABILITIES] = granted_caps
+                if (
+                    effective_auth_mode == AUTH_MODE_MODERN_ONLY
+                    and CORE_SCOPE not in granted_set
+                ):
+                    committed[CONF_BROWSE_ENRICHMENT_ENABLED] = False
             kwargs["options"] = committed
-        elif effective_auth_mode == AUTH_MODE_MODERN_ONLY:
-            existing_opts = dict(getattr(entry, "options", {}) or {})
-            existing_opts[CONF_MODERN_API_ENABLED] = True
-            existing_opts[CONF_AUTH_MODE] = AUTH_MODE_MODERN_ONLY
-            kwargs["options"] = existing_opts
         return self.async_update_and_abort(entry, **kwargs)
 
     async def async_step_reauth(
@@ -459,16 +546,249 @@ class EbayConfigFlow(config_entry_oauth2_flow.AbstractOAuth2FlowHandler, domain=
         """Start reauthorization after token refresh fails."""
         return await self.async_step_reauth_confirm()
 
+    def _reauth_target_context(
+        self,
+    ) -> tuple[config_entries.ConfigEntry | None, dict[str, Any], str]:
+        """Return (entry, target_options, target_mode) for reauth prompts."""
+        try:
+            entry = self._get_reauth_entry()
+        except config_entries.UnknownEntry:
+            return None, dict(DEFAULT_OPTIONS), AUTH_MODE_LEGACY
+        pending = entry.data.get(CONF_PENDING_OPTIONS)
+        opts = (
+            {**DEFAULT_OPTIONS, **pending}
+            if isinstance(pending, Mapping)
+            else {**DEFAULT_OPTIONS, **dict(getattr(entry, "options", {}) or {})}
+        )
+        for key in (
+            CONF_AUTH_MODE,
+            CONF_MODERN_CAPABILITIES,
+            CONF_BROWSE_ENRICHMENT_ENABLED,
+        ):
+            if key in self._data:
+                opts[key] = self._data[key]
+        target_mode = self._data.get(CONF_AUTH_MODE) or infer_auth_mode(
+            entry.data.get(CONF_OAUTH_SCOPES), opts
+        )
+        return entry, opts, str(target_mode)
+
+    def _reauth_confirm_placeholders(self) -> dict[str, str]:
+        """Return non-secret placeholders describing what reauth will authorize."""
+        entry, opts, target_mode = self._reauth_target_context()
+        scopes = scopes_for_options(opts, auth_mode=target_mode)
+        short_scopes = [
+            "api_scope" if s == CORE_SCOPE else s.rsplit("/", 1)[-1]
+            for s in scopes.split()
+        ]
+        return {
+            "target_mode": _AUTH_MODE_LABELS.get(target_mode, target_mode),
+            "requested_scopes_summary": ", ".join(short_scopes) or "api_scope",
+            "environment": str(
+                (entry.data.get(CONF_ENVIRONMENT) if entry else None) or "production"
+            ),
+        }
+
     async def async_step_reauth_confirm(
         self, user_input: dict[str, Any] | None = None
     ) -> config_entries.ConfigFlowResult:
-        """Confirm before collecting credentials for reauth."""
+        """Confirm before reauthorizing, offering existing credential reuse."""
         if user_input is not None:
             self._oauth_mode = OAUTH_MODE_CALLBACK
             return await self.async_step_credentials()
+        entry, _, _ = self._reauth_target_context()
+        if entry is not None and _has_reusable_reauth_credentials(entry):
+            menu_options = [
+                "reauth_reuse_credentials",
+                "adjust_capabilities",
+                "credentials",
+            ]
+        else:
+            menu_options = ["credentials"]
         return self.async_show_menu(
             step_id="reauth_confirm",
-            menu_options=["credentials"],
+            menu_options=menu_options,
+            description_placeholders=self._reauth_confirm_placeholders(),
+        )
+
+    async def async_step_reauth_reuse_credentials(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        """Reauthorize immediately reusing stored app credentials from entry.data."""
+        entry, opts, target_mode = self._reauth_target_context()
+        if entry is None or not _has_reusable_reauth_credentials(entry):
+            return await self.async_step_credentials()
+
+        reusable_input = {
+            CONF_ENVIRONMENT: entry.data[CONF_ENVIRONMENT],
+            CONF_CLIENT_ID: entry.data[CONF_CLIENT_ID],
+            CONF_CLIENT_SECRET: entry.data[CONF_CLIENT_SECRET],
+            CONF_RUNAME: entry.data[CONF_RUNAME],
+            CONF_SITE_ID: entry.data[CONF_SITE_ID],
+            CONF_AUTH_MODE: target_mode,
+            CONF_BROWSE_ENRICHMENT_ENABLED: bool(
+                opts.get(CONF_BROWSE_ENRICHMENT_ENABLED, False)
+            ),
+        }
+        normalized, errors = _normalize_credentials(reusable_input)
+        if errors:
+            return await self.async_step_credentials()
+        if CONF_MODERN_CAPABILITIES in self._data:
+            normalized[CONF_MODERN_CAPABILITIES] = self._data[CONF_MODERN_CAPABILITIES]
+        elif CONF_MODERN_CAPABILITIES in opts:
+            normalized[CONF_MODERN_CAPABILITIES] = opts[CONF_MODERN_CAPABILITIES]
+        self._data = normalized
+
+        entry_unique_id = getattr(entry, "unique_id", None)
+        if entry_unique_id:
+            await self.async_set_unique_id(entry_unique_id)
+            self._abort_if_unique_id_mismatch(reason="wrong_account")
+
+        self._requested_scopes = self._scopes_for_authorization()
+        self.flow_impl = EbayOAuth2Implementation(
+            self.hass, self._data, scope=self._requested_scopes
+        )
+        if self._oauth_mode == OAUTH_MODE_MANUAL:
+            self._consent_url = build_consent_url(
+                self._data[CONF_ENVIRONMENT],
+                self._data[CONF_CLIENT_ID],
+                self._data[CONF_RUNAME],
+                self._state,
+                scope=self._requested_scopes,
+            )
+            return await self.async_step_manual()
+        return await self.async_step_auth()
+
+    async def async_step_adjust_capabilities(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        """Allow choosing or narrowing modern capabilities for safe consent retry."""
+        entry, opts, target_mode = self._reauth_target_context()
+        errors: dict[str, str] = {}
+        if self._retry_error:
+            errors["base"] = self._retry_error
+
+        if user_input is not None:
+            errors = {}
+            self._retry_error = None
+            raw_mode = (
+                str(user_input.get(CONF_AUTH_MODE) or target_mode or AUTH_MODE_LEGACY)
+                .strip()
+                .lower()
+            )
+            caps = normalize_modern_capabilities(
+                user_input.get(CONF_MODERN_CAPABILITIES)
+            )
+            if caps is None:
+                caps = list(ALL_MODERN_CAPABILITIES)
+            browse_enabled = bool(
+                user_input.get(
+                    CONF_BROWSE_ENRICHMENT_ENABLED,
+                    opts.get(CONF_BROWSE_ENRICHMENT_ENABLED, False),
+                )
+            )
+            if user_input.get("manual_authorization") is not None:
+                self._oauth_mode = (
+                    OAUTH_MODE_MANUAL
+                    if user_input["manual_authorization"]
+                    else OAUTH_MODE_CALLBACK
+                )
+            if raw_mode not in AUTH_MODES:
+                errors[CONF_AUTH_MODE] = "invalid_auth_mode"
+            elif (
+                raw_mode == AUTH_MODE_MODERN_ONLY
+                and not caps
+                and (
+                    bool(opts.get(CONF_BUYING_ENABLED, True))
+                    or bool(opts.get(CONF_SELLING_ENABLED, True))
+                )
+            ):
+                errors[CONF_MODERN_CAPABILITIES] = "modern_capabilities_required"
+
+            if not errors:
+                self._data[CONF_AUTH_MODE] = raw_mode
+                self._data[CONF_MODERN_CAPABILITIES] = caps
+                self._data[CONF_BROWSE_ENRICHMENT_ENABLED] = browse_enabled
+                if self.source == config_entries.SOURCE_REAUTH and entry is not None:
+                    pending = dict(
+                        entry.data.get(CONF_PENDING_OPTIONS)
+                        if isinstance(entry.data.get(CONF_PENDING_OPTIONS), Mapping)
+                        else opts
+                    )
+                    pending[CONF_AUTH_MODE] = raw_mode
+                    pending[CONF_MODERN_API_ENABLED] = raw_mode != AUTH_MODE_LEGACY
+                    pending[CONF_MODERN_CAPABILITIES] = caps
+                    pending[CONF_BROWSE_ENRICHMENT_ENABLED] = browse_enabled
+                    updated_data = dict(entry.data)
+                    updated_data[CONF_PENDING_OPTIONS] = pending
+                    self.hass.config_entries.async_update_entry(
+                        entry, data=updated_data
+                    )
+                    if _has_reusable_reauth_credentials(entry):
+                        return await self.async_step_reauth_reuse_credentials()
+                if all(
+                    self._data.get(k)
+                    for k in (
+                        CONF_ENVIRONMENT,
+                        CONF_CLIENT_ID,
+                        CONF_CLIENT_SECRET,
+                        CONF_RUNAME,
+                    )
+                ):
+                    self._requested_scopes = self._scopes_for_authorization()
+                    self.flow_impl = EbayOAuth2Implementation(
+                        self.hass, self._data, scope=self._requested_scopes
+                    )
+                    if self._oauth_mode == OAUTH_MODE_MANUAL:
+                        self._consent_url = build_consent_url(
+                            self._data[CONF_ENVIRONMENT],
+                            self._data[CONF_CLIENT_ID],
+                            self._data[CONF_RUNAME],
+                            self._state,
+                            scope=self._requested_scopes,
+                        )
+                        return await self.async_step_manual()
+                    return await self.async_step_auth()
+                return await self.async_step_credentials()
+            form_mode = raw_mode
+            form_caps = caps
+            form_browse = browse_enabled
+        else:
+            form_mode = target_mode if target_mode in AUTH_MODES else AUTH_MODE_DUAL
+            caps = normalize_modern_capabilities(opts.get(CONF_MODERN_CAPABILITIES))
+            form_caps = caps if caps is not None else list(ALL_MODERN_CAPABILITIES)
+            form_browse = bool(opts.get(CONF_BROWSE_ENRICHMENT_ENABLED, False))
+
+        schema = vol.Schema(
+            {
+                vol.Required(
+                    CONF_AUTH_MODE, default=form_mode
+                ): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=_auth_mode_select_options(),
+                        mode=selector.SelectSelectorMode.DROPDOWN,
+                    )
+                ),
+                vol.Optional(
+                    CONF_MODERN_CAPABILITIES, default=form_caps
+                ): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=_modern_capability_select_options(),
+                        multiple=True,
+                        mode=selector.SelectSelectorMode.DROPDOWN,
+                    )
+                ),
+                vol.Optional(CONF_BROWSE_ENRICHMENT_ENABLED, default=form_browse): bool,
+                vol.Optional(
+                    "manual_authorization",
+                    default=self._oauth_mode == OAUTH_MODE_MANUAL,
+                ): bool,
+            }
+        )
+        return self.async_show_form(
+            step_id="adjust_capabilities",
+            data_schema=schema,
+            errors=errors,
+            description_placeholders=self._reauth_confirm_placeholders(),
         )
 
     async def async_step_manual(
@@ -542,20 +862,6 @@ class EbayConfigFlow(config_entry_oauth2_flow.AbstractOAuth2FlowHandler, domain=
                 )
             )
 
-        auth_mode_options = [
-            selector.SelectOptionDict(
-                value=AUTH_MODE_LEGACY,
-                label="Legacy Trading XML (compatible)",
-            ),
-            selector.SelectOptionDict(
-                value=AUTH_MODE_DUAL,
-                label="Transitional dual (Modern + Trading XML fallback)",
-            ),
-            selector.SelectOptionDict(
-                value=AUTH_MODE_MODERN_ONLY,
-                label="Modern-only (GraphQL & REST, zero Trading XML)",
-            ),
-        ]
         default_auth_mode = str(defaults.get(CONF_AUTH_MODE) or AUTH_MODE_LEGACY)
         if default_auth_mode not in AUTH_MODES:
             default_auth_mode = AUTH_MODE_LEGACY
@@ -591,7 +897,7 @@ class EbayConfigFlow(config_entry_oauth2_flow.AbstractOAuth2FlowHandler, domain=
                     default=default_auth_mode,
                 ): selector.SelectSelector(
                     selector.SelectSelectorConfig(
-                        options=auth_mode_options,
+                        options=_auth_mode_select_options(),
                         mode=selector.SelectSelectorMode.DROPDOWN,
                     )
                 ),
@@ -626,7 +932,7 @@ class EbayConfigFlow(config_entry_oauth2_flow.AbstractOAuth2FlowHandler, domain=
         pending = entry.data.get(CONF_PENDING_OPTIONS)
         opts = (
             {**DEFAULT_OPTIONS, **pending}
-            if isinstance(pending, dict)
+            if isinstance(pending, Mapping)
             else {**DEFAULT_OPTIONS, **dict(getattr(entry, "options", {}) or {})}
         )
         defaults[CONF_AUTH_MODE] = infer_auth_mode(
@@ -647,10 +953,12 @@ class EbayConfigFlow(config_entry_oauth2_flow.AbstractOAuth2FlowHandler, domain=
                 options[CONF_BROWSE_ENRICHMENT_ENABLED] = bool(
                     self._data[CONF_BROWSE_ENRICHMENT_ENABLED]
                 )
+            if CONF_MODERN_CAPABILITIES in self._data:
+                options[CONF_MODERN_CAPABILITIES] = self._data[CONF_MODERN_CAPABILITIES]
             return scopes_for_options(options, auth_mode=mode)
         entry = self._get_reauth_entry()
         pending = entry.data.get(CONF_PENDING_OPTIONS)
-        if isinstance(pending, dict):
+        if isinstance(pending, Mapping):
             options = {**DEFAULT_OPTIONS, **pending}
         else:
             options = {**DEFAULT_OPTIONS, **dict(getattr(entry, "options", {}) or {})}
@@ -658,6 +966,8 @@ class EbayConfigFlow(config_entry_oauth2_flow.AbstractOAuth2FlowHandler, domain=
             options[CONF_BROWSE_ENRICHMENT_ENABLED] = bool(
                 self._data[CONF_BROWSE_ENRICHMENT_ENABLED]
             )
+        if CONF_MODERN_CAPABILITIES in self._data:
+            options[CONF_MODERN_CAPABILITIES] = self._data[CONF_MODERN_CAPABILITIES]
         mode = requested_mode or infer_auth_mode(
             entry.data.get(CONF_OAUTH_SCOPES), options
         )
@@ -670,6 +980,23 @@ class EbayConfigFlow(config_entry_oauth2_flow.AbstractOAuth2FlowHandler, domain=
     ) -> config_entries.OptionsFlow:
         """Return options flow."""
         return EbayOptionsFlow(config_entry)
+
+
+def _has_reusable_reauth_credentials(entry: Any) -> bool:
+    """Return True when entry.data holds complete valid app credentials for reauth."""
+    data = getattr(entry, "data", None)
+    if not isinstance(data, Mapping):
+        return False
+    _, errors = _normalize_credentials(
+        {
+            CONF_ENVIRONMENT: data.get(CONF_ENVIRONMENT),
+            CONF_CLIENT_ID: data.get(CONF_CLIENT_ID),
+            CONF_CLIENT_SECRET: data.get(CONF_CLIENT_SECRET),
+            CONF_RUNAME: data.get(CONF_RUNAME),
+            CONF_SITE_ID: data.get(CONF_SITE_ID),
+        }
+    )
+    return not errors
 
 
 def _has_disallowed_identifier_chars(val: str) -> bool:

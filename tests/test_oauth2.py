@@ -832,7 +832,11 @@ def test_reauth_bypasses_introductory_guidance_and_preserves_keys(
     result_confirm = asyncio.run(flow.async_step_reauth_confirm())
     assert result_confirm["type"] == "menu"
     assert result_confirm["step_id"] == "reauth_confirm"
-    assert result_confirm["menu_options"] == ["credentials"]
+    assert result_confirm["menu_options"] == [
+        "reauth_reuse_credentials",
+        "adjust_capabilities",
+        "credentials",
+    ]
 
     # Confirming reauth leads directly to credentials without showing user or redirect_guidance
     result_creds = asyncio.run(flow.async_step_reauth_confirm({}))
@@ -1366,7 +1370,11 @@ def test_reauth_confirm_credentials_form_serializes_and_validates(
     confirm = asyncio.run(flow.async_step_reauth(entry.data))
     assert confirm["type"] == "menu"
     assert confirm["step_id"] == "reauth_confirm"
-    assert confirm["menu_options"] == ["credentials"]
+    assert confirm["menu_options"] == [
+        "reauth_reuse_credentials",
+        "adjust_capabilities",
+        "credentials",
+    ]
 
     credentials = asyncio.run(flow.async_step_reauth_confirm({}))
     assert credentials["type"] == "form"

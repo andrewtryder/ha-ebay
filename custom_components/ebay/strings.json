@@ -65,12 +65,32 @@
       },
       "reauth_confirm": {
         "title": "Reauthorize eBay",
-        "description": "Continue to re-enter the Cert ID / Client secret and authorize again with the regular eBay account you want Home Assistant to monitor. This is required when the refresh token was rejected or when newly enabled features need additional eBay OAuth scopes.",
+        "description": "Reauthorize your {environment} eBay account for **{target_mode}**.\n\nRequested scopes: `{requested_scopes_summary}`.\n\nYou can reuse your existing application credentials immediately, adjust modern capabilities (for example, excluding unsupported scopes), or re-enter your App ID, Cert ID, and RuName.",
         "menu_options": {
+          "reauth_reuse_credentials": "Authorize using existing credentials",
+          "adjust_capabilities": "Adjust authorization mode or capabilities",
           "credentials": "Continue to credentials"
         },
         "menu_option_descriptions": {
-          "credentials": "Enter credentials and re-authenticate."
+          "reauth_reuse_credentials": "Reuse your stored App ID, Cert ID, and RuName and proceed directly to eBay OAuth consent.",
+          "adjust_capabilities": "Choose Compatibility mode, Modern API upgrade, or Modern APIs only, or exclude unsupported capabilities before authorizing.",
+          "credentials": "Re-enter credentials and re-authenticate."
+        }
+      },
+      "adjust_capabilities": {
+        "title": "Adjust eBay API authorization",
+        "description": "Choose your authorization mode and modern capabilities for {environment}. If eBay rejects a requested scope because your developer application is not yet entitled to it, uncheck that capability and try again without losing your existing setup.",
+        "data": {
+          "auth_mode": "API authorization mode",
+          "modern_capabilities": "Modern GraphQL capabilities",
+          "browse_enrichment_enabled": "Keep api_scope for REST Browse titles/images (zero Trading XML)",
+          "manual_authorization": "Manual authorization (advanced fallback)"
+        },
+        "data_description": {
+          "auth_mode": "Compatibility mode uses Trading XML; Modern API upgrade uses modern APIs with Trading XML fallback; Modern APIs only disables Trading XML completely.",
+          "modern_capabilities": "Uncheck capabilities your eBay developer keyset does not yet support (for example, buyer watchlist or bidding if eBay has not enabled those scopes).",
+          "browse_enrichment_enabled": "Optional in Modern APIs only mode: keeps the base api_scope solely for REST Browse item titles and images while blocking all Trading XML calls.",
+          "manual_authorization": "Enable only if your Home Assistant instance cannot receive automatic browser OAuth redirects."
         }
       },
       "oauth": {
@@ -106,7 +126,9 @@
       "invalid_runame_url": "RuName must be the eBay-generated redirect name, not a callback URL.",
       "invalid_site_id": "Select a supported eBay marketplace.",
       "invalid_state": "The callback URL state does not match this setup session.",
-      "required": "This field is required."
+      "modern_capabilities_required": "Select at least one modern capability when using Modern APIs only.",
+      "required": "This field is required.",
+      "unsupported_scope_retry": "eBay rejected one or more requested scopes or denied consent. Uncheck any unsupported capability below (such as buyer watchlist/bidding) and retry authorization."
     },
     "abort": {
       "account_ambiguous": "Cannot verify whether this eBay account is already configured. A durable account identifier was not available for comparison.",
@@ -114,6 +136,7 @@
       "account_unverifiable": "Could not verify the authenticated eBay account identity.",
       "already_configured": "An eBay integration entry is already configured with these credentials.",
       "cannot_connect": "Could not connect to eBay or verify the authenticated account.",
+      "insufficient_scopes": "The granted eBay OAuth scopes are insufficient for the requested mode. Your existing credentials and configuration were preserved.",
       "oauth_failed": "Could not authorize with eBay.",
       "oauth_timeout": "Timed out while authorizing with eBay.",
       "oauth_unauthorized": "eBay rejected the OAuth credentials. Confirm your App ID, Cert ID, and RuName belong to the selected environment.",
@@ -126,6 +149,7 @@
       "init": {
         "title": "eBay options",
         "menu_options": {
+          "api_authorization": "API authorization & modern upgrade",
           "general": "General",
           "buying_alerts": "Buying and alerts",
           "selling": "Selling",
@@ -135,6 +159,7 @@
           "save": "Save"
         },
         "menu_option_descriptions": {
+          "api_authorization": "Upgrade to modern eBay GraphQL/REST APIs, inspect granted scopes, or switch authorization mode.",
           "general": "Poll interval used as the base refresh cadence.",
           "buying_alerts": "Watchlist, bidding, ending-soon timing, and price-drop alerts.",
           "selling": "Active listings and optional Sell Analytics views.",
@@ -142,6 +167,20 @@
           "entities": "How many per-item entities Home Assistant creates.",
           "diagnostics": "Where to find diagnostic entities, Repairs, and refresh behavior.",
           "save": "Apply all section changes. May start reauthorization if new scopes are needed."
+        }
+      },
+      "api_authorization": {
+        "title": "API authorization & modern upgrade",
+        "description": "Current mode: **{current_mode}**\nTarget mode: **{target_mode}**\nGranted scopes: `{granted_scopes_summary}`\nDenied capabilities: `{denied_capabilities_summary}`\n\nExisting v1.3.0 setups continue working in Compatibility mode without reauthorization. Choosing Modern API upgrade or Modern APIs only requests the selected modern scopes in one consent flow when you choose Save, reusing your existing application credentials. {missing_scope_note}",
+        "data": {
+          "auth_mode": "API authorization mode",
+          "modern_capabilities": "Modern GraphQL capabilities",
+          "browse_enrichment_enabled": "Enrich buyer listings via Browse REST (uses api_scope without XML)"
+        },
+        "data_description": {
+          "auth_mode": "Choose Compatibility mode (Legacy Trading XML), Modern API upgrade (Modern APIs + Trading XML fallback), or Modern APIs only (GraphQL & REST, zero Trading XML).",
+          "modern_capabilities": "Select which modern GraphQL capabilities to request and enable. If your developer keyset lacks buyer scopes, keep only seller capabilities selected.",
+          "browse_enrichment_enabled": "When using Modern APIs only, optionally retain api_scope solely for REST Browse item titles and images while keeping Trading XML disabled."
         }
       },
       "general": {
@@ -279,8 +318,9 @@
     "error": {
       "invalid": "Enter a valid nonnegative number.",
       "invalid_auth_mode": "Select a supported API authorization mode.",
-      "legacy_mode_conflicts_with_modern_api": "Legacy Trading XML mode cannot be combined with 'Prefer modern eBay APIs'. Switch authorization mode to Transitional dual or Modern-only.",
-      "modern_only_requires_modern_api": "Modern-only authorization requires 'Prefer modern eBay APIs' to remain enabled.",
+      "legacy_mode_conflicts_with_modern_api": "Compatibility mode cannot be combined with 'Prefer modern eBay APIs'. Switch authorization mode to Modern API upgrade or Modern APIs only.",
+      "modern_capabilities_required": "Select at least one modern capability when using Modern APIs only.",
+      "modern_only_requires_modern_api": "Modern APIs only authorization requires 'Prefer modern eBay APIs' to remain enabled.",
       "required": "This field is required.",
       "invalid_price_target": "Enter a nonnegative amount and a currency code for a pinned item.",
       "duplicate_price_target": "Each pinned item ID may appear only once in price targets.",
