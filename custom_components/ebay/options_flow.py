@@ -20,6 +20,7 @@ from .const import (
     CONF_FINANCES_ENABLED,
     CONF_FULFILLMENT_ENABLED,
     CONF_MESSAGES_ENABLED,
+    CONF_MODERN_API_ENABLED,
     CONF_OAUTH_SCOPES,
     CONF_PENDING_OPTIONS,
     CONF_PER_ITEM_CAP,
@@ -132,6 +133,9 @@ class EbayOptionsFlow(config_entries.OptionsFlow):
         return self.async_show_form(
             step_id="general",
             data_schema=_schema_general(draft),
+            description_placeholders={
+                "missing_scope_note": self._missing_scope_note(CONF_MODERN_API_ENABLED),
+            },
         )
 
     async def async_step_buying_alerts(
@@ -437,6 +441,10 @@ def _schema_general(options: dict[str, Any]) -> vol.Schema:
             vol.Required(
                 CONF_POLL_INTERVAL, default=options[CONF_POLL_INTERVAL]
             ): vol.All(vol.Coerce(int), vol.Range(min=5, max=1440)),
+            vol.Optional(
+                CONF_MODERN_API_ENABLED,
+                default=bool(options.get(CONF_MODERN_API_ENABLED, False)),
+            ): bool,
         }
     )
 

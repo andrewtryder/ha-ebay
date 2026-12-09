@@ -141,12 +141,14 @@
       },
       "general": {
         "title": "General",
-        "description": "Buying, selling, and active orders refresh on this poll interval. Messages refresh less often; feedback and analytics hourly; seller standards daily.",
+        "description": "Buying, selling, and active orders refresh on this poll interval. Messages refresh less often; feedback and analytics hourly; seller standards daily. {missing_scope_note}",
         "data": {
-          "poll_interval": "Poll interval in minutes"
+          "poll_interval": "Poll interval in minutes",
+          "modern_api_enabled": "Prefer modern eBay APIs (GraphQL / Identity)"
         },
         "data_description": {
-          "poll_interval": "Base refresh cadence (5–1440 minutes). Slower sections such as feedback, analytics, and seller standards refresh on longer fixed schedules."
+          "poll_interval": "Base refresh cadence (5–1440 minutes). Slower sections such as feedback, analytics, and seller standards refresh on longer fixed schedules.",
+          "modern_api_enabled": "Optional read-only upgrade: requests modern GraphQL and Identity scopes on save and uses modern APIs where entitled, with automatic Trading XML fallback if needed."
         }
       },
       "buying_alerts": {
@@ -204,13 +206,13 @@
       },
       "selling": {
         "title": "Selling",
-        "description": "Active listing telemetry from the Trading API. {missing_scope_note}",
+        "description": "Active listing telemetry (uses modern GraphQL APIs when authorized, with Trading API fallback). {missing_scope_note}",
         "data": {
           "selling_enabled": "Enable selling data",
           "analytics_enabled": "Enable Sell Analytics 30-day views"
         },
         "data_description": {
-          "selling_enabled": "Fetches active listings, sold/unsold classification, Trading views, and best offers. Disable to stop selling API calls and related entities.",
+          "selling_enabled": "Fetches active listings, sold/unsold classification, listing views (when supported), and best offers. Disable to stop selling API calls and related entities.",
           "analytics_enabled": "Requires Selling (active listing IDs). Adds 30-day Sell Analytics views and may require OAuth reauthorization for the Sell Analytics scope."
         }
       },

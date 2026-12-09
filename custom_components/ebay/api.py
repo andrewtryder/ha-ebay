@@ -9,6 +9,7 @@ from typing import Any
 
 import aiohttp
 
+from .clients.capabilities import ApiCapabilityCache
 from .clients.endpoints import endpoints_for
 from .clients.errors import (
     EbayApiError,
@@ -18,10 +19,10 @@ from .clients.errors import (
     EbayParseError,
     EbayPartialFailure,
 )
-from .clients.graphql import GraphQLClientMixin
+from .clients.graphql import GraphQLClientMixin, ListingQuery
 from .clients.http import RestClientMixin
 from .clients.rest_apis import RestApisClientMixin
-from .clients.scopes import parse_scope_set
+from .clients.scopes import MODERN_READ_SCOPES, parse_scope_set
 from .clients.trading import TradingClientMixin
 from .const import (
     CONF_ACCOUNT_PRIVILEGES_ENABLED,
@@ -97,6 +98,28 @@ class EbayApiClient(
         self._rate_limit_tracker = rate_limit_tracker
         self._retry_policy = retry_policy
         self._last_retry_count = 0
+        self._capability_cache = ApiCapabilityCache()
+        self._metadata_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+
+    def get_modern_api_diagnostics(self) -> dict[str, Any]:
+        """Return sanitized modern GraphQL/REST capability and cooldown diagnostics."""
+        tracker = self.rate_limit_tracker
+        graphql_cooldowns: dict[str, float] = {}
+        for op in ListingQuery:
+            family = f"graphql:{self.environment}:{op.value}"
+            remaining = tracker.cooldown_remaining(family, self.client_id)
+            if remaining > 0.0:
+                graphql_cooldowns[op.value] = round(remaining, 1)
+        granted = getattr(self, "_granted_scopes", set()) or set()
+        return {
+            "active_providers": dict(self.capability_cache.last_provider_by_section),
+            "denied_operations": self.capability_cache.denied_operations(),
+            "fallback_reasons": dict(self.capability_cache.fallback_reasons),
+            "graphql_cooldowns_seconds": graphql_cooldowns,
+            "granted_modern_scopes": sorted(
+                scope for scope in MODERN_READ_SCOPES if scope in granted
+            ),
+        }
 
     async def async_fetch_data(
         self,
@@ -110,6 +133,7 @@ class EbayApiClient(
         messages_enabled: bool = False,
         account_privileges_enabled: bool = False,
         finances_enabled: bool = False,
+        modern_api_enabled: bool = False,
         ending_soon_threshold_seconds: int,
         granted_scopes: str | None = None,
         sections: set[str] | None = None,
@@ -148,6 +172,7 @@ class EbayApiClient(
             messages_enabled=messages_enabled,
             account_privileges_enabled=account_privileges_enabled,
             finances_enabled=finances_enabled,
+            modern_api_enabled=modern_api_enabled,
             ending_soon_threshold_seconds=ending_soon_threshold_seconds,
             granted_scopes=granted_scopes,
         )

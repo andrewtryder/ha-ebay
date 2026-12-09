@@ -34,6 +34,7 @@ from .const import (
     CONF_FINANCES_ENABLED,
     CONF_FULFILLMENT_ENABLED,
     CONF_MESSAGES_ENABLED,
+    CONF_MODERN_API_ENABLED,
     CONF_OAUTH_SCOPES,
     CONF_PER_ITEM_CAP,
     CONF_PINNED_ITEM_IDS,
@@ -394,21 +395,24 @@ class EbayDataUpdateCoordinator(EbayEventMixin, DataUpdateCoordinator[dict[str, 
             # No section attempts this tick — do not advance repair streaks.
             return self.data
         try:
-            payload = await self.api.async_fetch_data(
-                buying_enabled=buying_enabled,
-                selling_enabled=selling_enabled,
-                analytics_enabled=analytics_enabled,
-                fulfillment_enabled=fulfillment_enabled,
-                seller_standards_enabled=seller_standards_enabled,
-                feedback_enabled=feedback_enabled,
-                messages_enabled=messages_enabled,
-                account_privileges_enabled=account_privileges_enabled,
-                finances_enabled=finances_enabled,
-                ending_soon_threshold_seconds=self.ending_soon_threshold_seconds,
-                granted_scopes=self.entry.data.get(CONF_OAUTH_SCOPES),
-                sections=due_sections,
-                previous=self.data,
-            )
+            fetch_kwargs: dict[str, Any] = {
+                "buying_enabled": buying_enabled,
+                "selling_enabled": selling_enabled,
+                "analytics_enabled": analytics_enabled,
+                "fulfillment_enabled": fulfillment_enabled,
+                "seller_standards_enabled": seller_standards_enabled,
+                "feedback_enabled": feedback_enabled,
+                "messages_enabled": messages_enabled,
+                "account_privileges_enabled": account_privileges_enabled,
+                "finances_enabled": finances_enabled,
+                "ending_soon_threshold_seconds": self.ending_soon_threshold_seconds,
+                "granted_scopes": self.entry.data.get(CONF_OAUTH_SCOPES),
+                "sections": due_sections,
+                "previous": self.data,
+            }
+            if self.options.get(CONF_MODERN_API_ENABLED, False):
+                fetch_kwargs["modern_api_enabled"] = True
+            payload = await self.api.async_fetch_data(**fetch_kwargs)
         except EbayAuthError as exc:
             self._record_refresh_attempt(
                 start=start,
@@ -779,6 +783,8 @@ def _baseline_payload(
     the current values so change events are not repeated on the next poll.
     """
     baseline = dict(current)
+    if "section_providers" in current:
+        baseline["section_providers"] = dict(current.get("section_providers") or {})
     if previous is None:
         return baseline
     truncated = current.get("truncated_collections") or {}

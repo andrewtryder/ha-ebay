@@ -16,17 +16,33 @@ import aiohttp
 from .clients.errors import (
     EbayAuthError,
     EbayError,
+    EbayGraphQLPermissionError,
     EbayPartialFailure,
     merge_partial_failure_details,
 )
-from .clients.scopes import missing_scopes_for_options
+from .clients.graphql import ListingQuery
+from .clients.scopes import (
+    CORE_SCOPE,
+    SCOPE_BUY_AUCTION_READ,
+    SCOPE_BUY_WATCHLIST_READ,
+    SCOPE_FULFILLMENT_READONLY,
+    SCOPE_SELL_COMMITMENT_READ,
+    SCOPE_SELL_LISTING_READ,
+    SCOPE_SELL_OFFER_READ,
+    SCOPE_SELL_ORDER_READ,
+    has_modern_core_scopes,
+    missing_scopes_for_options,
+    parse_scope_set,
+)
 from .const import (
     CONF_ACCOUNT_PRIVILEGES_ENABLED,
     CONF_ANALYTICS_ENABLED,
+    CONF_BUYING_ENABLED,
     CONF_FEEDBACK_ENABLED,
     CONF_FINANCES_ENABLED,
     CONF_FULFILLMENT_ENABLED,
     CONF_MESSAGES_ENABLED,
+    CONF_MODERN_API_ENABLED,
     CONF_SELLER_STANDARDS_ENABLED,
     CONF_SELLING_ENABLED,
     SECTION_ACCOUNT_PRIVILEGES,
@@ -138,6 +154,7 @@ def _payload_shell(previous: dict[str, Any] | None) -> dict[str, Any]:
             "section_last_attempt": {},
             "section_last_success": {},
             "sold_unsold_last_fetched": None,
+            "section_providers": {},
         }
     section_last_fetched = _parse_section_dt_map(previous.get("section_last_fetched"))
     section_last_attempt = _parse_section_dt_map(previous.get("section_last_attempt"))
@@ -169,6 +186,7 @@ def _payload_shell(previous: dict[str, Any] | None) -> dict[str, Any]:
         "section_last_success": section_last_success,
         "sold_unsold_last_fetched": previous.get("sold_unsold_last_fetched")
         or (previous.get("summary") or {}).get("sold_unsold_last_fetched"),
+        "section_providers": dict(previous.get("section_providers") or {}),
     }
 
 
@@ -262,6 +280,7 @@ class SectionFetchMixin:
         messages_enabled: bool = False,
         account_privileges_enabled: bool = False,
         finances_enabled: bool = False,
+        modern_api_enabled: bool = False,
         ending_soon_threshold_seconds: int,
         granted_scopes: str | None = None,
     ) -> dict[str, Any]:
@@ -315,7 +334,8 @@ class SectionFetchMixin:
             for key in TRUNCATED_KEYS_BY_SECTION.get(section, ()):
                 truncated_collections[key] = False
 
-        feature_options = {
+        feature_options: dict[str, Any] = {
+            CONF_BUYING_ENABLED: buying_enabled,
             CONF_SELLING_ENABLED: selling_enabled,
             CONF_ANALYTICS_ENABLED: analytics_enabled,
             CONF_FULFILLMENT_ENABLED: fulfillment_enabled,
@@ -325,8 +345,45 @@ class SectionFetchMixin:
             CONF_ACCOUNT_PRIVILEGES_ENABLED: account_privileges_enabled,
             CONF_FINANCES_ENABLED: finances_enabled,
         }
+        if modern_api_enabled:
+            feature_options[CONF_MODERN_API_ENABLED] = True
         missing_by_feature = missing_scopes_for_options(granted_scopes, feature_options)
         missing_scope_features = sorted(missing_by_feature)
+
+        granted_set = (
+            parse_scope_set(granted_scopes)
+            if granted_scopes is not None
+            else set(getattr(self, "_granted_scopes", set()) or set())
+        )
+        if granted_scopes is not None:
+            self._granted_scopes = set(granted_set)
+        # Modern-only mode is active when the grant carries modern identity + read
+        # scopes without the legacy core Trading scope. Legacy unit tests that
+        # omit scopes or pass only an unrelated optional scope keep XML fallback.
+        is_modern_only = (CORE_SCOPE not in granted_set) and has_modern_core_scopes(
+            granted_set
+        )
+        has_legacy_xml = not is_modern_only
+        capability_cache = getattr(self, "capability_cache", None)
+        section_providers = dict(base.get("section_providers") or {})
+        env_name = getattr(self, "environment", "")
+
+        def _can_use_modern(
+            operation: str,
+            required_scopes: tuple[str, ...],
+            *,
+            require_all: bool = True,
+        ) -> bool:
+            if capability_cache is not None:
+                return capability_cache.can_use_modern(
+                    operation,
+                    granted_scopes=granted_set,
+                    site_id=self.site_id,
+                    required_scopes=required_scopes,
+                    environment=env_name,
+                    require_all=require_all,
+                )
+            return bool(granted_set) and all(s in granted_set for s in required_scopes)
 
         trading_sections = SECTION_BUYING in sections or SECTION_SELLING in sections
         if trading_sections:
@@ -343,16 +400,99 @@ class SectionFetchMixin:
         )
 
         if SECTION_BUYING in sections and buying_enabled:
-            (
-                fetched_watched,
-                fetched_bidding,
-                watched_truncated,
-                bidding_truncated,
-            ) = await self._fetch_buying_pages()
+            want_modern_watched = _can_use_modern(
+                ListingQuery.USER_WATCH_LIST.value, (SCOPE_BUY_WATCHLIST_READ,)
+            )
+            want_modern_bidding = _can_use_modern(
+                ListingQuery.USER_BIDDING_ACTIVITY.value, (SCOPE_BUY_AUCTION_READ,)
+            )
+            fetched_watched: dict[str, dict[str, Any]] = {}
+            fetched_bidding: dict[str, dict[str, Any]] = {}
+            watched_truncated = False
+            bidding_truncated = False
+            need_xml_watched = False
+            need_xml_bidding = False
+
+            if not want_modern_watched and not want_modern_bidding:
+                if has_legacy_xml:
+                    (
+                        fetched_watched,
+                        fetched_bidding,
+                        watched_truncated,
+                        bidding_truncated,
+                    ) = await self._fetch_buying_pages()
+                    section_providers["watched"] = "trading_xml"
+                    section_providers["bidding"] = "trading_xml"
+                else:
+                    watched_truncated = True
+                    bidding_truncated = True
+                    partial_failures.append("buying_missing_scope")
+                    section_providers["watched"] = "unavailable"
+                    section_providers["bidding"] = "unavailable"
+            else:
+                if want_modern_watched:
+                    try:
+                        (
+                            fetched_watched,
+                            watched_truncated,
+                        ) = await self.async_fetch_modern_watchlist()
+                        section_providers["watched"] = "graphql"
+                    except EbayGraphQLPermissionError:
+                        if capability_cache is not None:
+                            capability_cache.fallback_reasons["watched"] = (
+                                "permission_denied"
+                            )
+                        if not has_legacy_xml:
+                            raise
+                        need_xml_watched = True
+                elif has_legacy_xml:
+                    need_xml_watched = True
+                else:
+                    watched_truncated = True
+                    section_providers["watched"] = "unavailable"
+
+                if want_modern_bidding:
+                    try:
+                        (
+                            fetched_bidding,
+                            bidding_truncated,
+                        ) = await self.async_fetch_modern_bidding()
+                        section_providers["bidding"] = "graphql"
+                    except EbayGraphQLPermissionError:
+                        if capability_cache is not None:
+                            capability_cache.fallback_reasons["bidding"] = (
+                                "permission_denied"
+                            )
+                        if not has_legacy_xml:
+                            raise
+                        need_xml_bidding = True
+                elif has_legacy_xml:
+                    need_xml_bidding = True
+                else:
+                    bidding_truncated = True
+                    section_providers["bidding"] = "unavailable"
+
+                if need_xml_watched or need_xml_bidding:
+                    (
+                        xml_watched,
+                        xml_bidding,
+                        xml_watched_trunc,
+                        xml_bidding_trunc,
+                    ) = await self._fetch_buying_pages()
+                    if need_xml_watched:
+                        fetched_watched = xml_watched
+                        watched_truncated = xml_watched_trunc
+                        section_providers["watched"] = "trading_xml"
+                    if need_xml_bidding:
+                        fetched_bidding = xml_bidding
+                        bidding_truncated = xml_bidding_trunc
+                        section_providers["bidding"] = "trading_xml"
+
             truncated_collections["watched"] = watched_truncated
             truncated_collections["bidding"] = bidding_truncated
             if watched_truncated:
-                partial_failures.append("buying_truncated")
+                if "buying_truncated" not in partial_failures:
+                    partial_failures.append("buying_truncated")
                 retained_watched = dict(base.get("watched") or {})
                 retained_watched.update(fetched_watched)
                 watched = retained_watched
@@ -379,7 +519,38 @@ class SectionFetchMixin:
 
         if SECTION_SELLING in sections and selling_enabled:
             previous_selling = dict(base["selling"])
-            fetched_selling, selling_truncated = await self._fetch_selling_pages()
+            want_modern_selling = _can_use_modern(
+                ListingQuery.ACTIVE_TELEMETRY.value, (SCOPE_SELL_LISTING_READ,)
+            )
+            fetched_selling: dict[str, dict[str, Any]] = {}
+            selling_truncated = False
+            if want_modern_selling:
+                try:
+                    (
+                        fetched_selling,
+                        selling_truncated,
+                    ) = await self.async_fetch_modern_selling_listings()
+                    section_providers["selling"] = "graphql"
+                except EbayGraphQLPermissionError:
+                    if capability_cache is not None:
+                        capability_cache.fallback_reasons["selling"] = (
+                            "permission_denied"
+                        )
+                    if not has_legacy_xml:
+                        raise
+                    (
+                        fetched_selling,
+                        selling_truncated,
+                    ) = await self._fetch_selling_pages()
+                    section_providers["selling"] = "trading_xml"
+            elif has_legacy_xml:
+                fetched_selling, selling_truncated = await self._fetch_selling_pages()
+                section_providers["selling"] = "trading_xml"
+            else:
+                selling_truncated = True
+                partial_failures.append("selling_missing_scope")
+                section_providers["selling"] = "unavailable"
+
             truncated_collections["selling"] = selling_truncated
             if selling_truncated:
                 partial_failures.append("selling_truncated")
@@ -395,17 +566,75 @@ class SectionFetchMixin:
                 sold_unsold_last_fetched,
                 now=fetch_now,
             ):
+                has_order_or_commitment = bool(
+                    granted_set
+                    & {
+                        SCOPE_SELL_ORDER_READ,
+                        SCOPE_FULFILLMENT_READONLY,
+                        SCOPE_SELL_COMMITMENT_READ,
+                    }
+                )
+                want_modern_sold_unsold = (
+                    _can_use_modern(
+                        ListingQuery.ENDED_TELEMETRY.value, (SCOPE_SELL_LISTING_READ,)
+                    )
+                    and has_order_or_commitment
+                )
                 try:
-                    (
-                        selling_classification,
-                        sold_items_count,
-                        unsold_items_count,
-                        sold_unsold_truncated,
-                    ) = await self.async_fetch_sold_unsold_classification()
+                    if want_modern_sold_unsold:
+                        try:
+                            (
+                                selling_classification,
+                                sold_items_count,
+                                unsold_items_count,
+                                sold_unsold_truncated,
+                            ) = await self.async_fetch_modern_sold_unsold_classification()
+                            section_providers["sold_unsold"] = "graphql"
+                        except EbayGraphQLPermissionError:
+                            if capability_cache is not None:
+                                capability_cache.fallback_reasons["sold_unsold"] = (
+                                    "permission_denied"
+                                )
+                            if not has_legacy_xml:
+                                raise
+                            (
+                                selling_classification,
+                                sold_items_count,
+                                unsold_items_count,
+                                sold_unsold_truncated,
+                            ) = await self.async_fetch_sold_unsold_classification()
+                            section_providers["sold_unsold"] = "trading_xml"
+                    elif has_legacy_xml:
+                        (
+                            selling_classification,
+                            sold_items_count,
+                            unsold_items_count,
+                            sold_unsold_truncated,
+                        ) = await self.async_fetch_sold_unsold_classification()
+                        section_providers["sold_unsold"] = "trading_xml"
+                    else:
+                        sold_unsold_truncated = True
+                        section_providers["sold_unsold"] = "unavailable"
+                        if not selling_classification:
+                            selling_classification = dict(
+                                base.get("selling_classification") or {}
+                            )
+                        if sold_items_count is None:
+                            sold_items_count = base.get("summary", {}).get(
+                                "sold_items_count"
+                            )
+                        if unsold_items_count is None:
+                            unsold_items_count = base.get("summary", {}).get(
+                                "unsold_items_count"
+                            )
                     truncated_collections["sold_unsold"] = sold_unsold_truncated
-                    if sold_unsold_truncated:
+                    if (
+                        sold_unsold_truncated
+                        and section_providers.get("sold_unsold") != "unavailable"
+                    ):
                         partial_failures.append("sold_unsold_truncated")
-                    sold_unsold_last_fetched = fetch_now
+                    if not sold_unsold_truncated:
+                        sold_unsold_last_fetched = fetch_now
                 except EbayAuthError:
                     raise
                 except (EbayError, aiohttp.ClientError, TimeoutError) as exc:
@@ -428,72 +657,111 @@ class SectionFetchMixin:
                             "unsold_items_count"
                         )
                     truncated_collections["sold_unsold"] = True
-            try:
-                (
-                    seller_list_views,
-                    seller_list_views_truncated,
-                ) = await self._fetch_seller_list_views()
-                for item_id, views in seller_list_views.items():
-                    if item_id in selling:
-                        selling[item_id]["views"] = views
-                truncated_collections["seller_list_views"] = seller_list_views_truncated
-                if seller_list_views_truncated:
-                    partial_failures.append("seller_list_views_truncated")
-            except (EbayError, aiohttp.ClientError, TimeoutError) as exc:
-                _LOGGER.debug(
-                    "Optional GetSellerList views failed error=%s",
-                    _safe_exception_context(exc),
-                )
-                partial_failures.append("seller_list_views")
-                # Preserve prior views on transient failure
-                for item_id in selling:
-                    if (
-                        item_id in previous_selling
-                        and "views" in previous_selling[item_id]
-                    ):
-                        selling[item_id]["views"] = previous_selling[item_id]["views"]
 
-            try:
-                page = 1
-                total_pages = 1
-                active_offer_counts: dict[str, int] = {}
-                while page <= min(total_pages, BEST_OFFERS_MAX_PAGES):
-                    offers = await self.async_call_trading_api(
-                        BEST_OFFERS_CALL_NAME, build_get_best_offers_xml(page=page)
-                    )
-                    total_pages = pagination_total_pages(offers)
-                    page_offers = active_offers_by_item_id(offers)
-                    for item_id, count in page_offers.items():
+            if has_legacy_xml:
+                try:
+                    (
+                        seller_list_views,
+                        seller_list_views_truncated,
+                    ) = await self._fetch_seller_list_views()
+                    for item_id, views in seller_list_views.items():
                         if item_id in selling:
-                            active_offer_counts[item_id] = (
-                                active_offer_counts.get(item_id, 0) + count
-                            )
-                    _LOGGER.debug(
-                        "Fetched active offers page=%s offer_item_count=%s total_pages=%s",
-                        page,
-                        len(page_offers),
-                        total_pages,
+                            selling[item_id]["views"] = views
+                    truncated_collections["seller_list_views"] = (
+                        seller_list_views_truncated
                     )
-                    page += 1
-                for item_id, count in active_offer_counts.items():
-                    selling[item_id]["offers"] = count
-                active_offers_truncated = total_pages > BEST_OFFERS_MAX_PAGES
-                truncated_collections["active_offers"] = active_offers_truncated
-                if active_offers_truncated:
-                    partial_failures.append("active_offers_truncated")
-            except (EbayError, aiohttp.ClientError, TimeoutError) as exc:
-                _LOGGER.debug(
-                    "Optional GetBestOffers failed error=%s",
-                    _safe_exception_context(exc),
+                    if seller_list_views_truncated:
+                        partial_failures.append("seller_list_views_truncated")
+                    section_providers["views"] = "trading_xml"
+                except (EbayError, aiohttp.ClientError, TimeoutError) as exc:
+                    _LOGGER.debug(
+                        "Optional GetSellerList views failed error=%s",
+                        _safe_exception_context(exc),
+                    )
+                    partial_failures.append("seller_list_views")
+                    # Preserve prior views on transient failure
+                    for item_id in selling:
+                        if (
+                            item_id in previous_selling
+                            and "views" in previous_selling[item_id]
+                        ):
+                            selling[item_id]["views"] = previous_selling[item_id][
+                                "views"
+                            ]
+            else:
+                # Modern GraphQL ListingV2 does not expose lifetime hit counts;
+                # represent views honestly as None rather than substituting 30d analytics.
+                section_providers["views"] = "unavailable"
+                truncated_collections["seller_list_views"] = False
+
+            want_modern_offers = _can_use_modern(
+                ListingQuery.SELLER_NEGOTIATION_HISTORY.value,
+                (SCOPE_SELL_OFFER_READ,),
+            )
+            if want_modern_offers:
+                try:
+                    (
+                        active_offer_counts,
+                        active_offers_truncated,
+                    ) = await self.async_fetch_modern_active_offers()
+                    for item_id in selling:
+                        selling[item_id]["offers"] = active_offer_counts.get(item_id, 0)
+                    truncated_collections["active_offers"] = active_offers_truncated
+                    if active_offers_truncated:
+                        partial_failures.append("active_offers_truncated")
+                    section_providers["active_offers"] = "graphql"
+                except EbayGraphQLPermissionError as exc:
+                    if capability_cache is not None:
+                        capability_cache.fallback_reasons["active_offers"] = (
+                            "permission_denied"
+                        )
+                    if has_legacy_xml:
+                        await self._fetch_legacy_best_offers_into(
+                            selling,
+                            previous_selling,
+                            partial_failures,
+                            truncated_collections,
+                        )
+                        section_providers["active_offers"] = "trading_xml"
+                    else:
+                        _LOGGER.debug(
+                            "Modern sellerNegotiationHistory denied error=%s",
+                            _safe_exception_context(exc),
+                        )
+                        partial_failures.append("active_offers")
+                        for item_id in selling:
+                            if (
+                                item_id in previous_selling
+                                and "offers" in previous_selling[item_id]
+                            ):
+                                selling[item_id]["offers"] = previous_selling[item_id][
+                                    "offers"
+                                ]
+                except (EbayError, aiohttp.ClientError, TimeoutError) as exc:
+                    _LOGGER.debug(
+                        "Optional modern best offers failed error=%s",
+                        _safe_exception_context(exc),
+                    )
+                    partial_failures.append("active_offers")
+                    for item_id in selling:
+                        if (
+                            item_id in previous_selling
+                            and "offers" in previous_selling[item_id]
+                        ):
+                            selling[item_id]["offers"] = previous_selling[item_id][
+                                "offers"
+                            ]
+            elif has_legacy_xml:
+                await self._fetch_legacy_best_offers_into(
+                    selling,
+                    previous_selling,
+                    partial_failures,
+                    truncated_collections,
                 )
-                partial_failures.append("active_offers")
-                # Preserve prior offers on transient failure
-                for item_id in selling:
-                    if (
-                        item_id in previous_selling
-                        and "offers" in previous_selling[item_id]
-                    ):
-                        selling[item_id]["offers"] = previous_selling[item_id]["offers"]
+                section_providers["active_offers"] = "trading_xml"
+            else:
+                section_providers["active_offers"] = "unavailable"
+                truncated_collections["active_offers"] = False
             selling_success = not (
                 selling_truncated
                 or truncated_collections.get("sold_unsold", False)
@@ -858,6 +1126,9 @@ class SectionFetchMixin:
             for item_id, status in selling_classification.items()
             if status == "unsold"
         )
+        if capability_cache is not None:
+            capability_cache.last_provider_by_section.update(section_providers)
+
         _LOGGER.debug(
             "eBay API section refresh completed sections=%s watched_count=%s bidding_count=%s selling_count=%s partial_failures=%s truncated_collections=%s duration_ms=%.1f",
             sorted(sections),
@@ -890,5 +1161,55 @@ class SectionFetchMixin:
             "section_last_attempt": section_last_attempt,
             "section_last_success": section_last_success,
             "sold_unsold_last_fetched": sold_unsold_last_fetched,
+            "section_providers": section_providers,
             "refreshed_sections": sorted(sections),
         }
+
+    async def _fetch_legacy_best_offers_into(
+        self,
+        selling: dict[str, dict[str, Any]],
+        previous_selling: dict[str, dict[str, Any]],
+        partial_failures: list[str],
+        truncated_collections: dict[str, bool],
+    ) -> None:
+        """Fetch active best-offer counts via legacy Trading ``GetBestOffers``."""
+        try:
+            page = 1
+            total_pages = 1
+            active_offer_counts: dict[str, int] = {}
+            while page <= min(total_pages, BEST_OFFERS_MAX_PAGES):
+                offers = await self.async_call_trading_api(
+                    BEST_OFFERS_CALL_NAME, build_get_best_offers_xml(page=page)
+                )
+                total_pages = pagination_total_pages(offers)
+                page_offers = active_offers_by_item_id(offers)
+                for item_id, count in page_offers.items():
+                    if item_id in selling:
+                        active_offer_counts[item_id] = (
+                            active_offer_counts.get(item_id, 0) + count
+                        )
+                _LOGGER.debug(
+                    "Fetched active offers page=%s offer_item_count=%s total_pages=%s",
+                    page,
+                    len(page_offers),
+                    total_pages,
+                )
+                page += 1
+            for item_id, count in active_offer_counts.items():
+                selling[item_id]["offers"] = count
+            active_offers_truncated = total_pages > BEST_OFFERS_MAX_PAGES
+            truncated_collections["active_offers"] = active_offers_truncated
+            if active_offers_truncated:
+                partial_failures.append("active_offers_truncated")
+        except (EbayError, aiohttp.ClientError, TimeoutError) as exc:
+            _LOGGER.debug(
+                "Optional GetBestOffers failed error=%s",
+                _safe_exception_context(exc),
+            )
+            partial_failures.append("active_offers")
+            for item_id in selling:
+                if (
+                    item_id in previous_selling
+                    and "offers" in previous_selling[item_id]
+                ):
+                    selling[item_id]["offers"] = previous_selling[item_id]["offers"]

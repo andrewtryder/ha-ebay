@@ -141,6 +141,19 @@ async def async_get_config_entry_diagnostics(
                 "last_retry_count": 0,
             }
         ),
+        "modern_api": (
+            coordinator.api.get_modern_api_diagnostics()
+            if hasattr(coordinator, "api")
+            and callable(getattr(coordinator.api, "get_modern_api_diagnostics", None))
+            and isinstance(coordinator.api.get_modern_api_diagnostics(), dict)
+            else {
+                "active_providers": dict(data.get("section_providers") or {}),
+                "denied_operations": {},
+                "fallback_reasons": {},
+                "graphql_cooldowns_seconds": {},
+                "granted_modern_scopes": [],
+            }
+        ),
         "redacted": sorted(TO_REDACT),
     }
 
