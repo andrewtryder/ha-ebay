@@ -9,6 +9,7 @@ from custom_components.ebay.account_identity import (
     AccountBindingState,
     AccountIdentifierType,
     AccountIdentity,
+    AccountIdentityProvenance,
 )
 from scripts.validate_modern_parity import (
     build_sanitized_parity_report,
@@ -131,3 +132,338 @@ def test_parity_report_and_cli_dry_run(capsys: object) -> None:
     )
     assert report["timings_ms"]["watched"] == 12.3
     assert main(["--dry-run"]) == 0
+
+
+def test_parity_cli_auth_validation_and_live_orchestration(
+    monkeypatch: object, tmp_path: object
+) -> None:
+    """Exercise auth edge cases, mocked live orchestration, exit codes, and sanitization."""
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    from custom_components.ebay.clients.scopes import (
+        CORE_SCOPE,
+        SCOPE_ANALYTICS_READONLY,
+        SCOPE_BUY_AUCTION_READ,
+        SCOPE_BUY_WATCHLIST_READ,
+        SCOPE_IDENTITY_READONLY,
+        SCOPE_SELL_LISTING_READ,
+        SCOPE_SELL_OFFER_READ,
+        SCOPE_SELL_ORDER_READ,
+    )
+    from scripts.validate_modern_parity import (
+        EXIT_CONFIG_ERROR,
+        EXIT_EXTERNALLY_BLOCKED,
+        EXIT_PARITY_OR_API_FAIL,
+        EXIT_PASS,
+        ParityStatus,
+        _run_live_parity,
+    )
+
+    # 1. Config errors: production requires --allow-production; refresh-only rejects placeholders
+    monkeypatch.setenv("EBAY_ACCESS_TOKEN", "raw-secret-access-token")
+    monkeypatch.setenv("EBAY_ENVIRONMENT", "production")
+    assert main([]) == EXIT_CONFIG_ERROR
+
+    monkeypatch.delenv("EBAY_ACCESS_TOKEN")
+    monkeypatch.setenv("EBAY_REFRESH_TOKEN", "raw-secret-refresh-token")
+    monkeypatch.setenv("EBAY_CLIENT_ID", "placeholder")
+    monkeypatch.setenv("EBAY_CLIENT_SECRET", "placeholder")
+    assert main(["--allow-production"]) == EXIT_CONFIG_ERROR
+
+    # 2. Live orchestration with access token WITHOUT expiry does not attempt refresh
+    all_scopes = " ".join(
+        [
+            CORE_SCOPE,
+            SCOPE_IDENTITY_READONLY,
+            SCOPE_BUY_WATCHLIST_READ,
+            SCOPE_BUY_AUCTION_READ,
+            SCOPE_SELL_LISTING_READ,
+            SCOPE_SELL_ORDER_READ,
+            SCOPE_SELL_OFFER_READ,
+            SCOPE_ANALYTICS_READONLY,
+        ]
+    )
+    monkeypatch.setenv("EBAY_ACCESS_TOKEN", "live-secret-access")
+    monkeypatch.delenv("EBAY_ACCESS_TOKEN_EXPIRES_AT", raising=False)
+    monkeypatch.setenv("EBAY_ENVIRONMENT", "sandbox")
+    monkeypatch.setenv("EBAY_CLIENT_ID", "real-app-id-123")
+    monkeypatch.setenv("EBAY_CLIENT_SECRET", "real-app-secret-456")
+    monkeypatch.setenv("EBAY_SCOPES", all_scopes)
+
+    shared_end = datetime(2099, 1, 1, tzinfo=timezone.utc)
+    common_item = {
+        "title": "SENSITIVE_ITEM_TITLE",
+        "listing_type": "FixedPriceItem",
+        "current_price": 42.0,
+        "currency": "USD",
+        "end_time": shared_end,
+        "bid_count": 0,
+        "url": "https://www.ebay.com/itm/999888777",
+        "image": None,
+        "views": 120,
+        "offers": 2,
+    }
+    mock_client = MagicMock()
+    mock_client._access_token = None
+    mock_client._access_token_expires_at = None
+    mock_client._granted_scopes = set()
+    mock_client.async_refresh_access_token = AsyncMock(
+        side_effect=AssertionError("Must not refresh valid access token without expiry")
+    )
+
+    async def _get_token() -> str:
+        assert mock_client._access_token == "live-secret-access"
+        return mock_client._access_token
+
+    mock_client.async_get_access_token = AsyncMock(side_effect=_get_token)
+    mock_client._fetch_buying_pages = AsyncMock(
+        return_value=(
+            {"999888777": common_item},
+            {"999888777": common_item},
+            False,
+            False,
+        )
+    )
+    mock_client.async_fetch_modern_watchlist = AsyncMock(
+        return_value=({"999888777": common_item}, False)
+    )
+    mock_client.async_fetch_modern_bidding = AsyncMock(
+        return_value=({"999888777": common_item}, False)
+    )
+    mock_client._fetch_selling_pages = AsyncMock(
+        return_value=({"999888777": common_item}, False)
+    )
+    mock_client.async_fetch_modern_selling_listings = AsyncMock(
+        return_value=({"999888777": common_item}, False)
+    )
+    mock_client.async_fetch_sold_unsold_classification = AsyncMock(
+        return_value=({"999888777": "sold"}, 1, 0, False)
+    )
+    mock_client.async_fetch_modern_sold_unsold_classification = AsyncMock(
+        return_value=({"999888777": "sold"}, 1, 0, False)
+    )
+    mock_client.async_call_trading_api = AsyncMock(
+        return_value="<GetBestOffersResponse/>"
+    )
+    mock_client.async_fetch_modern_active_offers = AsyncMock(
+        return_value=({"999888777": 2}, False)
+    )
+    mock_client._fetch_seller_list_views = AsyncMock(
+        return_value=({"999888777": 120}, False)
+    )
+    mock_client.async_fetch_analytics_views = AsyncMock(
+        return_value=({"999888777": 30}, False)
+    )
+
+    xml_id = AccountIdentity(
+        account_id="SECRET-EIAS-TOKEN",
+        identifier_type=AccountIdentifierType.EIASTOKEN,
+        username="secret_seller_user",
+        eias_token="SECRET-EIAS-TOKEN",
+        binding_state=AccountBindingState.VERIFIED,
+    )
+    mod_id = AccountIdentity(
+        account_id="SECRET-MOD-ID",
+        identifier_type=AccountIdentifierType.MODERN_USER_ID,
+        username="secret_seller_user",
+        modern_user_id="SECRET-MOD-ID",
+        binding_state=AccountBindingState.VERIFIED,
+    )
+    dual_id = AccountIdentity(
+        account_id="SECRET-EIAS-TOKEN",
+        identifier_type=AccountIdentifierType.EIASTOKEN,
+        username="secret_seller_user",
+        eias_token="SECRET-EIAS-TOKEN",
+        modern_user_id="SECRET-MOD-ID",
+        provenance=AccountIdentityProvenance.DUAL_VERIFIED,
+        binding_state=AccountBindingState.VERIFIED,
+    )
+
+    with (
+        patch("scripts.validate_modern_parity.EbayApiClient", return_value=mock_client),
+        patch(
+            "scripts.validate_modern_parity.async_verify_authenticated_account",
+            AsyncMock(side_effect=[xml_id, dual_id]),
+        ),
+        patch(
+            "scripts.validate_modern_parity.async_verify_modern_account_identity",
+            AsyncMock(return_value=mod_id),
+        ),
+        patch(
+            "scripts.validate_modern_parity.async_verify_graphql_account_identity",
+            AsyncMock(return_value=mod_id),
+        ),
+        patch(
+            "scripts.validate_modern_parity.pagination_total_pages",
+            return_value=1,
+        ),
+        patch(
+            "scripts.validate_modern_parity.active_offers_by_item_id",
+            return_value={"999888777": 2},
+        ),
+    ):
+        report, exit_code = asyncio.run(
+            _run_live_parity(
+                {
+                    "environment": "sandbox",
+                    "site_id": "0",
+                    "operations": [
+                        "identity",
+                        "watchlist",
+                        "bidding",
+                        "selling",
+                        "sold_unsold",
+                        "active_offers",
+                        "views",
+                    ],
+                    "allow_production": False,
+                    "access_token": "live-secret-access",
+                    "access_token_expires_at": None,
+                    "refresh_token": None,
+                    "client_id": "real-app-id-123",
+                    "client_secret": "real-app-secret-456",
+                    "runame": "",
+                    "granted_scopes": set(all_scopes.split()),
+                    "scopes_configured": True,
+                }
+            )
+        )
+
+    assert exit_code == EXIT_PASS
+    assert report["operation_statuses"]["identity"] == ParityStatus.PASS.value
+    assert report["operation_statuses"]["watchlist"] == ParityStatus.PASS.value
+    assert report["operation_statuses"]["bidding"] == ParityStatus.PASS.value
+    assert report["operation_statuses"]["selling"] == ParityStatus.PASS.value
+    assert report["operation_statuses"]["sold_unsold"] == ParityStatus.PASS.value
+    assert report["operation_statuses"]["active_offers"] == ParityStatus.PASS.value
+    assert report["operation_statuses"]["views"] == ParityStatus.UNSUPPORTED.value
+    mock_client.async_call_trading_api.assert_awaited()
+    mock_client._fetch_seller_list_views.assert_awaited_once()
+    serialized = json.dumps(report)
+    for sensitive in (
+        "live-secret-access",
+        "real-app-secret-456",
+        "SECRET-EIAS-TOKEN",
+        "SECRET-MOD-ID",
+        "secret_seller_user",
+        "999888777",
+        "SENSITIVE_ITEM_TITLE",
+    ):
+        assert sensitive not in serialized
+
+    # 3. Single 'views' -> EXIT_PARITY_OR_API_FAIL (UNSUPPORTED), truncated -> INCONCLUSIVE,
+    #    XML error -> FAIL (not empty), missing scope -> EXIT_EXTERNALLY_BLOCKED.
+    mock_client.async_call_trading_api = AsyncMock(
+        side_effect=__import__(
+            "custom_components.ebay.clients.errors", fromlist=["EbayApiError"]
+        ).EbayApiError("xml boom")
+    )
+    mock_client._fetch_buying_pages = AsyncMock(return_value=({}, {}, True, False))
+    mock_client.async_fetch_modern_watchlist = AsyncMock(return_value=({}, False))
+    with (
+        patch("scripts.validate_modern_parity.EbayApiClient", return_value=mock_client),
+        patch(
+            "scripts.validate_modern_parity.async_verify_authenticated_account",
+            AsyncMock(side_effect=[xml_id, dual_id]),
+        ),
+        patch(
+            "scripts.validate_modern_parity.async_verify_modern_account_identity",
+            AsyncMock(return_value=mod_id),
+        ),
+        patch(
+            "scripts.validate_modern_parity.async_verify_graphql_account_identity",
+            AsyncMock(return_value=mod_id),
+        ),
+    ):
+        views_rep, views_code = asyncio.run(
+            _run_live_parity(
+                {
+                    "environment": "sandbox",
+                    "site_id": "0",
+                    "operations": ["views"],
+                    "allow_production": False,
+                    "access_token": "live-secret-access",
+                    "access_token_expires_at": None,
+                    "refresh_token": None,
+                    "client_id": "real-app-id-123",
+                    "client_secret": "real-app-secret-456",
+                    "runame": "",
+                    "granted_scopes": set(all_scopes.split()),
+                    "scopes_configured": True,
+                }
+            )
+        )
+    assert views_code == EXIT_PARITY_OR_API_FAIL
+    assert views_rep["overall_status"] == ParityStatus.UNSUPPORTED.value
+
+    with (
+        patch("scripts.validate_modern_parity.EbayApiClient", return_value=mock_client),
+        patch(
+            "scripts.validate_modern_parity.async_verify_authenticated_account",
+            AsyncMock(side_effect=[xml_id, dual_id]),
+        ),
+        patch(
+            "scripts.validate_modern_parity.async_verify_modern_account_identity",
+            AsyncMock(return_value=mod_id),
+        ),
+        patch(
+            "scripts.validate_modern_parity.async_verify_graphql_account_identity",
+            AsyncMock(return_value=mod_id),
+        ),
+    ):
+        fail_rep, fail_code = asyncio.run(
+            _run_live_parity(
+                {
+                    "environment": "sandbox",
+                    "site_id": "0",
+                    "operations": ["watchlist", "active_offers"],
+                    "allow_production": False,
+                    "access_token": "live-secret-access",
+                    "access_token_expires_at": None,
+                    "refresh_token": None,
+                    "client_id": "real-app-id-123",
+                    "client_secret": "real-app-secret-456",
+                    "runame": "",
+                    "granted_scopes": set(all_scopes.split()),
+                    "scopes_configured": True,
+                }
+            )
+        )
+    assert fail_code == EXIT_PARITY_OR_API_FAIL
+    assert (
+        fail_rep["operation_statuses"]["watchlist"] == ParityStatus.INCONCLUSIVE.value
+    )
+    assert fail_rep["operation_statuses"]["active_offers"] == ParityStatus.FAIL.value
+
+    with (
+        patch("scripts.validate_modern_parity.EbayApiClient", return_value=mock_client),
+        patch(
+            "scripts.validate_modern_parity.async_verify_modern_account_identity",
+            AsyncMock(return_value=mod_id),
+        ),
+        patch(
+            "scripts.validate_modern_parity.async_verify_graphql_account_identity",
+            AsyncMock(return_value=mod_id),
+        ),
+    ):
+        blocked_rep, blocked_code = asyncio.run(
+            _run_live_parity(
+                {
+                    "environment": "sandbox",
+                    "site_id": "0",
+                    "operations": ["watchlist"],
+                    "allow_production": False,
+                    "access_token": "live-secret-access",
+                    "access_token_expires_at": None,
+                    "refresh_token": None,
+                    "client_id": "real-app-id-123",
+                    "client_secret": "real-app-secret-456",
+                    "runame": "",
+                    "granted_scopes": {SCOPE_IDENTITY_READONLY},
+                    "scopes_configured": True,
+                }
+            )
+        )
+    assert blocked_code == EXIT_EXTERNALLY_BLOCKED
+    assert blocked_rep["overall_status"] == ParityStatus.EXTERNALLY_BLOCKED.value

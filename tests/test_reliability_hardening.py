@@ -26,6 +26,7 @@ from custom_components.ebay.clients.resilience import (
     RateLimitTracker,
     parse_retry_after,
 )
+from custom_components.ebay.clients.scopes import CORE_SCOPE
 from custom_components.ebay.coordinator import EbayDataUpdateCoordinator
 from custom_components.ebay.diagnostics import async_get_config_entry_diagnostics
 from custom_components.ebay.events import EbayEventMixin
@@ -404,7 +405,7 @@ async def test_section_fetch_preserves_item_attributes_on_partial_failure() -> N
         analytics_enabled=True,
         ending_soon_threshold_seconds=3600,
         previous=prior_data,
-        granted_scopes="https://api.ebay.com/oauth/api_scope/sell.analytics.readonly",
+        granted_scopes=f"{CORE_SCOPE} https://api.ebay.com/oauth/api_scope/sell.analytics.readonly",
     )
 
     item = result["selling"]["item-1"]

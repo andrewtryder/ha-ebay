@@ -572,3 +572,353 @@ def test_options_flow_modern_toggle_triggers_reauth_when_scopes_missing(
     assert (
         CONF_MODERN_API_ENABLED not in res["data"]
     )  # live options preserved until reauth
+
+
+def test_modern_only_and_dual_auth_modes_and_impossible_config_guards(
+    hass: Any,
+) -> None:
+    """Verify genuine modern-only OAuth scope construction, granular capabilities, and guards."""
+    from custom_components.ebay.clients.scopes import (
+        AuthorizationState,
+        SCOPE_ANALYTICS_READONLY,
+        SCOPE_BUY_AUCTION_READ,
+        SCOPE_FINANCES,
+        SCOPE_FULFILLMENT_READONLY,
+        classify_grant_authorization,
+    )
+    from custom_components.ebay.const import (
+        AUTH_MODE_DUAL,
+        AUTH_MODE_LEGACY,
+        AUTH_MODE_MODERN_ONLY,
+        CONF_AUTH_MODE,
+        CONF_MODERN_CAPABILITIES,
+        MODERN_CAPABILITY_LISTINGS,
+        MODERN_CAPABILITY_WATCHLIST,
+    )
+
+    # 1. Modern-only scope request contains zero CORE_SCOPE and respects capabilities
+    modern_only_scopes = scopes_for_options(
+        {
+            CONF_BUYING_ENABLED: True,
+            CONF_SELLING_ENABLED: True,
+            CONF_MODERN_API_ENABLED: True,
+            CONF_MODERN_CAPABILITIES: [MODERN_CAPABILITY_WATCHLIST],
+        },
+        auth_mode=AUTH_MODE_MODERN_ONLY,
+    )
+    assert CORE_SCOPE not in modern_only_scopes.split()
+    assert SCOPE_IDENTITY_READONLY in modern_only_scopes
+    assert SCOPE_BUY_WATCHLIST_READ in modern_only_scopes
+    assert SCOPE_BUY_AUCTION_READ not in modern_only_scopes
+    assert SCOPE_SELL_LISTING_READ not in modern_only_scopes
+
+    # 2. Modern-only user has zero missing-legacy-scope warnings or CORE_SCOPE repair loops
+    modern_grant = {
+        SCOPE_IDENTITY_READONLY,
+        SCOPE_BUY_WATCHLIST_READ,
+    }
+    assert (
+        missing_scopes_for_options(
+            modern_grant,
+            {
+                CONF_BUYING_ENABLED: True,
+                CONF_SELLING_ENABLED: False,
+                CONF_MODERN_API_ENABLED: True,
+                CONF_MODERN_CAPABILITIES: [MODERN_CAPABILITY_WATCHLIST],
+            },
+            auth_mode=AUTH_MODE_MODERN_ONLY,
+        )
+        == {}
+    )
+    assert (
+        classify_grant_authorization(
+            modern_grant,
+            options={
+                CONF_AUTH_MODE: AUTH_MODE_MODERN_ONLY,
+                CONF_SELLING_ENABLED: False,
+            },
+        )
+        == AuthorizationState.PARTIAL_MODERN
+    )
+    assert (
+        classify_grant_authorization(
+            {
+                SCOPE_IDENTITY_READONLY,
+                SCOPE_BUY_WATCHLIST_READ,
+                SCOPE_BUY_AUCTION_READ,
+            },
+            options={
+                CONF_AUTH_MODE: AUTH_MODE_MODERN_ONLY,
+                CONF_SELLING_ENABLED: False,
+            },
+        )
+        == AuthorizationState.COMPLETE_MODERN
+    )
+    # Optional REST scopes alone cannot masquerade as legacy XML authorization
+    assert (
+        classify_grant_authorization(
+            {SCOPE_ANALYTICS_READONLY, SCOPE_FULFILLMENT_READONLY, SCOPE_FINANCES}
+        )
+        == AuthorizationState.NO_APPLICABLE_AUTH
+    )
+
+    # 3. Config flow creates genuine modern_only entry with CONF_MODERN_API_ENABLED=True
+    flow = EbayConfigFlow()
+    flow.hass = hass
+    flow.context = {"source": "user"}
+    step_res = asyncio.run(
+        flow.async_step_user(
+            {
+                CONF_ENVIRONMENT: "sandbox",
+                CONF_SITE_ID: "0",
+                CONF_CLIENT_ID: "cid",
+                CONF_CLIENT_SECRET: "csec",
+                CONF_RUNAME: "runame",
+                CONF_AUTH_MODE: AUTH_MODE_MODERN_ONLY,
+            }
+        )
+    )
+    assert step_res["type"] == "create_entry" or step_res["step_id"] == "auth"
+    assert flow._data[CONF_AUTH_MODE] == AUTH_MODE_MODERN_ONLY
+    assert flow._scopes_for_authorization() == scopes_for_options(
+        {}, auth_mode=AUTH_MODE_MODERN_ONLY
+    )
+
+    with patch(
+        "custom_components.ebay.config_flow.async_verify_authenticated_account",
+        AsyncMock(
+            return_value=AccountIdentity(
+                account_id="MOD-123",
+                identifier_type=AccountIdentifierType.MODERN_USER_ID,
+                username="mod_user",
+                provenance=AccountIdentityProvenance.AUTHENTICATED_REST_IDENTITY,
+                binding_state=AccountBindingState.VERIFIED,
+            )
+        ),
+    ):
+        created = asyncio.run(
+            flow.async_oauth_create_entry(
+                {
+                    "auth_implementation": "ebay:sandbox:cid",
+                    "token": {
+                        "access_token": "acc",
+                        "refresh_token": "ref",
+                        "expires_in": 7200,
+                        "scope": f"{SCOPE_IDENTITY_READONLY} {SCOPE_BUY_WATCHLIST_READ}",
+                    },
+                }
+            )
+        )
+    assert created["type"] == "create_entry"
+    assert created["data"][CONF_AUTH_MODE] == AUTH_MODE_MODERN_ONLY
+    assert created["options"][CONF_AUTH_MODE] == AUTH_MODE_MODERN_ONLY
+    assert created["options"][CONF_MODERN_API_ENABLED] is True
+
+    # 4. Options flow rejects impossible configurations cleanly
+    opt_entry = MockConfigEntry(
+        domain="ebay",
+        entry_id="opt-mod-only",
+        data={
+            CONF_OAUTH_SCOPES: f"{SCOPE_IDENTITY_READONLY} {SCOPE_BUY_WATCHLIST_READ}"
+        },
+        options={CONF_AUTH_MODE: AUTH_MODE_MODERN_ONLY, CONF_MODERN_API_ENABLED: True},
+    )
+    opt_entry.add_to_hass(hass)
+    opt_flow = EbayOptionsFlow(opt_entry)
+    opt_flow.hass = hass
+    bad_modern_off = asyncio.run(
+        opt_flow.async_step_general(
+            {
+                CONF_AUTH_MODE: AUTH_MODE_MODERN_ONLY,
+                CONF_MODERN_API_ENABLED: False,
+                CONF_MODERN_CAPABILITIES: [MODERN_CAPABILITY_WATCHLIST],
+            }
+        )
+    )
+    assert bad_modern_off["type"] == "form"
+    assert (
+        bad_modern_off["errors"][CONF_MODERN_API_ENABLED]
+        == "modern_only_requires_modern_api"
+    )
+
+    bad_legacy_on = asyncio.run(
+        opt_flow.async_step_general(
+            {
+                CONF_AUTH_MODE: AUTH_MODE_LEGACY,
+                CONF_MODERN_API_ENABLED: True,
+                CONF_MODERN_CAPABILITIES: [MODERN_CAPABILITY_LISTINGS],
+            }
+        )
+    )
+    assert bad_legacy_on["type"] == "form"
+    assert (
+        bad_legacy_on["errors"][CONF_MODERN_API_ENABLED]
+        == "legacy_mode_conflicts_with_modern_api"
+    )
+
+    # Toggling modern_api_enabled=True without specifying auth_mode auto-promotes legacy -> dual
+    legacy_opt_entry = MockConfigEntry(
+        domain="ebay",
+        entry_id="opt-legacy",
+        data={CONF_OAUTH_SCOPES: CORE_SCOPE},
+        options={CONF_AUTH_MODE: AUTH_MODE_LEGACY, CONF_MODERN_API_ENABLED: False},
+    )
+    legacy_opt_entry.add_to_hass(hass)
+    legacy_opt_flow = EbayOptionsFlow(legacy_opt_entry)
+    legacy_opt_flow.hass = hass
+    promoted = asyncio.run(
+        legacy_opt_flow.async_step_general({CONF_MODERN_API_ENABLED: True})
+    )
+    assert promoted["type"] == "menu"
+    assert legacy_opt_flow._draft[CONF_AUTH_MODE] == AUTH_MODE_DUAL
+
+    # Saving options when all scopes are already granted clears any stale pending_options
+    from custom_components.ebay.const import CONF_PENDING_OPTIONS
+
+    clean_entry = MockConfigEntry(
+        domain="ebay",
+        entry_id="opt-clean-save",
+        data={
+            CONF_OAUTH_SCOPES: f"{SCOPE_IDENTITY_READONLY} {SCOPE_BUY_WATCHLIST_READ}",
+            CONF_PENDING_OPTIONS: {CONF_AUTH_MODE: AUTH_MODE_MODERN_ONLY},
+        },
+        options={CONF_AUTH_MODE: AUTH_MODE_MODERN_ONLY, CONF_MODERN_API_ENABLED: True},
+    )
+    clean_entry.add_to_hass(hass)
+    clean_flow = EbayOptionsFlow(clean_entry)
+    clean_flow.hass = hass
+    clean_flow._draft = {
+        **clean_entry.options,
+        CONF_BUYING_ENABLED: True,
+        CONF_SELLING_ENABLED: False,
+        CONF_MODERN_CAPABILITIES: [MODERN_CAPABILITY_WATCHLIST],
+    }
+    saved = asyncio.run(clean_flow.async_step_save())
+    assert saved["type"] == "create_entry"
+    assert CONF_PENDING_OPTIONS not in clean_entry.data
+
+
+def test_identity_security_conflicting_dual_ids_and_zero_xml(hass: Any) -> None:
+    """Conflicting dual identifiers must fail closed; missing legacy & identity scopes never call XML."""
+    from custom_components.ebay.account_identity import (
+        async_verify_entry_existing_identity,
+        merge_verified_reauth_identity,
+    )
+
+    # 1. Matching secondary identifier MUST NEVER override conflicting primary identifier
+    entry_existing = AccountIdentity(
+        account_id="EIAS-ACCOUNT-A",
+        identifier_type=AccountIdentifierType.EIASTOKEN,
+        username="user_a",
+        environment="production",
+        eias_token="EIAS-ACCOUNT-A",
+        modern_user_id="MOD-A",
+        binding_state=AccountBindingState.VERIFIED,
+    )
+    reauth_conflicting_primary = AccountIdentity(
+        account_id="EIAS-ACCOUNT-B",
+        identifier_type=AccountIdentifierType.EIASTOKEN,
+        username="user_a",
+        environment="production",
+        eias_token="EIAS-ACCOUNT-B",
+        modern_user_id="MOD-A",
+        binding_state=AccountBindingState.VERIFIED,
+    )
+    assert (
+        compare_account_identities(entry_existing, reauth_conflicting_primary)
+        == AccountEquivalence.DIFFERENT
+    )
+
+    # 2. Malformed or unverified durable IDs fail closed
+    malformed = AccountIdentity(
+        account_id=" ",
+        identifier_type=AccountIdentifierType.MODERN_USER_ID,
+        binding_state=AccountBindingState.VERIFIED,
+    )
+    assert not malformed.is_verified
+
+    # 3. merge_verified_reauth_identity fails closed on conflict and preserves dual link
+    import pytest
+
+    with pytest.raises(ValueError, match="non-equivalent"):
+        merge_verified_reauth_identity(entry_existing, reauth_conflicting_primary)
+    reauth_modern_only_same_link = AccountIdentity(
+        account_id="MOD-A",
+        identifier_type=AccountIdentifierType.MODERN_USER_ID,
+        username="user_a_renamed",
+        environment="production",
+        modern_user_id="MOD-A",
+        provenance=AccountIdentityProvenance.AUTHENTICATED_REST_IDENTITY,
+        binding_state=AccountBindingState.VERIFIED,
+    )
+    assert (
+        compare_account_identities(entry_existing, reauth_modern_only_same_link)
+        == AccountEquivalence.SAME
+    )
+    merged = merge_verified_reauth_identity(
+        entry_existing, reauth_modern_only_same_link
+    )
+    assert merged is not None
+    assert merged.account_id == "EIAS-ACCOUNT-A"
+    assert merged.modern_user_id == "MOD-A"
+
+    # 4. Conflicting REST vs GraphQL userId compare fails closed
+    rest_verified = AccountIdentity(
+        account_id="MOD-REST",
+        identifier_type=AccountIdentifierType.MODERN_USER_ID,
+        modern_user_id="MOD-REST",
+        username="same_name",
+        environment="production",
+        provenance=AccountIdentityProvenance.AUTHENTICATED_REST_IDENTITY,
+        binding_state=AccountBindingState.VERIFIED,
+    )
+    gql_verified_other = AccountIdentity(
+        account_id="MOD-DIFFERENT-GQL",
+        identifier_type=AccountIdentifierType.MODERN_USER_ID,
+        modern_user_id="MOD-DIFFERENT-GQL",
+        username="same_name",
+        environment="production",
+        provenance=AccountIdentityProvenance.AUTHENTICATED_GRAPHQL_USER,
+        binding_state=AccountBindingState.VERIFIED,
+    )
+    assert (
+        compare_account_identities(rest_verified, gql_verified_other)
+        == AccountEquivalence.DIFFERENT
+    )
+
+    # 5. Scopes lacking both CORE_SCOPE and SCOPE_IDENTITY_READONLY make ZERO XML GetUser calls
+    session_no_xml = MagicMock()
+    session_no_xml.post = MagicMock(
+        side_effect=AssertionError("XML must not be called")
+    )
+    res_no_scope = asyncio.run(
+        async_verify_authenticated_account(
+            session_no_xml,
+            environment="production",
+            access_token="tok",
+            client_id="cid",
+            site_id="0",
+            granted_scopes=SCOPE_BUY_WATCHLIST_READ,
+        )
+    )
+    assert res_no_scope.binding_state == AccountBindingState.FAILED
+    assert res_no_scope.failure_reason == IdentityFailureReason.AUTH_FAILED
+
+    # 6. async_verify_entry_existing_identity propagates entry scopes (even empty) to prevent legacy XML probe
+    mock_entry = MockConfigEntry(
+        domain="ebay",
+        entry_id="e-noscope",
+        data={
+            CONF_ENVIRONMENT: "production",
+            CONF_SITE_ID: "0",
+            CONF_CLIENT_ID: "cid",
+            CONF_OAUTH_SCOPES: SCOPE_BUY_WATCHLIST_READ,
+            "token": {"access_token": "tok"},
+            "account_id": "MOD-1",
+            "account_id_type": AccountIdentifierType.MODERN_USER_ID.value,
+        },
+    )
+    res_entry_check = asyncio.run(
+        async_verify_entry_existing_identity(session_no_xml, mock_entry)
+    )
+    assert res_entry_check.failure_reason == IdentityFailureReason.AUTH_FAILED

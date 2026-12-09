@@ -869,8 +869,28 @@ def test_graphql_sold_unsold_distinguishes_orders_commitments_cancellations() ->
                         {"listingId": "6002", "listing": {"listingId": "6002"}},
                         {"listingId": "6003", "listing": {"listingId": "6003"}},
                         {"listingId": "6004", "listing": {"listingId": "6004"}},
+                        {
+                            "listingId": "6005",
+                            "listing": {
+                                "listingId": "6005",
+                                "listingTerms": {
+                                    "lifecycleTerms": {
+                                        "listingStatus": "ENDED",
+                                        "endListingReason": "NOT_SOLD",
+                                    }
+                                },
+                                "items": [
+                                    {
+                                        "itemId": "6005",
+                                        "itemTerms": {
+                                            "availability": {"quantitySold": 0}
+                                        },
+                                    }
+                                ],
+                            },
+                        },
                     ],
-                    "pagination": {"nextCursor": None, "totalElements": 4},
+                    "pagination": {"nextCursor": None, "totalElements": 5},
                 }
             }
         }
@@ -882,7 +902,10 @@ def test_graphql_sold_unsold_distinguishes_orders_commitments_cancellations() ->
                     "orders": [
                         {
                             "orderId": "o1",
-                            "orderState": {"__typename": "OrderConfirmed"},
+                            "orderState": {
+                                "__typename": "OrderConfirmed",
+                                "fundingState": {"__typename": "PaymentsCompleted"},
+                            },
                             "orderLineItems": [
                                 {
                                     "orderLineItemId": "li1",
@@ -922,7 +945,10 @@ def test_graphql_sold_unsold_distinguishes_orders_commitments_cancellations() ->
                     "itemCommitments": [
                         {
                             "itemCommitmentId": "c1",
-                            "state": {"__typename": "ItemCommitmentActive"},
+                            "state": {
+                                "__typename": "ItemCommitmentActive",
+                                "fundingState": {"__typename": "PaymentsCompleted"},
+                            },
                             "lineItem": {
                                 "quantity": 1,
                                 "item": {"itemId": "6002"},
@@ -954,11 +980,12 @@ def test_graphql_sold_unsold_distinguishes_orders_commitments_cancellations() ->
     assert classified == {
         "6001": "sold",
         "6002": "sold",
-        "6003": "unsold",
-        "6004": "unsold",
+        "6003": "cancelled",
+        "6004": "cancelled",
+        "6005": "unsold",
     }
     assert sold_count == 2
-    assert unsold_count == 2
+    assert unsold_count == 1
 
 
 def test_graphql_current_user_and_browse_403_suppression() -> None:
@@ -1129,17 +1156,25 @@ def test_modern_item_parsers_edge_cases_and_browse_enrichment() -> None:
             },
             "12": {"quantity_sold": 0, "end_listing_reason": "LOST"},
             "13": {"quantity_sold": 0},
+            "14": {"quantity_sold": 0, "end_listing_reason": "NOT_SOLD"},
         },
         rest_orders={
-            "o1": {"cancel_status": "NONE", "listing_ids": ["12", "99"]},
+            "o1": {
+                "cancel_status": "NONE_REQUESTED",
+                "payment_status": "PAID",
+                "creation_date": "2026-11-25T00:00:00Z",
+                "listing_ids": ["12", "99"],
+            },
             "o2": {"cancel_status": "CANCELLED", "listing_ids": ["13"]},
         },
+        now=now,
     )
     assert cls_map == {
         "10": "sold",
         "11": "sold",
         "12": "sold",
-        "13": "unsold",
+        "13": "cancelled",
+        "14": "unsold",
         "99": "sold",
     }
     assert sold_n == 4
@@ -1368,7 +1403,21 @@ def test_graphql_ended_orders_commitments_and_error_branches() -> None:
         return_value=({"801": {"quantity_sold": 0}}, False)
     )
     client.async_fetch_orders = AsyncMock(
-        return_value=({"by_id": {"o1": {"listing_ids": ["801"]}}}, False)
+        return_value=(
+            {
+                "by_id": {
+                    "o1": {
+                        "cancel_status": "NONE_REQUESTED",
+                        "payment_status": "PAID",
+                        "listing_ids": ["801"],
+                    },
+                    "o2": {
+                        "listing_ids": ["802"],
+                    },
+                }
+            },
+            False,
+        )
     )
     cls_res, sold_n, unsold_n, trunc_res = asyncio.run(
         client.async_fetch_modern_sold_unsold_classification()
@@ -1643,6 +1692,11 @@ def test_modern_items_parser_edge_cases() -> None:
             "602": {"quantity_sold": 1, "listing_status": "ENDED"},
             "603": {"quantity_sold": 0, "listing_status": "ENDED"},
             "604": {"quantity_sold": 0, "listing_status": "ENDED"},
+            "605": {
+                "quantity_sold": 0,
+                "listing_status": "ENDED",
+                "end_listing_reason": "NOT_SOLD",
+            },
         },
         graphql_orders=[
             {
@@ -1652,7 +1706,10 @@ def test_modern_items_parser_edge_cases() -> None:
             },
             {
                 "orderId": "o-paid",
-                "orderState": {"__typename": "OrderConfirmed"},
+                "orderState": {
+                    "__typename": "OrderConfirmed",
+                    "fundingState": {"__typename": "PaymentsCompleted"},
+                },
                 "orderLineItems": [{"lineItem": {"item": {"itemId": "603"}}}],
             },
         ],
@@ -1663,11 +1720,12 @@ def test_modern_items_parser_edge_cases() -> None:
             }
         ],
     )
-    assert cls_map["601"] == "unsold"
+    assert cls_map["601"] == "cancelled"
     assert cls_map["602"] == "sold"
     assert cls_map["603"] == "sold"
-    assert cls_map["604"] == "unsold"
-    assert s_cnt == 2 and u_cnt == 2
+    assert cls_map["604"] == "cancelled"
+    assert cls_map["605"] == "unsold"
+    assert s_cnt == 2 and u_cnt == 1
 
 
 def test_modern_selling_ended_and_watchlist_edge_cases() -> None:
@@ -1787,7 +1845,7 @@ def test_modern_selling_ended_and_watchlist_edge_cases() -> None:
                     "activeListings": {
                         "__typename": "SellerListings",
                         "listings": [],
-                        "pagination": {"nextCursor": "", "totalElements": 0},
+                        "pagination": {"nextCursor": 123, "totalElements": 0},
                     }
                 }
             }
@@ -1797,6 +1855,29 @@ def test_modern_selling_ended_and_watchlist_edge_cases() -> None:
         client._session.post.side_effect = [_response(bad)]
         with pytest.raises((EbayParseError, EbayApiError)):
             asyncio.run(client.async_fetch_modern_selling_listings())
+
+    # Real eBay GraphQL empty SellerListings responses with pagination: None or nextCursor: ""
+    for empty_paging in (None, {"nextCursor": "", "totalElements": None}):
+        client._session.post.side_effect = [
+            _response(
+                {
+                    "data": {
+                        "sellerListingSearch": {
+                            "activeListings": {
+                                "__typename": "SellerListings",
+                                "listings": [],
+                                "pagination": empty_paging,
+                            }
+                        }
+                    }
+                }
+            )
+        ]
+        empty_selling, empty_trunc = asyncio.run(
+            client.async_fetch_modern_selling_listings()
+        )
+        assert empty_selling == {}
+        assert empty_trunc is False
 
     # Error branches for async_fetch_modern_ended_listings & userWatchList
     bad_ended_payloads = [
@@ -1830,7 +1911,7 @@ def test_modern_selling_ended_and_watchlist_edge_cases() -> None:
                     "endedListings": {
                         "__typename": "SellerListings",
                         "listings": [],
-                        "pagination": {"nextCursor": "", "totalElements": 0},
+                        "pagination": {"nextCursor": 123, "totalElements": 0},
                     }
                 }
             }
@@ -1876,7 +1957,7 @@ def test_modern_selling_ended_and_watchlist_edge_cases() -> None:
                 "userWatchList": {
                     "items": [],
                     "watchListCount": 0,
-                    "pagination": {"nextCursor": ""},
+                    "pagination": {"nextCursor": 123},
                 }
             }
         },
@@ -1885,3 +1966,327 @@ def test_modern_selling_ended_and_watchlist_edge_cases() -> None:
         client._session.post.side_effect = [_response(bad)]
         with pytest.raises(EbayParseError):
             asyncio.run(client.async_fetch_modern_watchlist(enrich_browse=False))
+
+
+def test_schema_page_size_budgets_partial_success_and_retries() -> None:
+    """Verify schema-verified pagination caps, partial detail extraction, retries, and cancellation."""
+    from datetime import datetime, timezone
+
+    from custom_components.ebay.clients.graphql import (
+        _BIDDING_PAGE_SIZE,
+        _BROWSE_BUDGET_PER_REFRESH,
+        _MAX_DETAIL_CALLS_PER_POLL,
+        _MAX_MODERN_REQUESTS_PER_REFRESH,
+    )
+    from custom_components.ebay.parsers.modern_items import (
+        classify_modern_sold_unsold_detailed,
+    )
+
+    assert _BIDDING_PAGE_SIZE == 20
+    assert _MAX_DETAIL_CALLS_PER_POLL == 25
+    assert _MAX_MODERN_REQUESTS_PER_REFRESH == 60
+    assert _BROWSE_BUDGET_PER_REFRESH == 20
+
+    client = _client()
+    # 1. ListingPartialSuccess includes partial `listing` data and is cached
+    detail_payload = {
+        "data": {
+            "sellerListings": {
+                "__typename": "ListingsSuccess",
+                "listings": [
+                    {
+                        "__typename": "ListingPartialSuccess",
+                        "listingId": "111",
+                        "listing": {
+                            "listingId": "111",
+                            "sellerProduct": {"title": "Partial Still Extracted"},
+                            "listingTerms": {
+                                "listingFormat": "FIXED_PRICE",
+                                "lifecycleTerms": {"listingStatus": "ACTIVE"},
+                            },
+                            "items": [],
+                        },
+                        "errors": [{"message": "minor warning"}],
+                    }
+                ],
+            }
+        }
+    }
+    client._session.post.side_effect = [_response(detail_payload)]
+    details = asyncio.run(client.async_fetch_modern_listing("111"))
+    assert details["listingId"] == "111"
+
+    # 2. HTTP 503 retry increments _last_retry_count; HTTP 429 records rate-limit & fails fast
+    retry_client = EbayApiClient(
+        MagicMock(),
+        environment="production",
+        client_id="client",
+        client_secret="secret",
+        runame="runame",
+        refresh_token="refresh",
+        site_id="0",
+        retry_policy=BoundedRetryPolicy(max_retries=1, base_delay=0),
+    )
+    retry_client.async_get_access_token = AsyncMock(return_value="access")
+    retry_client._session.post.side_effect = [
+        _response({"errors": [{"message": "Transient"}]}, status=503),
+        _response({"data": {"user": {"userId": "u1", "username": "seller"}}}),
+    ]
+    user_data = asyncio.run(
+        retry_client._async_graphql_query(ListingQuery.CURRENT_USER, {})
+    )
+    assert user_data["user"]["username"] == "seller"
+    assert retry_client._last_retry_count == 1
+
+    retry_client._session.post.side_effect = [
+        _response(
+            {"errors": [{"message": "Rate limit"}]},
+            status=429,
+            headers={"Retry-After": "12"},
+        )
+    ]
+    with pytest.raises(EbayGraphQLRateLimitError):
+        asyncio.run(retry_client._async_graphql_query(ListingQuery.CURRENT_USER, {}))
+
+    # 3. CancelledError must propagate immediately without being wrapped or retried
+    client._session.post.side_effect = asyncio.CancelledError()
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(client._async_graphql_query(ListingQuery.CURRENT_USER, {}))
+
+    # 4. Aggregate modern request budget and Browse deduplication/cap
+    client._begin_modern_refresh_budget()
+    try:
+        for _ in range(_MAX_MODERN_REQUESTS_PER_REFRESH):
+            assert client._consume_modern_request_budget() is True
+        assert client._consume_modern_request_budget() is False
+        assert client._modern_refresh_budget is not None
+        assert client._modern_refresh_budget["exhausted"] is True
+    finally:
+        client._end_modern_refresh_budget()
+
+    browse_client = _client()
+    browse_client.async_fetch_browse_item_summary = AsyncMock(
+        return_value={"title": "Browsed"}
+    )
+    browse_client._begin_modern_refresh_budget()
+    try:
+        items = [(str(1000 + i), f"v1|{1000 + i}|0") for i in range(25)]
+        # Deduplication + per-refresh budget cap of 20 Browse lookups
+        dup_items = items + items[:3]
+        enriched = asyncio.run(browse_client.async_enrich_items_via_browse(dup_items))
+        assert len(enriched) == _BROWSE_BUDGET_PER_REFRESH
+        assert (
+            browse_client.async_fetch_browse_item_summary.await_count
+            == _BROWSE_BUDGET_PER_REFRESH
+        )
+    finally:
+        browse_client._end_modern_refresh_budget()
+
+    # 5. Adversarial classify_modern_sold_unsold_detailed matrix
+    now = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    cls_map, detail_map, sold_cnt, unsold_cnt = classify_modern_sold_unsold_detailed(
+        ended_listings={
+            "2001": {},  # Missing qty & no order/end_reason -> unknown (never unsold)
+            "2002": {"quantity_sold": 0, "end_listing_reason": "NOT_SOLD"},
+            "2003": {
+                "quantity_sold": 1,
+                "quantity_available": 2,
+                "end_listing_reason": "LOST",
+            },
+            "2004": {},  # OrderMissingState -> unknown
+            "2005": {},  # OrderPlaced -> unpaid
+            "2006": {},  # ItemCommitmentActive (unpaid) -> unpaid
+            "2007": {},  # ItemCommitmentLocked -> unpaid
+            "2008": {},  # ItemCommitmentCompleted -> sold
+            "2009": {},  # REST order missing status -> unknown
+            "2010": {},  # Stale REST order (>60d) -> unknown
+        },
+        graphql_orders=[
+            {
+                "orderId": "o-missing-state",
+                "orderState": None,
+                "orderLineItems": [{"lineItem": {"item": {"itemId": "2004"}}}],
+            },
+            {
+                "orderId": "o-placed",
+                "orderState": {"__typename": "OrderPlaced"},
+                "orderLineItems": [{"lineItem": {"item": {"itemId": "2005"}}}],
+            },
+            {
+                "orderId": "o-completed-2003",
+                "orderState": {
+                    "__typename": "OrderConfirmed",
+                    "fundingState": {"__typename": "PaymentsCompleted"},
+                },
+                "confirmedAt": "2026-11-28T00:00:00Z",
+                "orderLineItems": [{"lineItem": {"item": {"itemId": "2003"}}}],
+            },
+        ],
+        commitments=[
+            {
+                "state": {"__typename": "ItemCommitmentActive"},
+                "lineItem": {"item": {"itemId": "2006"}},
+            },
+            {
+                "state": {"__typename": "ItemCommitmentLocked"},
+                "lineItem": {"item": {"itemId": "2007"}},
+            },
+            {
+                "state": {"__typename": "ItemCommitmentCompleted"},
+                "createdAt": "2026-11-29T00:00:00Z",
+                "lineItem": {"item": {"itemId": "2008"}},
+            },
+        ],
+        rest_orders={
+            "ro-missing": {"listing_ids": ["2009"]},
+            "ro-stale": {
+                "cancel_status": "NONE_REQUESTED",
+                "payment_status": "PAID",
+                "creation_date": "2026-01-01T00:00:00Z",
+                "listing_ids": ["2010"],
+            },
+            "ro-aged-out-valid": {
+                "cancel_status": "NONE_REQUESTED",
+                "payment_status": "PAID",
+                "creation_date": "2026-11-25T00:00:00Z",
+                "listing_ids": ["2999"],
+            },
+        },
+        now=now,
+        lookback_days=60,
+        evidence_truncated=False,
+    )
+    assert detail_map == {
+        "2001": "unknown",
+        "2002": "unsold",
+        "2003": "partially_sold",
+        "2004": "unknown",
+        "2005": "unpaid",
+        "2006": "unpaid",
+        "2007": "unpaid",
+        "2008": "completed",
+        "2009": "unknown",
+        "2010": "unknown",
+        "2999": "completed",
+    }
+    assert cls_map["2003"] == "sold"
+    assert cls_map["2008"] == "sold"
+    assert cls_map["2999"] == "sold"
+    assert cls_map["2001"] == "unknown"
+    assert cls_map["2002"] == "unsold"
+    assert sold_cnt == 3
+    assert unsold_cnt == 1
+
+    # With evidence_truncated=True, an ended listing without sold evidence stays unknown
+    trunc_cls, _det, _s, u_cnt = classify_modern_sold_unsold_detailed(
+        ended_listings={"3001": {"quantity_sold": 0, "end_listing_reason": "NOT_SOLD"}},
+        graphql_orders=[],
+        evidence_truncated=True,
+    )
+    assert trunc_cls == {"3001": "unknown"}
+    assert u_cnt == 0
+
+    # 6. Additional GraphQL/REST order & commitment sub-states + 403 fallback + user errors
+    from custom_components.ebay.parsers.modern_items import (
+        _classify_commitment_state,
+        _classify_graphql_order_state,
+        _classify_rest_order_state,
+    )
+
+    assert (
+        _classify_graphql_order_state(
+            {
+                "orderState": {
+                    "__typename": "OrderConfirmed",
+                    "cancelState": {"__typename": "ContractCancelCompleted"},
+                }
+            }
+        )
+        == "cancelled"
+    )
+    assert (
+        _classify_graphql_order_state(
+            {
+                "orderState": {
+                    "__typename": "OrderConfirmed",
+                    "fundingState": {"__typename": "PaymentsFailure"},
+                }
+            }
+        )
+        == "unpaid"
+    )
+    assert (
+        _classify_graphql_order_state({"orderState": {"__typename": "OrderAbandoned"}})
+        == "cancelled"
+    )
+    assert (
+        _classify_commitment_state(
+            {
+                "state": {
+                    "__typename": "ItemCommitmentActive",
+                    "cancelState": {"__typename": "ContractCancelCompleted"},
+                }
+            }
+        )
+        == "cancelled"
+    )
+    assert (
+        _classify_rest_order_state(
+            {"cancel_status": "NONE_REQUESTED", "payment_status": "PENDING"}
+        )
+        == "unpaid"
+    )
+    assert (
+        _classify_rest_order_state(
+            {"cancel_status": "NONE_REQUESTED", "payment_status": "FULLY_REFUNDED"}
+        )
+        == "cancelled"
+    )
+
+    # GraphQL orders 403 -> falls back to REST Fulfillment orders; commitments 403 -> continues safely
+    from custom_components.ebay.clients.scopes import SCOPE_FULFILLMENT_READONLY
+
+    fb_client = _client()
+    fb_client._granted_scopes = {
+        SCOPE_SELL_ORDER_READ,
+        SCOPE_SELL_COMMITMENT_READ,
+        SCOPE_FULFILLMENT_READONLY,
+    }
+    fb_client.async_fetch_modern_ended_listings = AsyncMock(
+        return_value=({"850": {"quantity_sold": 0}}, False)
+    )
+    fb_client.async_fetch_modern_seller_orders = AsyncMock(
+        side_effect=EbayGraphQLPermissionError("orders denied")
+    )
+    fb_client.async_fetch_modern_seller_commitments = AsyncMock(
+        side_effect=EbayGraphQLPermissionError("commitments denied")
+    )
+    fb_client.async_fetch_orders = AsyncMock(
+        return_value=(
+            {
+                "by_id": {
+                    "ro1": {
+                        "cancel_status": "NONE_REQUESTED",
+                        "payment_status": "PAID",
+                        "listing_ids": ["850"],
+                    }
+                }
+            },
+            False,
+        )
+    )
+    fb_cls, fb_s, fb_u, fb_trunc = asyncio.run(
+        fb_client.async_fetch_modern_sold_unsold_classification()
+    )
+    assert fb_cls == {"850": "sold"}
+    assert fb_s == 1 and fb_u == 0 and fb_trunc is False
+
+    # GraphQL user parser guards
+    u_client = _client()
+    for bad_user in (
+        {"data": {"user": None}},
+        {"data": {"user": {"userId": "  "}}},
+    ):
+        u_client._session.post.side_effect = [_response(bad_user)]
+        with pytest.raises(EbayParseError):
+            asyncio.run(u_client.async_fetch_graphql_user())

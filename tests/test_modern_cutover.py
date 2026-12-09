@@ -247,6 +247,7 @@ def test_mixed_provider_buying_uses_graphql_for_watched_and_xml_for_bidding() ->
             analytics_enabled=False,
             ending_soon_threshold_seconds=3600,
             granted_scopes=join_scopes((CORE_SCOPE, SCOPE_BUY_WATCHLIST_READ)),
+            modern_api_enabled=True,
             sections={SECTION_BUYING},
         )
     )
@@ -288,6 +289,7 @@ def test_403_entitlement_failure_caches_denial_and_falls_back_to_xml_once() -> N
             analytics_enabled=False,
             ending_soon_threshold_seconds=3600,
             granted_scopes=scopes,
+            modern_api_enabled=True,
             sections={SECTION_SELLING},
         )
     )
@@ -303,6 +305,7 @@ def test_403_entitlement_failure_caches_denial_and_falls_back_to_xml_once() -> N
             analytics_enabled=False,
             ending_soon_threshold_seconds=3600,
             granted_scopes=scopes,
+            modern_api_enabled=True,
             sections={SECTION_SELLING},
             previous=first,
         )
@@ -333,6 +336,7 @@ def test_non_permission_errors_do_not_hide_behind_xml_fallback(exc: Exception) -
                 analytics_enabled=False,
                 ending_soon_threshold_seconds=3600,
                 granted_scopes=join_scopes((CORE_SCOPE, SCOPE_SELL_LISTING_READ)),
+                modern_api_enabled=True,
                 sections={SECTION_SELLING},
             )
         )
@@ -625,6 +629,7 @@ def test_section_fetch_modern_only_missing_scopes_and_fallbacks() -> None:
                     SCOPE_SELL_ORDER_READ,
                 )
             ),
+            modern_api_enabled=True,
             sections={SECTION_BUYING, SECTION_SELLING},
         )
     )
@@ -687,3 +692,394 @@ def test_section_fetch_modern_only_missing_scopes_and_fallbacks() -> None:
     )
     assert "active_offers" in payload4["partial_failures"]
     assert payload4["selling"]["s1"]["offers"] == 3
+
+
+def test_modern_api_disabled_dual_uses_xml_and_non_core_never_calls_xml() -> None:
+    """Dual scopes with modern_api_enabled=False use XML; missing CORE_SCOPE never calls XML."""
+    dual_scopes = join_scopes(
+        (
+            CORE_SCOPE,
+            SCOPE_BUY_WATCHLIST_READ,
+            SCOPE_BUY_AUCTION_READ,
+            SCOPE_SELL_LISTING_READ,
+            SCOPE_SELL_OFFER_READ,
+            SCOPE_SELL_ORDER_READ,
+            SCOPE_IDENTITY_READONLY,
+        )
+    )
+    client = _client()
+    client.async_fetch_modern_watchlist = AsyncMock(
+        side_effect=AssertionError("GraphQL must not run when modern_api_enabled=False")
+    )
+    client.async_fetch_modern_selling_listings = AsyncMock(
+        side_effect=AssertionError("GraphQL must not run when modern_api_enabled=False")
+    )
+    client._fetch_buying_pages = AsyncMock(
+        return_value=({"w1": _sample_item("watched", "w1")}, {}, False, False)
+    )
+    client._fetch_selling_pages = AsyncMock(
+        return_value=({"s1": _sample_item("selling", "s1")}, False)
+    )
+    client.async_fetch_sold_unsold_classification = AsyncMock(
+        return_value=({}, 0, 0, False)
+    )
+    client._fetch_seller_list_views = AsyncMock(return_value=({}, False))
+    client._fetch_legacy_best_offers_into = AsyncMock()
+
+    payload_disabled = asyncio.run(
+        client.async_fetch_data(
+            buying_enabled=True,
+            selling_enabled=True,
+            analytics_enabled=False,
+            ending_soon_threshold_seconds=3600,
+            granted_scopes=dual_scopes,
+            modern_api_enabled=False,
+            sections={SECTION_BUYING, SECTION_SELLING},
+        )
+    )
+    assert payload_disabled["section_providers"]["watched"] == "trading_xml"
+    assert payload_disabled["section_providers"]["selling"] == "trading_xml"
+    client.async_fetch_modern_watchlist.assert_not_awaited()
+    client.async_fetch_modern_selling_listings.assert_not_awaited()
+
+    # Non-CORE_SCOPE grants (partial modern, modern-only, no applicable scopes) make 0 XML calls
+    for grant in (
+        "",
+        SCOPE_ANALYTICS_READONLY,
+        join_scopes((SCOPE_BUY_WATCHLIST_READ, SCOPE_SELL_ORDER_READ)),
+    ):
+        no_xml = _client()
+        no_xml.async_call_trading_api = AsyncMock(
+            side_effect=AssertionError("Trading XML must NEVER run without CORE_SCOPE")
+        )
+        no_xml._fetch_buying_pages = AsyncMock(
+            side_effect=AssertionError("Buying XML must NEVER run without CORE_SCOPE")
+        )
+        no_xml._fetch_selling_pages = AsyncMock(
+            side_effect=AssertionError("Selling XML must NEVER run without CORE_SCOPE")
+        )
+        no_xml.async_fetch_modern_watchlist = AsyncMock(return_value=({}, False))
+        no_xml.async_fetch_modern_sold_unsold_classification = AsyncMock(
+            return_value=({}, 0, 0, False)
+        )
+        res = asyncio.run(
+            no_xml.async_fetch_data(
+                buying_enabled=True,
+                selling_enabled=True,
+                analytics_enabled=False,
+                ending_soon_threshold_seconds=3600,
+                granted_scopes=grant,
+                modern_api_enabled=True,
+                sections={SECTION_BUYING, SECTION_SELLING},
+            )
+        )
+        assert "trading_xml" not in res["section_providers"].values()
+        no_xml.async_call_trading_api.assert_not_awaited()
+        no_xml._fetch_buying_pages.assert_not_awaited()
+        no_xml._fetch_selling_pages.assert_not_awaited()
+
+    # async_get_feedback_user_id also refuses XML when explicit scopes lack CORE_SCOPE & identity
+    fb_client = _client()
+    fb_client._granted_scopes = {SCOPE_SELL_ORDER_READ}
+    fb_client._granted_scopes_explicit = True
+    fb_client._has_legacy_xml = False
+    fb_client.async_call_trading_api = AsyncMock(
+        side_effect=AssertionError("GetUser XML must NOT run without CORE_SCOPE")
+    )
+    from custom_components.ebay.clients.errors import EbayPartialFailure
+
+    with pytest.raises(EbayPartialFailure, match="feedback_user_lookup"):
+        asyncio.run(fb_client.async_get_feedback_user_id())
+    fb_client.async_call_trading_api.assert_not_awaited()
+
+
+def test_cutover_suppresses_metric_events_and_unavailable_telemetry_is_none() -> None:
+    """Cutover transitions suppress false events; unknown telemetry returns None (never 0)."""
+    from homeassistant.const import STATE_UNKNOWN
+    from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+    from custom_components.ebay.parsers.payload import summarize_payload
+    from custom_components.ebay.sensor import EbaySummarySensor, SUMMARY_SENSORS
+
+    class Emitter(EbayEventMixin):
+        def __init__(self) -> None:
+            self.options = dict(DEFAULT_OPTIONS)
+            self._event_callbacks = {}
+            self._recent_events = {
+                "watching": [],
+                "bidding": [],
+                "selling": [],
+                "seller_ops": [],
+            }
+            self._recent_history_ending_soon = set()
+            self._price_drop_below_active = set()
+            self.emitted: list[tuple[str, str]] = []
+
+        def _emit(
+            self,
+            kind: str,
+            event_type: str,
+            item: dict[str, Any],
+            *,
+            record_history: bool | None = None,
+            history_key: Any = None,
+            **extra: Any,
+        ) -> bool:
+            self.emitted.append((kind, event_type))
+            return True
+
+    # 1. Price-drop & bid/watcher/view metric changes are suppressed on cutover, then resume
+    events_host = Emitter()
+    prev_item = {
+        **_sample_item("watched", "w100"),
+        "current_price": 50.0,
+        "bid_count": 2,
+        "watchers": 4,
+    }
+    curr_cutover = {
+        **_sample_item("watched", "w100"),
+        "current_price": 40.0,  # would normally fire price drop if not cutover
+        "bid_count": None,
+        "watchers": None,
+    }
+    old_data = {
+        "watched": {"w100": prev_item},
+        "bidding": {},
+        "selling": {},
+        "selling_classification": {},
+        "section_providers": {"watched": "trading_xml", "bidding": "trading_xml"},
+    }
+    cutover_data = {
+        "watched": {"w100": curr_cutover},
+        "bidding": {},
+        "selling": {},
+        "selling_classification": {},
+        "section_providers": {"watched": "graphql", "bidding": "trading_xml"},
+    }
+    events_host._detect_transition_events(old_data, cutover_data)
+    assert events_host.emitted == []
+
+    # Baseline price updated during cutover, so next steady-state drop triggers normally
+    next_steady = {
+        "watched": {"w100": {**_sample_item("watched", "w100"), "current_price": 30.0}},
+        "bidding": {},
+        "selling": {},
+        "selling_classification": {},
+        "section_providers": {"watched": "graphql", "bidding": "trading_xml"},
+    }
+    events_host._detect_transition_events(cutover_data, next_steady)
+    assert any(ev[1] == "watched_item_price_decreased" for ev in events_host.emitted)
+
+    # 2. Unknown selling views/watchers/offers return None (not 0) across payload & HA sensor
+    selling_unknown_metrics = {
+        "s1": {
+            "item_id": "s1",
+            "title": "Modern Item",
+            "current_price": 25.0,
+            "currency": "USD",
+            "end_time": None,
+            "seconds_left": 3600,
+            "url": "https://www.ebay.com/itm/s1",
+            "bid_count": None,
+            "watchers": None,
+            "views": None,
+            "offers": None,
+            "questions": None,
+            "quantity_sold": 0,
+        }
+    }
+    summary = summarize_payload({}, {}, selling_unknown_metrics, 3600)
+    assert summary["selling_total_views"] is None
+    assert summary["selling_total_watchers"] is None
+    assert summary["selling_total_offers"] is None
+    assert summary["highest_view_count_item"] is None
+    assert summary["highest_watcher_count_item"] is None
+
+    coord = MagicMock()
+    coord.data = {"summary": summary, "selling": selling_unknown_metrics}
+    entry = MockConfigEntry(domain="ebay", entry_id="entry-none-test")
+    views_desc = next(d for d in SUMMARY_SENSORS if d.key == "selling_total_views")
+    watchers_desc = next(
+        d for d in SUMMARY_SENSORS if d.key == "selling_total_watchers"
+    )
+    views_sensor = EbaySummarySensor(coord, entry, views_desc)
+    watchers_sensor = EbaySummarySensor(coord, entry, watchers_desc)
+    assert views_sensor.native_value is None
+    assert watchers_sensor.native_value is None
+    assert STATE_UNKNOWN  # HA maps None native_value to unknown
+
+
+def test_unknown_sold_unsold_does_not_overwrite_reliable_previous_classification() -> (
+    None
+):
+    """'unknown' or truncated sold/unsold status preserves prior 'sold'/'unsold' state."""
+    client = _client()
+    client.async_fetch_modern_selling_listings = AsyncMock(return_value=({}, False))
+    client.async_fetch_modern_sold_unsold_classification = AsyncMock(
+        return_value=({"s1": "unknown", "s2": "unpaid", "s3": "cancelled"}, 0, 0, True)
+    )
+    prev = {
+        "selling_classification": {"s1": "sold", "s2": "unpaid"},
+        "summary": {"sold_items_count": 1, "unsold_items_count": 0},
+    }
+    payload = asyncio.run(
+        client.async_fetch_data(
+            buying_enabled=False,
+            selling_enabled=True,
+            analytics_enabled=False,
+            ending_soon_threshold_seconds=3600,
+            granted_scopes=join_scopes(
+                (SCOPE_SELL_LISTING_READ, SCOPE_SELL_ORDER_READ)
+            ),
+            modern_api_enabled=True,
+            previous=prev,
+            sections={SECTION_SELLING},
+        )
+    )
+    assert payload["selling_classification"]["s1"] == "sold"
+    assert payload["selling_classification"]["s3"] == "cancelled"
+    assert payload["sold_item_ids"] == ["s1"]
+
+
+def test_capability_selection_and_scope_change_invalidation() -> None:
+    """Changing granted_scopes clears capability_cache; disabled capabilities skip GraphQL."""
+    from custom_components.ebay.const import (
+        MODERN_CAPABILITY_LISTINGS,
+        MODERN_CAPABILITY_WATCHLIST,
+    )
+
+    client = _client()
+    client.capability_cache.mark_denied(
+        ListingQuery.USER_WATCH_LIST.value,
+        "http_403",
+        environment="production",
+        site_id="0",
+    )
+    client.async_fetch_modern_watchlist = AsyncMock(return_value=({}, False))
+    client.async_fetch_modern_bidding = AsyncMock(
+        side_effect=AssertionError("Bidding capability disabled")
+    )
+    client.async_fetch_modern_selling_listings = AsyncMock(return_value=({}, False))
+    client.async_fetch_modern_active_offers = AsyncMock(
+        side_effect=AssertionError("Offers capability disabled")
+    )
+    client.async_fetch_modern_sold_unsold_classification = AsyncMock(
+        side_effect=AssertionError("Orders/commitments capability disabled")
+    )
+
+    # First poll establishes granted_scopes snapshot
+    asyncio.run(
+        client.async_fetch_data(
+            buying_enabled=True,
+            selling_enabled=True,
+            analytics_enabled=False,
+            ending_soon_threshold_seconds=3600,
+            granted_scopes=join_scopes(
+                (SCOPE_IDENTITY_READONLY, SCOPE_BUY_WATCHLIST_READ)
+            ),
+            modern_api_enabled=True,
+            modern_capabilities=[
+                MODERN_CAPABILITY_WATCHLIST,
+                MODERN_CAPABILITY_LISTINGS,
+            ],
+            sections={SECTION_BUYING, SECTION_SELLING},
+        )
+    )
+    assert client.capability_cache.is_denied(
+        ListingQuery.USER_WATCH_LIST.value, environment="production", site_id="0"
+    )
+    client.async_fetch_modern_watchlist.assert_not_awaited()
+
+    # Second poll with changed granted_scopes invalidates prior 403 cache entry
+    asyncio.run(
+        client.async_fetch_data(
+            buying_enabled=True,
+            selling_enabled=True,
+            analytics_enabled=False,
+            ending_soon_threshold_seconds=3600,
+            granted_scopes=join_scopes(
+                (
+                    SCOPE_IDENTITY_READONLY,
+                    SCOPE_BUY_WATCHLIST_READ,
+                    SCOPE_BUY_AUCTION_READ,
+                    SCOPE_SELL_LISTING_READ,
+                    SCOPE_SELL_OFFER_READ,
+                    SCOPE_SELL_ORDER_READ,
+                )
+            ),
+            modern_api_enabled=True,
+            modern_capabilities=[
+                MODERN_CAPABILITY_WATCHLIST,
+                MODERN_CAPABILITY_LISTINGS,
+            ],
+            sections={SECTION_BUYING, SECTION_SELLING},
+        )
+    )
+    assert not client.capability_cache.is_denied(
+        ListingQuery.USER_WATCH_LIST.value, environment="production", site_id="0"
+    )
+    client.async_fetch_modern_watchlist.assert_awaited_once()
+    client.async_fetch_modern_selling_listings.assert_awaited_once()
+
+
+def test_optional_rest_sections_partial_failures_and_truncation_in_modern_only() -> (
+    None
+):
+    """Optional REST sections propagate partial failures & truncation without XML."""
+    from custom_components.ebay.clients.errors import EbayPartialFailure
+    from custom_components.ebay.clients.scopes import (
+        SCOPE_ANALYTICS_READONLY,
+        SCOPE_FULFILLMENT_READONLY,
+        SCOPE_PAYMENT_DISPUTE,
+    )
+    from custom_components.ebay.const import (
+        SECTION_FULFILLMENT,
+        SECTION_SELLER_STANDARDS,
+    )
+
+    client = _client()
+    client.async_call_trading_api = AsyncMock(
+        side_effect=AssertionError("Trading XML must not run in modern-only")
+    )
+    client.async_fetch_orders = AsyncMock(return_value=({"by_id": {}}, True))
+    client.async_fetch_payment_disputes = AsyncMock(
+        side_effect=EbayApiError("disputes down", status=503)
+    )
+    client.async_fetch_seller_standards = AsyncMock(
+        side_effect=EbayApiError("standards down", status=503)
+    )
+    client.async_fetch_feedback = AsyncMock(
+        side_effect=EbayPartialFailure("feedback_user_lookup")
+    )
+
+    scopes = join_scopes(
+        (
+            SCOPE_IDENTITY_READONLY,
+            SCOPE_FULFILLMENT_READONLY,
+            SCOPE_PAYMENT_DISPUTE,
+            SCOPE_ANALYTICS_READONLY,
+            SCOPE_FEEDBACK,
+        )
+    )
+    res = asyncio.run(
+        client.async_fetch_data(
+            buying_enabled=False,
+            selling_enabled=False,
+            analytics_enabled=False,
+            fulfillment_enabled=True,
+            seller_standards_enabled=True,
+            feedback_enabled=True,
+            ending_soon_threshold_seconds=3600,
+            granted_scopes=scopes,
+            modern_api_enabled=True,
+            sections={
+                SECTION_FULFILLMENT,
+                SECTION_SELLER_STANDARDS,
+                SECTION_FEEDBACK,
+            },
+        )
+    )
+    assert "orders_truncated" in res["partial_failures"]
+    assert "payment_disputes" in res["partial_failures"]
+    assert "seller_standards" in res["partial_failures"]
+    assert "feedback_user_lookup" in res["partial_failures"]
