@@ -1223,3 +1223,162 @@ async def test_xml_decommissioned_selling_and_zero_xml_identity_guard() -> None:
     assert payload["section_providers"]["selling"] == "unavailable"
     assert payload["section_providers"]["watched"] == "trading_xml"
     assert "222000222" in payload["selling"]
+
+
+async def test_guided_upgrade_validation_and_http_410_decommission_branches(
+    hass: HomeAssistant,
+) -> None:
+    """Exercise validation errors, manual reauth reuse, and HTTP 410/cached XML branches."""
+    from custom_components.ebay.clients.capabilities import ApiCapabilityCache
+
+    # 1. Options flow api_authorization validation + denied capabilities summary
+    cache = ApiCapabilityCache()
+    cache.mark_denied(
+        "userWatchList", "forbidden", environment=ENV_PRODUCTION, site_id="0"
+    )
+    entry_with_denied = MockConfigEntry(
+        domain=DOMAIN,
+        entry_id="opt_cov_1",
+        unique_id="production:EIAS-COV-1",
+        version=5,
+        data={k: v for k, v in _v130_entry_data().items() if k != CONF_OAUTH_SCOPES},
+        options=_v130_options(),
+    )
+    entry_with_denied.runtime_data = MagicMock(
+        api=MagicMock(capability_cache=cache),
+        data={},
+    )
+    entry_with_denied.add_to_hass(hass)
+
+    opt_flow = EbayOptionsFlow(entry_with_denied)
+    opt_flow.hass = hass
+    form = await opt_flow.async_step_api_authorization()
+    assert (
+        "userWatchList (forbidden)"
+        in form["description_placeholders"]["denied_capabilities_summary"]
+    )
+    assert "Unknown" in form["description_placeholders"]["granted_scopes_summary"]
+
+    err_mode = await opt_flow.async_step_api_authorization(
+        {CONF_AUTH_MODE: "bogus", CONF_MODERN_CAPABILITIES: []}
+    )
+    assert err_mode["errors"] == {CONF_AUTH_MODE: "invalid_auth_mode"}
+
+    err_caps = await opt_flow.async_step_api_authorization(
+        {CONF_AUTH_MODE: AUTH_MODE_MODERN_ONLY, CONF_MODERN_CAPABILITIES: []}
+    )
+    assert err_caps["errors"] == {
+        CONF_MODERN_CAPABILITIES: "modern_capabilities_required"
+    }
+
+    # Empty scopes string branch
+    hass.config_entries.async_update_entry(
+        entry_with_denied,
+        data={**entry_with_denied.data, CONF_OAUTH_SCOPES: ""},
+    )
+    opt_flow2 = EbayOptionsFlow(entry_with_denied)
+    opt_flow2.hass = hass
+    form2 = await opt_flow2.async_step_api_authorization()
+    assert form2["description_placeholders"]["granted_scopes_summary"] == "None"
+
+    # 2. Config flow reauth_confirm without stored credentials -> ["credentials"] only
+    incomplete_entry = MockConfigEntry(
+        domain=DOMAIN,
+        entry_id="incomplete_1",
+        version=5,
+        data={CONF_ENVIRONMENT: ENV_PRODUCTION},
+        options={},
+    )
+    incomplete_entry.add_to_hass(hass)
+    inc_flow = EbayConfigFlow()
+    inc_flow.hass = hass
+    inc_flow.context = {
+        "source": config_entries.SOURCE_REAUTH,
+        "entry_id": incomplete_entry.entry_id,
+    }
+    inc_flow._get_reauth_entry = lambda: incomplete_entry  # type: ignore[method-assign]
+    inc_confirm = await inc_flow.async_step_reauth_confirm()
+    assert inc_confirm["menu_options"] == ["credentials"]
+
+    # 3. adjust_capabilities validation errors & manual reuse branch
+    full_entry = MockConfigEntry(
+        domain=DOMAIN,
+        entry_id="manual_reuse_1",
+        unique_id="production:EIAS-LEGACY-1",
+        version=5,
+        data=_v130_entry_data(),
+        options={**DEFAULT_OPTIONS, CONF_AUTH_MODE: AUTH_MODE_DUAL},
+    )
+    full_entry.add_to_hass(hass)
+    adj_flow = EbayConfigFlow()
+    adj_flow.hass = hass
+    adj_flow.context = {
+        "source": config_entries.SOURCE_REAUTH,
+        "entry_id": full_entry.entry_id,
+    }
+    adj_flow._get_reauth_entry = lambda: full_entry  # type: ignore[method-assign]
+    bad_adj = await adj_flow.async_step_adjust_capabilities(
+        {
+            CONF_AUTH_MODE: AUTH_MODE_MODERN_ONLY,
+            CONF_MODERN_CAPABILITIES: [],
+            "manual_authorization": True,
+        }
+    )
+    assert bad_adj["errors"] == {
+        CONF_MODERN_CAPABILITIES: "modern_capabilities_required"
+    }
+    manual_next = await adj_flow.async_step_adjust_capabilities(
+        {
+            CONF_AUTH_MODE: AUTH_MODE_DUAL,
+            CONF_MODERN_CAPABILITIES: [MODERN_CAPABILITY_LISTINGS],
+            "manual_authorization": True,
+        }
+    )
+    assert manual_next["type"] == "form"
+    assert manual_next["step_id"] == "manual"
+
+    # 4. Real _async_call_trading_api_once HTTP 410 & XML ErrorCode 2 decommission detection
+    for resp_status, resp_body in (
+        (410, ""),
+        (
+            200,
+            '<GetMyeBayBuyingResponse xmlns="urn:ebay:apis:eBLBaseComponents">'
+            "<Ack>Failure</Ack>"
+            "<Errors><ErrorCode>2</ErrorCode><ShortMessage>Unsupported verb</ShortMessage></Errors>"
+            "</GetMyeBayBuyingResponse>",
+        ),
+    ):
+        mock_resp = MagicMock(
+            status=resp_status,
+            headers={},
+            text=AsyncMock(return_value=resp_body),
+        )
+        mock_session = MagicMock()
+        mock_session.post = MagicMock(
+            return_value=MagicMock(
+                __aenter__=AsyncMock(return_value=mock_resp),
+                __aexit__=AsyncMock(return_value=None),
+            )
+        )
+        tclient = EbayApiClient(
+            mock_session,
+            environment=ENV_PRODUCTION,
+            client_id="cid",
+            client_secret="sec",
+            runame="runame",
+            refresh_token="ref",
+            site_id="0",
+        )
+        tclient._access_token = "tok"
+        tclient._access_token_expires_at = datetime.now(timezone.utc) + timedelta(
+            hours=1
+        )
+        with pytest.raises(EbayTradingOperationUnavailableError):
+            await tclient._async_call_trading_api_once(
+                "GetMyeBayBuying", "<GetMyeBayBuyingRequest/>"
+            )
+        assert tclient.capability_cache.is_denied(
+            "trading:GetMyeBayBuying",
+            environment=ENV_PRODUCTION,
+            site_id="0",
+        )
