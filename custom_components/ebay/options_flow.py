@@ -8,11 +8,23 @@ from homeassistant import config_entries
 from homeassistant.helpers import selector
 import voluptuous as vol
 
-from .clients.scopes import missing_scopes_for_options
+from .clients.scopes import (
+    has_core_scope,
+    has_modern_core_scopes,
+    infer_auth_mode,
+    missing_scopes_for_options,
+    normalize_modern_capabilities,
+)
 from .const import (
     ALLOWED_PER_ITEM_CAPS,
+    ALL_MODERN_CAPABILITIES,
+    AUTH_MODE_DUAL,
+    AUTH_MODE_LEGACY,
+    AUTH_MODE_MODERN_ONLY,
+    AUTH_MODES,
     CONF_ACCOUNT_PRIVILEGES_ENABLED,
     CONF_ANALYTICS_ENABLED,
+    CONF_AUTH_MODE,
     CONF_BUYING_ENABLED,
     CONF_ENDING_SOON_THRESHOLD,
     CONF_ENTITY_MODE,
@@ -21,6 +33,7 @@ from .const import (
     CONF_FULFILLMENT_ENABLED,
     CONF_MESSAGES_ENABLED,
     CONF_MODERN_API_ENABLED,
+    CONF_MODERN_CAPABILITIES,
     CONF_OAUTH_SCOPES,
     CONF_PENDING_OPTIONS,
     CONF_PER_ITEM_CAP,
@@ -78,6 +91,19 @@ class EbayOptionsFlow(config_entries.OptionsFlow):
                 )
             except ValueError:
                 merged[CONF_PINNED_ITEM_PRICE_TARGETS] = []
+            granted = self._config_entry.data.get(CONF_OAUTH_SCOPES)
+            if (
+                CONF_AUTH_MODE not in merged
+                or merged.get(CONF_AUTH_MODE) not in AUTH_MODES
+            ):
+                merged[CONF_AUTH_MODE] = infer_auth_mode(granted, merged)
+            if (
+                granted is not None
+                and not has_core_scope(granted)
+                and has_modern_core_scopes(granted)
+                and CONF_MODERN_API_ENABLED not in self._config_entry.options
+            ):
+                merged[CONF_MODERN_API_ENABLED] = True
             self._draft = merged
         return self._draft
 
@@ -85,8 +111,13 @@ class EbayOptionsFlow(config_entries.OptionsFlow):
         """Return a reauth hint when draft-enabled features lack granted scopes."""
         draft = self._ensure_draft()
         granted = self._config_entry.data.get(CONF_OAUTH_SCOPES)
-        missing = missing_scopes_for_options(granted, draft)
-        if any(draft.get(key) and key in missing for key in feature_keys):
+        missing = missing_scopes_for_options(
+            granted, draft, auth_mode=draft.get(CONF_AUTH_MODE)
+        )
+        if any(
+            key in missing and (draft.get(key) or key == CONF_AUTH_MODE)
+            for key in feature_keys
+        ):
             return _MISSING_SCOPE_NOTE
         return ""
 
@@ -125,16 +156,53 @@ class EbayOptionsFlow(config_entries.OptionsFlow):
     async def async_step_general(
         self, user_input: dict[str, Any] | None = None
     ) -> config_entries.ConfigFlowResult:
-        """Edit general polling options."""
+        """Edit general polling and modern API options."""
         draft = self._ensure_draft()
+        errors: dict[str, str] = {}
         if user_input is not None:
-            draft.update(user_input)
-            return await self.async_step_init()
+            candidate = {**draft, **user_input}
+            if CONF_MODERN_CAPABILITIES in user_input:
+                caps = normalize_modern_capabilities(
+                    user_input.get(CONF_MODERN_CAPABILITIES)
+                )
+                candidate[CONF_MODERN_CAPABILITIES] = (
+                    caps if caps is not None else list(ALL_MODERN_CAPABILITIES)
+                )
+            # If user toggled modern_api_enabled on without touching auth_mode,
+            # promote legacy -> dual so existing opt-in callers transition cleanly.
+            if (
+                CONF_AUTH_MODE not in user_input
+                and candidate.get(CONF_AUTH_MODE) == AUTH_MODE_LEGACY
+                and bool(user_input.get(CONF_MODERN_API_ENABLED))
+            ):
+                candidate[CONF_AUTH_MODE] = AUTH_MODE_DUAL
+            auth_mode = str(candidate.get(CONF_AUTH_MODE) or AUTH_MODE_LEGACY)
+            if auth_mode not in AUTH_MODES:
+                errors[CONF_AUTH_MODE] = "invalid_auth_mode"
+            elif auth_mode == AUTH_MODE_MODERN_ONLY and not bool(
+                candidate.get(CONF_MODERN_API_ENABLED)
+            ):
+                errors[CONF_MODERN_API_ENABLED] = "modern_only_requires_modern_api"
+            elif auth_mode == AUTH_MODE_LEGACY and bool(
+                candidate.get(CONF_MODERN_API_ENABLED)
+            ):
+                errors[CONF_MODERN_API_ENABLED] = (
+                    "legacy_mode_conflicts_with_modern_api"
+                )
+            if not errors:
+                draft.update(candidate)
+                return await self.async_step_init()
+            draft_for_form = candidate
+        else:
+            draft_for_form = draft
         return self.async_show_form(
             step_id="general",
-            data_schema=_schema_general(draft),
+            data_schema=_schema_general(draft_for_form),
+            errors=errors,
             description_placeholders={
-                "missing_scope_note": self._missing_scope_note(CONF_MODERN_API_ENABLED),
+                "missing_scope_note": self._missing_scope_note(
+                    CONF_MODERN_API_ENABLED, CONF_AUTH_MODE
+                ),
             },
         )
 
@@ -396,7 +464,9 @@ class EbayOptionsFlow(config_entries.OptionsFlow):
             draft[CONF_ANALYTICS_ENABLED] = False
 
         granted = self._config_entry.data.get(CONF_OAUTH_SCOPES)
-        if missing_scopes_for_options(granted, draft):
+        if missing_scopes_for_options(
+            granted, draft, auth_mode=draft.get(CONF_AUTH_MODE)
+        ):
             # Keep live options unchanged until reauth grants the new scopes.
             self._store_pending_options(dict(draft))
             self.hass.async_create_task(
@@ -436,15 +506,66 @@ class EbayOptionsFlow(config_entries.OptionsFlow):
 
 def _schema_general(options: dict[str, Any]) -> vol.Schema:
     """Build the General options schema."""
+    auth_mode_options = [
+        selector.SelectOptionDict(
+            value=AUTH_MODE_LEGACY,
+            label="Legacy Trading XML (compatible)",
+        ),
+        selector.SelectOptionDict(
+            value=AUTH_MODE_DUAL,
+            label="Transitional dual (Modern + Trading XML fallback)",
+        ),
+        selector.SelectOptionDict(
+            value=AUTH_MODE_MODERN_ONLY,
+            label="Modern-only (GraphQL & Identity, zero Trading XML)",
+        ),
+    ]
+    capability_labels = {
+        "watchlist": "Watchlist (buy.watchlist.read)",
+        "bidding": "Bidding activity (buy.auction.read)",
+        "listings": "Seller active & ended listings (sell.listing.read)",
+        "offers": "Best offers / negotiations (sell.offer.read)",
+        "orders": "Seller orders (sell.order.read)",
+        "commitments": "Seller item commitments (sell.commitment.read)",
+    }
+    capability_options = [
+        selector.SelectOptionDict(value=cap, label=capability_labels.get(cap, cap))
+        for cap in ALL_MODERN_CAPABILITIES
+    ]
+    current_caps = normalize_modern_capabilities(options.get(CONF_MODERN_CAPABILITIES))
+    if current_caps is None:
+        current_caps = list(ALL_MODERN_CAPABILITIES)
+    current_mode = str(options.get(CONF_AUTH_MODE) or AUTH_MODE_LEGACY)
+    if current_mode not in AUTH_MODES:
+        current_mode = AUTH_MODE_LEGACY
     return vol.Schema(
         {
             vol.Required(
                 CONF_POLL_INTERVAL, default=options[CONF_POLL_INTERVAL]
             ): vol.All(vol.Coerce(int), vol.Range(min=5, max=1440)),
             vol.Optional(
+                CONF_AUTH_MODE,
+                default=current_mode,
+            ): selector.SelectSelector(
+                selector.SelectSelectorConfig(
+                    options=auth_mode_options,
+                    mode=selector.SelectSelectorMode.DROPDOWN,
+                )
+            ),
+            vol.Optional(
                 CONF_MODERN_API_ENABLED,
                 default=bool(options.get(CONF_MODERN_API_ENABLED, False)),
             ): bool,
+            vol.Optional(
+                CONF_MODERN_CAPABILITIES,
+                default=current_caps,
+            ): selector.SelectSelector(
+                selector.SelectSelectorConfig(
+                    options=capability_options,
+                    multiple=True,
+                    mode=selector.SelectSelectorMode.DROPDOWN,
+                )
+            ),
         }
     )
 

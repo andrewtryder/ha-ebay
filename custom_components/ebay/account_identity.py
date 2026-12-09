@@ -11,6 +11,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import unicodedata
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -41,6 +42,24 @@ _LOGGER = logging.getLogger(__name__)
 
 # Timeout for user-initiated account identity verification
 DEFAULT_IDENTITY_VERIFICATION_TIMEOUT = 15.0
+
+
+def _is_valid_durable_id(value: Any) -> bool:
+    """Return True when value is a clean, non-empty, printable durable identifier."""
+    if not isinstance(value, str):
+        return False
+    clean = value.strip()
+    if not clean or len(clean) > 256:
+        return False
+    for ch in clean:
+        if ch.isspace():
+            return False
+        code = ord(ch)
+        if code < 32 or (127 <= code <= 159):
+            return False
+        if unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp", "Zs"):
+            return False
+    return True
 
 
 def pseudonymize_identifier(val: str | None, prefix: str = "user") -> str:
@@ -130,10 +149,27 @@ class AccountIdentity:
 
     @property
     def is_verified(self) -> bool:
-        """Return True if account binding is actively verified."""
-        return self.binding_state == AccountBindingState.VERIFIED and bool(
-            self.account_id
-        )
+        """Return True if account binding is actively verified and internally consistent."""
+        if self.binding_state != AccountBindingState.VERIFIED:
+            return False
+        if not _is_valid_durable_id(self.account_id):
+            return False
+        if self.identifier_type == AccountIdentifierType.UNKNOWN:
+            return False
+        clean_id = str(self.account_id).strip()
+        if (
+            self.identifier_type == AccountIdentifierType.EIASTOKEN
+            and self.eias_token is not None
+            and self.eias_token.strip() != clean_id
+        ):
+            return False
+        if (
+            self.identifier_type == AccountIdentifierType.MODERN_USER_ID
+            and self.modern_user_id is not None
+            and self.modern_user_id.strip() != clean_id
+        ):
+            return False
+        return True
 
     @property
     def effective_eias_token(self) -> str | None:
@@ -437,6 +473,52 @@ def is_same_account(
     return compare_account_identities(identity_a, identity_b) == AccountEquivalence.SAME
 
 
+def merge_verified_reauth_identity(
+    existing: AccountIdentity,
+    fresh: AccountIdentity,
+) -> AccountIdentity:
+    """Merge a newly verified reauth identity onto an existing verified identity.
+
+    Preserves the existing durable primary identifier and entity continuity while
+    retaining or upgrading dual-verified ``eias_token`` / ``modern_user_id`` links.
+    """
+    if compare_account_identities(existing, fresh) != AccountEquivalence.SAME:
+        raise ValueError("Cannot merge non-equivalent account identities")
+
+    eias_token = existing.effective_eias_token or fresh.effective_eias_token
+    modern_user_id = existing.effective_modern_user_id or fresh.effective_modern_user_id
+
+    if existing.is_durable_identifier:
+        account_id = existing.account_id
+        identifier_type = existing.identifier_type
+    else:
+        account_id = fresh.account_id
+        identifier_type = fresh.identifier_type
+
+    if eias_token and modern_user_id:
+        provenance = AccountIdentityProvenance.DUAL_VERIFIED
+    elif existing.provenance == AccountIdentityProvenance.DUAL_VERIFIED:
+        provenance = AccountIdentityProvenance.DUAL_VERIFIED
+    else:
+        provenance = fresh.provenance
+
+    return AccountIdentity(
+        entry_id=existing.entry_id or fresh.entry_id,
+        environment=existing.environment,
+        client_id=fresh.client_id or existing.client_id,
+        account_id=account_id,
+        identifier_type=identifier_type,
+        username=fresh.username or existing.username,
+        binding_state=AccountBindingState.VERIFIED,
+        provenance=provenance,
+        verified_at=fresh.verified_at or datetime.now(timezone.utc),
+        failure_reason=IdentityFailureReason.NONE,
+        reauth_generation=existing.reauth_generation,
+        eias_token=eias_token,
+        modern_user_id=modern_user_id,
+    )
+
+
 async def async_verify_modern_account_identity(
     session: aiohttp.ClientSession,
     *,
@@ -520,6 +602,13 @@ async def async_verify_modern_account_identity(
             client_id=client_id,
             binding_state=AccountBindingState.FAILED,
             failure_reason=IdentityFailureReason.MISSING_IDENTIFIER,
+        )
+    if not _is_valid_durable_id(raw_user_id):
+        return AccountIdentity(
+            environment=environment,
+            client_id=client_id,
+            binding_state=AccountBindingState.FAILED,
+            failure_reason=IdentityFailureReason.MALFORMED_RESPONSE,
         )
     modern_user_id = raw_user_id.strip()
     raw_username = payload.get("username")
@@ -609,12 +698,55 @@ async def async_verify_graphql_account_identity(
             failure_reason=IdentityFailureReason.MALFORMED_RESPONSE,
         )
 
-    if not isinstance(payload, dict) or payload.get("errors"):
+    if not isinstance(payload, dict):
         return AccountIdentity(
             environment=environment,
             client_id=client_id,
             binding_state=AccountBindingState.FAILED,
             failure_reason=IdentityFailureReason.MALFORMED_RESPONSE,
+        )
+    errors = payload.get("errors")
+    if errors:
+        auth_codes = {
+            "UNAUTHENTICATED",
+            "INVALID_TOKEN",
+            "TOKEN_EXPIRED",
+            "EXPIRED_TOKEN",
+            "FORBIDDEN",
+            "PERMISSION_DENIED",
+            "ACCESS_DENIED",
+            "INSUFFICIENT_SCOPE",
+            "UNAUTHORIZED_SCOPE",
+            "UNAUTHORIZED",
+        }
+        is_auth_err = False
+        if isinstance(errors, list):
+            for err in errors:
+                if not isinstance(err, dict):
+                    continue
+                ext = err.get("extensions") or {}
+                if not isinstance(ext, dict):
+                    ext = {}
+                if ext.get("httpStatus") in (401, 403) or ext.get("status") in (
+                    401,
+                    403,
+                ):
+                    is_auth_err = True
+                    break
+                for key in ("code", "classification", "errorCode"):
+                    val = ext.get(key) or err.get(key)
+                    if isinstance(val, str) and val.strip().upper() in auth_codes:
+                        is_auth_err = True
+                        break
+        return AccountIdentity(
+            environment=environment,
+            client_id=client_id,
+            binding_state=AccountBindingState.FAILED,
+            failure_reason=(
+                IdentityFailureReason.AUTH_FAILED
+                if is_auth_err
+                else IdentityFailureReason.MALFORMED_RESPONSE
+            ),
         )
     data = payload.get("data")
     user = data.get("user") if isinstance(data, dict) else None
@@ -632,6 +764,13 @@ async def async_verify_graphql_account_identity(
             client_id=client_id,
             binding_state=AccountBindingState.FAILED,
             failure_reason=IdentityFailureReason.MISSING_IDENTIFIER,
+        )
+    if not _is_valid_durable_id(raw_user_id):
+        return AccountIdentity(
+            environment=environment,
+            client_id=client_id,
+            binding_state=AccountBindingState.FAILED,
+            failure_reason=IdentityFailureReason.MALFORMED_RESPONSE,
         )
     modern_user_id = raw_user_id.strip()
     raw_username = user.get("username")
@@ -674,6 +813,16 @@ async def async_verify_authenticated_account(
     - With ``commerce.identity.readonly`` only (no ``CORE_SCOPE``), uses REST
       Identity ``getUser`` (with GraphQL ``user`` fallback) and zero XML calls.
     """
+    if granted_scopes is None:
+        return await _async_verify_trading_get_user(
+            session,
+            environment=environment,
+            access_token=access_token,
+            client_id=client_id,
+            site_id=site_id,
+            timeout_seconds=timeout_seconds,
+        )
+
     scope_set = (
         granted_scopes
         if isinstance(granted_scopes, set)
@@ -681,6 +830,14 @@ async def async_verify_authenticated_account(
     )
     has_identity_scope = SCOPE_IDENTITY_READONLY in scope_set
     has_legacy_core = CORE_SCOPE in scope_set
+
+    if not has_identity_scope and not has_legacy_core:
+        return AccountIdentity(
+            environment=environment,
+            client_id=client_id,
+            binding_state=AccountBindingState.FAILED,
+            failure_reason=IdentityFailureReason.AUTH_FAILED,
+        )
 
     if not has_identity_scope:
         return await _async_verify_trading_get_user(
@@ -783,6 +940,7 @@ async def _async_verify_trading_get_user(
             headers=headers,
             data=xml_request.encode("utf-8"),
             timeout=aiohttp.ClientTimeout(total=timeout_seconds),
+            allow_redirects=False,
         ) as resp:
             if resp.status in (401, 403):
                 return AccountIdentity(
@@ -925,6 +1083,13 @@ async def _async_verify_trading_get_user(
     raw_eias = (
         eias_elem.text.strip() if eias_elem is not None and eias_elem.text else ""
     )
+    if eias_elem is not None and eias_elem.text and not _is_valid_durable_id(raw_eias):
+        return AccountIdentity(
+            environment=environment,
+            client_id=client_id,
+            binding_state=AccountBindingState.FAILED,
+            failure_reason=IdentityFailureReason.MALFORMED_RESPONSE,
+        )
     if raw_eias:
         account_id = raw_eias
         id_type = AccountIdentifierType.EIASTOKEN
@@ -974,7 +1139,6 @@ async def async_verify_entry_existing_identity(
 
     access_token = token.get("access_token")
     entry_scopes = entry_data.get(CONF_OAUTH_SCOPES)
-    has_identity = SCOPE_IDENTITY_READONLY in parse_scope_set(entry_scopes)
     if access_token and isinstance(access_token, str) and access_token.strip():
         kwargs: dict[str, Any] = {
             "environment": environment,
@@ -983,7 +1147,7 @@ async def async_verify_entry_existing_identity(
             "site_id": site_id,
             "timeout_seconds": timeout_seconds,
         }
-        if has_identity:
+        if entry_scopes is not None:
             kwargs["granted_scopes"] = entry_scopes
         identity = await async_verify_authenticated_account(session, **kwargs)
         if identity.is_verified:
@@ -1016,6 +1180,7 @@ async def async_verify_entry_existing_identity(
                 headers=headers,
                 data=data,
                 timeout=aiohttp.ClientTimeout(total=timeout_seconds),
+                allow_redirects=False,
             ) as resp:
                 if resp.status != 200:
                     _LOGGER.debug(
@@ -1053,7 +1218,7 @@ async def async_verify_entry_existing_identity(
                 "site_id": site_id,
                 "timeout_seconds": timeout_seconds,
             }
-            if has_identity:
+            if entry_scopes is not None:
                 kwargs_refresh["granted_scopes"] = entry_scopes
             refreshed_identity = await async_verify_authenticated_account(
                 session, **kwargs_refresh

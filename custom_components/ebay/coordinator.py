@@ -35,6 +35,7 @@ from .const import (
     CONF_FULFILLMENT_ENABLED,
     CONF_MESSAGES_ENABLED,
     CONF_MODERN_API_ENABLED,
+    CONF_MODERN_CAPABILITIES,
     CONF_OAUTH_SCOPES,
     CONF_PER_ITEM_CAP,
     CONF_PINNED_ITEM_IDS,
@@ -412,6 +413,10 @@ class EbayDataUpdateCoordinator(EbayEventMixin, DataUpdateCoordinator[dict[str, 
             }
             if self.options.get(CONF_MODERN_API_ENABLED, False):
                 fetch_kwargs["modern_api_enabled"] = True
+            if CONF_MODERN_CAPABILITIES in self.options:
+                fetch_kwargs["modern_capabilities"] = self.options[
+                    CONF_MODERN_CAPABILITIES
+                ]
             payload = await self.api.async_fetch_data(**fetch_kwargs)
         except EbayAuthError as exc:
             self._record_refresh_attempt(

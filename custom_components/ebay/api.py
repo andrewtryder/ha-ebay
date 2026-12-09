@@ -100,6 +100,13 @@ class EbayApiClient(
         self._last_retry_count = 0
         self._capability_cache = ApiCapabilityCache()
         self._metadata_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+        self._auth_state: str | None = None
+        self._has_legacy_xml: bool | None = None
+        self._allow_modern: bool | None = None
+        self._granted_scopes_explicit: bool = False
+        self._granted_scopes_snapshot: set[str] | None = None
+        self._enabled_modern_capabilities: list[str] | None = None
+        self._modern_refresh_budget: dict[str, Any] | None = None
 
     def get_modern_api_diagnostics(self) -> dict[str, Any]:
         """Return sanitized modern GraphQL/REST capability and cooldown diagnostics."""
@@ -112,6 +119,7 @@ class EbayApiClient(
                 graphql_cooldowns[op.value] = round(remaining, 1)
         granted = getattr(self, "_granted_scopes", set()) or set()
         return {
+            "auth_state": getattr(self, "_auth_state", None),
             "active_providers": dict(self.capability_cache.last_provider_by_section),
             "denied_operations": self.capability_cache.denied_operations(),
             "fallback_reasons": dict(self.capability_cache.fallback_reasons),
@@ -134,6 +142,7 @@ class EbayApiClient(
         account_privileges_enabled: bool = False,
         finances_enabled: bool = False,
         modern_api_enabled: bool = False,
+        modern_capabilities: list[str] | tuple[str, ...] | set[str] | None = None,
         ending_soon_threshold_seconds: int,
         granted_scopes: str | None = None,
         sections: set[str] | None = None,
@@ -173,6 +182,7 @@ class EbayApiClient(
             account_privileges_enabled=account_privileges_enabled,
             finances_enabled=finances_enabled,
             modern_api_enabled=modern_api_enabled,
+            modern_capabilities=modern_capabilities,
             ending_soon_threshold_seconds=ending_soon_threshold_seconds,
             granted_scopes=granted_scopes,
         )

@@ -14,6 +14,7 @@ from homeassistant.helpers import issue_registry as ir
 from .const import (
     CONF_ACCOUNT_PRIVILEGES_ENABLED,
     CONF_ANALYTICS_ENABLED,
+    CONF_AUTH_MODE,
     CONF_FEEDBACK_ENABLED,
     CONF_FINANCES_ENABLED,
     CONF_FULFILLMENT_ENABLED,
@@ -40,6 +41,7 @@ FEATURE_LABELS = {
     CONF_ACCOUNT_PRIVILEGES_ENABLED: "account privileges",
     CONF_FINANCES_ENABLED: "finances",
     CONF_MODERN_API_ENABLED: "modern GraphQL/Identity APIs",
+    CONF_AUTH_MODE: "eBay core API authorization",
 }
 
 SELLER_OPS_UNAVAILABLE_CATEGORIES = {

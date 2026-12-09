@@ -22,7 +22,7 @@ from .clients.errors import (
 )
 from .clients.graphql import ListingQuery
 from .clients.scopes import (
-    CORE_SCOPE,
+    AuthorizationState,
     SCOPE_BUY_AUCTION_READ,
     SCOPE_BUY_WATCHLIST_READ,
     SCOPE_FULFILLMENT_READONLY,
@@ -30,8 +30,9 @@ from .clients.scopes import (
     SCOPE_SELL_LISTING_READ,
     SCOPE_SELL_OFFER_READ,
     SCOPE_SELL_ORDER_READ,
-    has_modern_core_scopes,
+    classify_grant_authorization,
     missing_scopes_for_options,
+    normalize_modern_capabilities,
     parse_scope_set,
 )
 from .const import (
@@ -43,8 +44,15 @@ from .const import (
     CONF_FULFILLMENT_ENABLED,
     CONF_MESSAGES_ENABLED,
     CONF_MODERN_API_ENABLED,
+    CONF_MODERN_CAPABILITIES,
     CONF_SELLER_STANDARDS_ENABLED,
     CONF_SELLING_ENABLED,
+    MODERN_CAPABILITY_BIDDING,
+    MODERN_CAPABILITY_COMMITMENTS,
+    MODERN_CAPABILITY_LISTINGS,
+    MODERN_CAPABILITY_OFFERS,
+    MODERN_CAPABILITY_ORDERS,
+    MODERN_CAPABILITY_WATCHLIST,
     SECTION_ACCOUNT_PRIVILEGES,
     SECTION_ANALYTICS,
     SECTION_BUYING,
@@ -281,6 +289,7 @@ class SectionFetchMixin:
         account_privileges_enabled: bool = False,
         finances_enabled: bool = False,
         modern_api_enabled: bool = False,
+        modern_capabilities: list[str] | tuple[str, ...] | set[str] | None = None,
         ending_soon_threshold_seconds: int,
         granted_scopes: str | None = None,
     ) -> dict[str, Any]:
@@ -334,6 +343,7 @@ class SectionFetchMixin:
             for key in TRUNCATED_KEYS_BY_SECTION.get(section, ()):
                 truncated_collections[key] = False
 
+        enabled_capabilities = normalize_modern_capabilities(modern_capabilities)
         feature_options: dict[str, Any] = {
             CONF_BUYING_ENABLED: buying_enabled,
             CONF_SELLING_ENABLED: selling_enabled,
@@ -347,24 +357,58 @@ class SectionFetchMixin:
         }
         if modern_api_enabled:
             feature_options[CONF_MODERN_API_ENABLED] = True
-        missing_by_feature = missing_scopes_for_options(granted_scopes, feature_options)
+        if enabled_capabilities is not None:
+            feature_options[CONF_MODERN_CAPABILITIES] = enabled_capabilities
+
+        if granted_scopes is not None:
+            granted_set = parse_scope_set(granted_scopes)
+            self._granted_scopes = set(granted_set)
+            self._granted_scopes_explicit = True
+            grant_for_classification: str | set[str] | None = granted_set
+        else:
+            granted_set = set(getattr(self, "_granted_scopes", set()) or set())
+            self._granted_scopes_explicit = False
+            grant_for_classification = None
+
+        auth_state = classify_grant_authorization(
+            grant_for_classification, options=feature_options
+        )
+        has_legacy_xml = auth_state in (
+            AuthorizationState.UNKNOWN_LEGACY_METADATA,
+            AuthorizationState.EXPLICIT_LEGACY,
+            AuthorizationState.DUAL_AUTHORIZED,
+        )
+        if auth_state in (
+            AuthorizationState.COMPLETE_MODERN,
+            AuthorizationState.PARTIAL_MODERN,
+        ):
+            allow_modern = True
+        elif auth_state == AuthorizationState.DUAL_AUTHORIZED:
+            allow_modern = bool(modern_api_enabled)
+        else:
+            allow_modern = False
+
+        if allow_modern:
+            feature_options[CONF_MODERN_API_ENABLED] = True
+        missing_by_feature = missing_scopes_for_options(
+            grant_for_classification, feature_options
+        )
         missing_scope_features = sorted(missing_by_feature)
 
-        granted_set = (
-            parse_scope_set(granted_scopes)
-            if granted_scopes is not None
-            else set(getattr(self, "_granted_scopes", set()) or set())
-        )
-        if granted_scopes is not None:
-            self._granted_scopes = set(granted_set)
-        # Modern-only mode is active when the grant carries modern identity + read
-        # scopes without the legacy core Trading scope. Legacy unit tests that
-        # omit scopes or pass only an unrelated optional scope keep XML fallback.
-        is_modern_only = (CORE_SCOPE not in granted_set) and has_modern_core_scopes(
-            granted_set
-        )
-        has_legacy_xml = not is_modern_only
         capability_cache = getattr(self, "capability_cache", None)
+        previous_scopes = getattr(self, "_granted_scopes_snapshot", None)
+        if (
+            capability_cache is not None
+            and previous_scopes is not None
+            and previous_scopes != granted_set
+        ):
+            capability_cache.clear()
+        self._granted_scopes_snapshot = set(granted_set)
+        self._auth_state = auth_state.value
+        self._has_legacy_xml = has_legacy_xml
+        self._allow_modern = allow_modern
+        self._enabled_modern_capabilities = enabled_capabilities
+
         section_providers = dict(base.get("section_providers") or {})
         env_name = getattr(self, "environment", "")
 
@@ -372,8 +416,17 @@ class SectionFetchMixin:
             operation: str,
             required_scopes: tuple[str, ...],
             *,
+            capability: str | None = None,
             require_all: bool = True,
         ) -> bool:
+            if not allow_modern:
+                return False
+            if (
+                capability is not None
+                and enabled_capabilities is not None
+                and capability not in enabled_capabilities
+            ):
+                return False
             if capability_cache is not None:
                 return capability_cache.can_use_modern(
                     operation,
@@ -385,6 +438,84 @@ class SectionFetchMixin:
                 )
             return bool(granted_set) and all(s in granted_set for s in required_scopes)
 
+        begin_budget = getattr(self, "_begin_modern_refresh_budget", None)
+        end_budget = getattr(self, "_end_modern_refresh_budget", None)
+        if callable(begin_budget):
+            begin_budget()
+        try:
+            return await self._async_fetch_sections_body(
+                sections=sections,
+                base=base,
+                watched=watched,
+                bidding=bidding,
+                selling=selling,
+                selling_classification=selling_classification,
+                seller_ops=seller_ops,
+                section_last_fetched=section_last_fetched,
+                section_last_attempt=section_last_attempt,
+                section_last_success=section_last_success,
+                partial_failures=partial_failures,
+                truncated_collections=truncated_collections,
+                missing_by_feature=missing_by_feature,
+                missing_scope_features=missing_scope_features,
+                granted_set=granted_set,
+                has_legacy_xml=has_legacy_xml,
+                enabled_capabilities=enabled_capabilities,
+                capability_cache=capability_cache,
+                section_providers=section_providers,
+                _can_use_modern=_can_use_modern,
+                buying_enabled=buying_enabled,
+                selling_enabled=selling_enabled,
+                analytics_enabled=analytics_enabled,
+                fulfillment_enabled=fulfillment_enabled,
+                seller_standards_enabled=seller_standards_enabled,
+                feedback_enabled=feedback_enabled,
+                messages_enabled=messages_enabled,
+                account_privileges_enabled=account_privileges_enabled,
+                finances_enabled=finances_enabled,
+                ending_soon_threshold_seconds=ending_soon_threshold_seconds,
+                refresh_start=refresh_start,
+            )
+        finally:
+            if callable(end_budget):
+                end_budget()
+
+    async def _async_fetch_sections_body(
+        self,
+        *,
+        sections: set[str],
+        base: dict[str, Any],
+        watched: dict[str, dict[str, Any]],
+        bidding: dict[str, dict[str, Any]],
+        selling: dict[str, dict[str, Any]],
+        selling_classification: dict[str, str],
+        seller_ops: dict[str, Any],
+        section_last_fetched: dict[str, datetime],
+        section_last_attempt: dict[str, datetime],
+        section_last_success: dict[str, datetime],
+        partial_failures: list[str],
+        truncated_collections: dict[str, bool],
+        missing_by_feature: dict[str, list[str]],
+        missing_scope_features: list[str],
+        granted_set: set[str],
+        has_legacy_xml: bool,
+        enabled_capabilities: list[str] | None,
+        capability_cache: Any,
+        section_providers: dict[str, str],
+        _can_use_modern: Any,
+        buying_enabled: bool,
+        selling_enabled: bool,
+        analytics_enabled: bool,
+        fulfillment_enabled: bool,
+        seller_standards_enabled: bool,
+        feedback_enabled: bool,
+        messages_enabled: bool,
+        account_privileges_enabled: bool,
+        finances_enabled: bool,
+        ending_soon_threshold_seconds: int,
+        refresh_start: float,
+    ) -> dict[str, Any]:
+        """Execute section fetch operations under an active refresh budget."""
         trading_sections = SECTION_BUYING in sections or SECTION_SELLING in sections
         if trading_sections:
             self._api_warnings = []
@@ -401,10 +532,14 @@ class SectionFetchMixin:
 
         if SECTION_BUYING in sections and buying_enabled:
             want_modern_watched = _can_use_modern(
-                ListingQuery.USER_WATCH_LIST.value, (SCOPE_BUY_WATCHLIST_READ,)
+                ListingQuery.USER_WATCH_LIST.value,
+                (SCOPE_BUY_WATCHLIST_READ,),
+                capability=MODERN_CAPABILITY_WATCHLIST,
             )
             want_modern_bidding = _can_use_modern(
-                ListingQuery.USER_BIDDING_ACTIVITY.value, (SCOPE_BUY_AUCTION_READ,)
+                ListingQuery.USER_BIDDING_ACTIVITY.value,
+                (SCOPE_BUY_AUCTION_READ,),
+                capability=MODERN_CAPABILITY_BIDDING,
             )
             fetched_watched: dict[str, dict[str, Any]] = {}
             fetched_bidding: dict[str, dict[str, Any]] = {}
@@ -519,8 +654,11 @@ class SectionFetchMixin:
 
         if SECTION_SELLING in sections and selling_enabled:
             previous_selling = dict(base["selling"])
+            previous_classification = dict(base.get("selling_classification") or {})
             want_modern_selling = _can_use_modern(
-                ListingQuery.ACTIVE_TELEMETRY.value, (SCOPE_SELL_LISTING_READ,)
+                ListingQuery.ACTIVE_TELEMETRY.value,
+                (SCOPE_SELL_LISTING_READ,),
+                capability=MODERN_CAPABILITY_LISTINGS,
             )
             fetched_selling: dict[str, dict[str, Any]] = {}
             selling_truncated = False
@@ -567,16 +705,29 @@ class SectionFetchMixin:
                 now=fetch_now,
             ):
                 has_order_or_commitment = bool(
-                    granted_set
-                    & {
-                        SCOPE_SELL_ORDER_READ,
-                        SCOPE_FULFILLMENT_READONLY,
-                        SCOPE_SELL_COMMITMENT_READ,
-                    }
+                    (
+                        (
+                            enabled_capabilities is None
+                            or MODERN_CAPABILITY_ORDERS in enabled_capabilities
+                        )
+                        and (
+                            granted_set
+                            & {SCOPE_SELL_ORDER_READ, SCOPE_FULFILLMENT_READONLY}
+                        )
+                    )
+                    or (
+                        (
+                            enabled_capabilities is None
+                            or MODERN_CAPABILITY_COMMITMENTS in enabled_capabilities
+                        )
+                        and (SCOPE_SELL_COMMITMENT_READ in granted_set)
+                    )
                 )
                 want_modern_sold_unsold = (
                     _can_use_modern(
-                        ListingQuery.ENDED_TELEMETRY.value, (SCOPE_SELL_LISTING_READ,)
+                        ListingQuery.ENDED_TELEMETRY.value,
+                        (SCOPE_SELL_LISTING_READ,),
+                        capability=MODERN_CAPABILITY_LISTINGS,
                     )
                     and has_order_or_commitment
                 )
@@ -584,11 +735,32 @@ class SectionFetchMixin:
                     if want_modern_sold_unsold:
                         try:
                             (
-                                selling_classification,
+                                new_classification,
                                 sold_items_count,
                                 unsold_items_count,
                                 sold_unsold_truncated,
                             ) = await self.async_fetch_modern_sold_unsold_classification()
+                            merged_classification: dict[str, str] = {}
+                            for lid, status in new_classification.items():
+                                if status == "unknown" and previous_classification.get(
+                                    lid
+                                ) in ("sold", "unsold"):
+                                    merged_classification[lid] = (
+                                        previous_classification[lid]
+                                    )
+                                else:
+                                    merged_classification[lid] = status
+                            selling_classification = merged_classification
+                            sold_items_count = sum(
+                                1
+                                for status in selling_classification.values()
+                                if status == "sold"
+                            )
+                            unsold_items_count = sum(
+                                1
+                                for status in selling_classification.values()
+                                if status == "unsold"
+                            )
                             section_providers["sold_unsold"] = "graphql"
                         except EbayGraphQLPermissionError:
                             if capability_cache is not None:
@@ -697,6 +869,7 @@ class SectionFetchMixin:
             want_modern_offers = _can_use_modern(
                 ListingQuery.SELLER_NEGOTIATION_HISTORY.value,
                 (SCOPE_SELL_OFFER_READ,),
+                capability=MODERN_CAPABILITY_OFFERS,
             )
             if want_modern_offers:
                 try:

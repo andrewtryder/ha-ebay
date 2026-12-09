@@ -2,13 +2,28 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from enum import StrEnum
 from typing import Any
 
 from ..const import (
+    AUTH_MODE_DUAL,
+    AUTH_MODE_LEGACY,
+    AUTH_MODE_MODERN_ONLY,
+    AUTH_MODES,
+    ALL_MODERN_CAPABILITIES,
     CONF_ANALYTICS_ENABLED,
+    CONF_AUTH_MODE,
     CONF_BUYING_ENABLED,
     CONF_MODERN_API_ENABLED,
+    CONF_MODERN_CAPABILITIES,
     CONF_SELLING_ENABLED,
+    MODERN_CAPABILITY_BIDDING,
+    MODERN_CAPABILITY_COMMITMENTS,
+    MODERN_CAPABILITY_LISTINGS,
+    MODERN_CAPABILITY_OFFERS,
+    MODERN_CAPABILITY_ORDERS,
+    MODERN_CAPABILITY_WATCHLIST,
 )
 
 CORE_SCOPE = "https://api.ebay.com/oauth/api_scope"
@@ -54,6 +69,26 @@ ALL_OPTIONAL_SCOPES = (
     SCOPE_FINANCES,
 )
 
+MODERN_CAPABILITY_SCOPES: dict[str, str] = {
+    MODERN_CAPABILITY_WATCHLIST: SCOPE_BUY_WATCHLIST_READ,
+    MODERN_CAPABILITY_BIDDING: SCOPE_BUY_AUCTION_READ,
+    MODERN_CAPABILITY_LISTINGS: SCOPE_SELL_LISTING_READ,
+    MODERN_CAPABILITY_OFFERS: SCOPE_SELL_OFFER_READ,
+    MODERN_CAPABILITY_ORDERS: SCOPE_SELL_ORDER_READ,
+    MODERN_CAPABILITY_COMMITMENTS: SCOPE_SELL_COMMITMENT_READ,
+}
+
+
+class AuthorizationState(StrEnum):
+    """Classification of an OAuth grant's core API eligibility."""
+
+    UNKNOWN_LEGACY_METADATA = "unknown_legacy_metadata"
+    EXPLICIT_LEGACY = "explicit_legacy"
+    DUAL_AUTHORIZED = "dual_authorized"
+    COMPLETE_MODERN = "complete_modern"
+    PARTIAL_MODERN = "partial_modern"
+    NO_APPLICABLE_AUTH = "no_applicable_auth"
+
 
 def module_scopes() -> dict[str, tuple[str, ...]]:
     """Return option_key → scopes derived from the SectionSpec registry."""
@@ -85,28 +120,135 @@ def join_scopes(scopes: list[str] | tuple[str, ...] | set[str]) -> str:
     return " ".join(ordered)
 
 
-def modern_scopes_for_options(options: dict[str, Any]) -> list[str]:
-    """Return read-only modern GraphQL/Identity scopes for enabled options."""
+def normalize_modern_capabilities(raw: Any) -> list[str] | None:
+    """Normalize optional modern capability selection; None means all enabled capabilities."""
+    if raw is None:
+        return None
+    if isinstance(raw, (list, tuple, set, frozenset)):
+        selected = {str(item).strip() for item in raw if isinstance(item, str)}
+        return [cap for cap in ALL_MODERN_CAPABILITIES if cap in selected]
+    return None
+
+
+def modern_scopes_for_options(options: Mapping[str, Any]) -> list[str]:
+    """Return read-only modern GraphQL/Identity scopes for enabled options and capabilities."""
     scopes: list[str] = [SCOPE_IDENTITY_READONLY]
-    if options.get(CONF_BUYING_ENABLED, True):
-        scopes.extend((SCOPE_BUY_WATCHLIST_READ, SCOPE_BUY_AUCTION_READ))
-    if options.get(CONF_SELLING_ENABLED, True):
-        scopes.extend(
-            (
-                SCOPE_SELL_LISTING_READ,
-                SCOPE_SELL_OFFER_READ,
-                SCOPE_SELL_ORDER_READ,
-                SCOPE_SELL_COMMITMENT_READ,
-            )
-        )
+    caps = normalize_modern_capabilities(options.get(CONF_MODERN_CAPABILITIES))
+    buying_enabled = bool(options.get(CONF_BUYING_ENABLED, True))
+    selling_enabled = bool(options.get(CONF_SELLING_ENABLED, True))
+
+    if buying_enabled:
+        if caps is None or MODERN_CAPABILITY_WATCHLIST in caps:
+            scopes.append(SCOPE_BUY_WATCHLIST_READ)
+        if caps is None or MODERN_CAPABILITY_BIDDING in caps:
+            scopes.append(SCOPE_BUY_AUCTION_READ)
+    if selling_enabled:
+        if caps is None or MODERN_CAPABILITY_LISTINGS in caps:
+            scopes.append(SCOPE_SELL_LISTING_READ)
+        if caps is None or MODERN_CAPABILITY_OFFERS in caps:
+            scopes.append(SCOPE_SELL_OFFER_READ)
+        if caps is None or MODERN_CAPABILITY_ORDERS in caps:
+            scopes.append(SCOPE_SELL_ORDER_READ)
+        if caps is None or MODERN_CAPABILITY_COMMITMENTS in caps:
+            scopes.append(SCOPE_SELL_COMMITMENT_READ)
     return list(dict.fromkeys(scopes))
 
 
-def scopes_for_options(options: dict[str, Any], *, include_modern: bool = False) -> str:
-    """Return the OAuth scope string required by enabled feature options."""
-    scopes: list[str] = [CORE_SCOPE]
+def resolve_auth_mode(
+    options: Mapping[str, Any],
+    *,
+    auth_mode: str | None = None,
+    include_modern: bool = False,
+) -> str:
+    """Resolve and validate the target OAuth authorization mode."""
+    raw = auth_mode if auth_mode is not None else options.get(CONF_AUTH_MODE)
+    if raw is not None:
+        mode = str(raw).strip()
+        if mode not in AUTH_MODES:
+            raise ValueError(f"Unsupported auth mode: {mode}")
+        return mode
     if include_modern or options.get(CONF_MODERN_API_ENABLED):
-        scopes.extend(modern_scopes_for_options(options))
+        return AUTH_MODE_DUAL
+    return AUTH_MODE_LEGACY
+
+
+def infer_auth_mode(
+    granted: str | set[str] | None,
+    options: Mapping[str, Any] | None = None,
+) -> str:
+    """Infer the effective authorization mode from stored grants and options."""
+    if options and options.get(CONF_AUTH_MODE) in AUTH_MODES:
+        return str(options[CONF_AUTH_MODE])
+    if granted is None:
+        return (
+            AUTH_MODE_DUAL
+            if options and options.get(CONF_MODERN_API_ENABLED)
+            else AUTH_MODE_LEGACY
+        )
+    granted_set = granted if isinstance(granted, set) else parse_scope_set(granted)
+    has_legacy = CORE_SCOPE in granted_set
+    has_modern = bool(granted_set & set(MODERN_READ_SCOPES))
+    if not has_legacy and has_modern:
+        return AUTH_MODE_MODERN_ONLY
+    if has_legacy and (
+        has_modern or (options and bool(options.get(CONF_MODERN_API_ENABLED)))
+    ):
+        return AUTH_MODE_DUAL
+    return AUTH_MODE_LEGACY
+
+
+def classify_grant_authorization(
+    granted: str | set[str] | None,
+    *,
+    options: Mapping[str, Any] | None = None,
+) -> AuthorizationState:
+    """Classify a stored/runtime OAuth scope grant into an explicit authorization state."""
+    if granted is None:
+        return AuthorizationState.UNKNOWN_LEGACY_METADATA
+    granted_set = granted if isinstance(granted, set) else parse_scope_set(granted)
+    has_legacy = CORE_SCOPE in granted_set
+    has_any_modern = bool(granted_set & set(MODERN_READ_SCOPES))
+    if has_legacy:
+        return (
+            AuthorizationState.DUAL_AUTHORIZED
+            if has_any_modern
+            else AuthorizationState.EXPLICIT_LEGACY
+        )
+    if not has_any_modern:
+        return AuthorizationState.NO_APPLICABLE_AUTH
+    required = set(modern_scopes_for_options(options or {}))
+    if SCOPE_IDENTITY_READONLY in granted_set and required.issubset(granted_set):
+        return AuthorizationState.COMPLETE_MODERN
+    return AuthorizationState.PARTIAL_MODERN
+
+
+def has_legacy_xml_authorization(granted: str | set[str] | None) -> bool:
+    """Return True only when legacy XML is authorized (or unknown legacy metadata)."""
+    state = classify_grant_authorization(granted)
+    return state in (
+        AuthorizationState.UNKNOWN_LEGACY_METADATA,
+        AuthorizationState.EXPLICIT_LEGACY,
+        AuthorizationState.DUAL_AUTHORIZED,
+    )
+
+
+def scopes_for_options(
+    options: Mapping[str, Any],
+    *,
+    auth_mode: str | None = None,
+    include_modern: bool = False,
+) -> str:
+    """Return the OAuth scope string required by auth mode and enabled feature options."""
+    effective_mode = resolve_auth_mode(
+        options, auth_mode=auth_mode, include_modern=include_modern
+    )
+    if effective_mode == AUTH_MODE_LEGACY:
+        scopes: list[str] = [CORE_SCOPE]
+    elif effective_mode == AUTH_MODE_DUAL:
+        scopes = [CORE_SCOPE, *modern_scopes_for_options(options)]
+    else:
+        scopes = list(modern_scopes_for_options(options))
+
     for option_key, option_scopes in module_scopes().items():
         if not options.get(option_key):
             continue
@@ -120,12 +262,27 @@ def scopes_for_options(options: dict[str, Any], *, include_modern: bool = False)
 
 
 def missing_scopes_for_options(
-    granted: str | set[str] | None, options: dict[str, Any]
+    granted: str | set[str] | None,
+    options: Mapping[str, Any],
+    *,
+    auth_mode: str | None = None,
 ) -> dict[str, list[str]]:
     """Return enabled modules whose required scopes are not all granted."""
     granted_set = granted if isinstance(granted, set) else parse_scope_set(granted)
     missing: dict[str, list[str]] = {}
-    if options.get(CONF_MODERN_API_ENABLED):
+    explicit_mode = auth_mode if auth_mode is not None else options.get(CONF_AUTH_MODE)
+    if (
+        explicit_mode in (AUTH_MODE_LEGACY, AUTH_MODE_DUAL)
+        and granted is not None
+        and CORE_SCOPE not in granted_set
+    ):
+        missing[CONF_AUTH_MODE] = [CORE_SCOPE]
+
+    want_modern = bool(options.get(CONF_MODERN_API_ENABLED)) or explicit_mode in (
+        AUTH_MODE_DUAL,
+        AUTH_MODE_MODERN_ONLY,
+    )
+    if want_modern:
         absent_modern = [
             scope
             for scope in modern_scopes_for_options(options)
