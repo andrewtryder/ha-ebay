@@ -1,6 +1,6 @@
 # Modern API Authorized Live Verification Runbook
 
-This runbook documents how maintainers safely obtain read-only eBay OAuth grants, run [`scripts/validate_modern_parity.py`](../scripts/validate_modern_parity.py) against Sandbox or Production accounts, interpret sanitized parity outputs, and evaluate the retirement gate for each legacy Trading XML operation.
+This runbook guides maintainers through verifying eBay developer keyset permissions, obtaining read-only OAuth user grants securely, running [`scripts/validate_modern_parity.py`](../scripts/validate_modern_parity.py) against Sandbox and Production accounts, evaluating representative datasets, and determining per-operation Trading XML retirement readiness.
 
 > [!CAUTION]
 > Never paste OAuth access tokens, refresh tokens, client IDs, client secrets, RuNames, account IDs, usernames, listing IDs, or raw API payloads into chat, issues, committed files, or pull request descriptions.
@@ -16,13 +16,14 @@ All GraphQL query documents, field selections, union branches, enums, pagination
 
 ---
 
-## 2. Confirming eBay Developer Permissions & OAuth Scopes
+## 2. Step 1: Verify Enabled GraphQL Scopes on Your Developer Keyset
 
-Before testing live parity on an eBay keyset:
+Before running live parity tests on an eBay keyset:
 
 1. Sign in to the [eBay Developer Portal](https://developer.ebay.com/my/keys) and open the target **Sandbox** or **Production** keyset.
-2. Click **User Tokens** -> **Get OAuth Application Token / User Scopes** and inspect which scopes are enabled for your keyset:
-   - **Legacy Trading XML baseline**: `https://api.ebay.com/oauth/api_scope`
+2. Click **User Tokens** -> **Get OAuth Application Token / User Scopes** and inspect which scopes are listed and enabled for that keyset:
+   - **Base scope (Trading XML & REST Browse `getItem`)**: `https://api.ebay.com/oauth/api_scope`
+     *(Note: Runtime `ha-ebay` decouples OAuth scope possession from provider selection — `modern_only` mode can retain `api_scope` solely for REST Browse enrichment while blocking 100% of Trading XML calls. Live **parity** comparison requires `api_scope` to fetch the XML baseline alongside modern APIs.)*
    - **Account identity (REST & GraphQL)**: `https://api.ebay.com/oauth/api_scope/commerce.identity.readonly`
    - **Buyer GraphQL**:
      - `https://api.ebay.com/oauth/api_scope/buy.watchlist.read`
@@ -35,77 +36,111 @@ Before testing live parity on an eBay keyset:
    - **Supporting REST read scopes**:
      - `https://api.ebay.com/oauth/api_scope/sell.fulfillment.readonly`
      - `https://api.ebay.com/oauth/api_scope/sell.analytics.readonly`
-3. Note: GraphQL Buying (`userWatchList`, `userBiddingActivity`) and Selling (`sellerListingSearch`, `sellerListings`, `orders`, `itemCommitments`, `sellerNegotiationHistory`) scopes may require eBay developer program entitlement / beta enablement on specific keysets. If eBay grants the scope on OAuth consent or rejects the runtime call with HTTP 403 / `FORBIDDEN`, the parity script records `EXTERNALLY_BLOCKED` without treating empty data as a pass.
+3. GraphQL Buying (`userWatchList`, `userBiddingActivity`) and Selling (`sellerListingSearch`, `sellerListings`, `orders`, `itemCommitments`, `sellerNegotiationHistory`) scopes may require eBay developer program entitlement / beta enablement. If eBay refuses a scope on consent or returns HTTP 403 / `FORBIDDEN` at runtime, `validate_modern_parity.py` classifies that operation as `EXTERNALLY_BLOCKED` (`externally_blocked: true`) instead of treating empty data as a pass.
 
 ---
 
-## 3. Obtaining User Grants Securely
+## 3. Step 2: Obtain Authorized User Grants Securely
 
-Use an eBay OAuth Authorization Code consent flow in your own browser or eBay Developer Portal's User Token tool with an OAuth-enabled RuName (never commit credentials to `.env` files inside the repository):
-
-1. Export credentials in your current interactive shell only (or load from your password manager via subshell):
-   ```bash
-   set +o history  # Optional in zsh/bash to avoid writing tokens to shell history
-   export EBAY_ENVIRONMENT=sandbox   # or production
-   export EBAY_SITE_ID=0             # EBAY_US=0, EBAY_UK=3, EBAY_DE=77, etc.
-   export EBAY_CLIENT_ID="your-app-id"
-   export EBAY_CLIENT_SECRET="your-cert-id"   # Required when using EBAY_REFRESH_TOKEN
-   export EBAY_RUNAME="your-runame"
-   export EBAY_SCOPES="https://api.ebay.com/oauth/api_scope https://api.ebay.com/oauth/api_scope/commerce.identity.readonly https://api.ebay.com/oauth/api_scope/buy.watchlist.read https://api.ebay.com/oauth/api_scope/buy.auction.read https://api.ebay.com/oauth/api_scope/sell.listing.read https://api.ebay.com/oauth/api_scope/sell.offer.read https://api.ebay.com/oauth/api_scope/sell.order.read https://api.ebay.com/oauth/api_scope/sell.commitment.read https://api.ebay.com/oauth/api_scope/sell.fulfillment.readonly https://api.ebay.com/oauth/api_scope/sell.analytics.readonly"
-   ```
-2. Provide either:
-   - `EBAY_ACCESS_TOKEN="..."` (and optionally `EBAY_ACCESS_TOKEN_EXPIRES_AT="2026-12-31T00:00:00Z"` — omitting expiry no longer triggers an invalid refresh attempt), **or**
-   - `EBAY_REFRESH_TOKEN="..."` together with non-placeholder `EBAY_CLIENT_ID` and `EBAY_CLIENT_SECRET`.
-
----
-
-## 4. Sandbox vs. Production Differences
-
-- **Sandbox**: Safe default for configuration and protocol sanity checks (`--environment sandbox`). However, Sandbox accounts often lack realistic buyer auction competition, active best offers, aged orders, or Sell Analytics traffic rows, and eBay GraphQL gateway entitlements may differ between Sandbox and Production keysets.
-- **Production**: Required before retiring any XML operation. Live production execution is **strictly opt-in** and requires `--allow-production` (or `EBAY_ALLOW_PRODUCTION=1`). All requests made by `validate_modern_parity.py` remain strictly HTTP GET / read-only GraphQL queries / read-only Trading XML reads.
-
----
-
-## 5. Exact Parity Validation Commands
+Use an eBay OAuth Authorization Code consent flow in your own browser or the eBay Developer Portal's User Token tool with an OAuth-enabled RuName (never commit credentials to `.env` files inside the repository):
 
 ```bash
-# 1. Non-network configuration readiness check (always exits 0 on valid args, 2 on bad config)
+set +o history  # Optional in zsh/bash to avoid writing tokens to shell history
+export EBAY_ENVIRONMENT=sandbox   # Start with sandbox; use production only with --allow-production
+export EBAY_SITE_ID=0             # EBAY_US=0, EBAY_UK=3, EBAY_DE=77, etc.
+export EBAY_CLIENT_ID="your-app-id"
+export EBAY_CLIENT_SECRET="your-cert-id"   # Required when using EBAY_REFRESH_TOKEN
+export EBAY_RUNAME="your-runame"
+export EBAY_SCOPES="https://api.ebay.com/oauth/api_scope https://api.ebay.com/oauth/api_scope/commerce.identity.readonly https://api.ebay.com/oauth/api_scope/buy.watchlist.read https://api.ebay.com/oauth/api_scope/buy.auction.read https://api.ebay.com/oauth/api_scope/sell.listing.read https://api.ebay.com/oauth/api_scope/sell.offer.read https://api.ebay.com/oauth/api_scope/sell.order.read https://api.ebay.com/oauth/api_scope/sell.commitment.read https://api.ebay.com/oauth/api_scope/sell.fulfillment.readonly https://api.ebay.com/oauth/api_scope/sell.analytics.readonly"
+```
+
+Provide either:
+- `EBAY_ACCESS_TOKEN="..."` (and optionally `EBAY_ACCESS_TOKEN_EXPIRES_AT="2026-12-31T00:00:00Z"`), **or**
+- `EBAY_REFRESH_TOKEN="..."` together with non-placeholder `EBAY_CLIENT_ID` and `EBAY_CLIENT_SECRET`.
+
+---
+
+## 4. Step 3: Run Dry-Run Check & Sandbox Connectivity Tests
+
+Always verify local CLI configuration first. **A `--dry-run` check validates configuration only — it emits `live_verification_performed: false` and `xml_retirement_ready: false` and must never be cited as live verification.**
+
+```bash
+# 1. Non-network configuration readiness check (exits 0 on valid args, 2 on invalid config)
 uv run --locked python scripts/validate_modern_parity.py --dry-run
 
-# 2. Sandbox single-operation smoke check (e.g., watchlist + identity)
+# 2. Sandbox connectivity and identity smoke check
 uv run --locked python scripts/validate_modern_parity.py \
   --environment sandbox \
-  --operations identity,watchlist
+  --operations identity,watchlist,selling
+```
 
-# 3. Production full read-only verification suite (explicit opt-in required)
+Sandbox accounts are safe for protocol/schema validation, but typically lack realistic buyer auction competition, active best offers, aged orders, or Sell Analytics traffic rows. Empty datasets return `INCONCLUSIVE` (`representative_data_available: false`), never `PASS`.
+
+---
+
+## 5. Step 4: Run Production Read-Only Parity Checks (Explicit Consent Required)
+
+Live production execution is **strictly opt-in** and fails with exit code `2` unless `--allow-production` (or `EBAY_ALLOW_PRODUCTION=1`) is explicitly passed. All requests issued by `validate_modern_parity.py` are strictly read-only (`GET` REST calls, read-only GraphQL queries, read-only Trading XML reads).
+
+```bash
+# Full production parity suite (shows unmet waivers for watchers & lifetime views unless approved)
 uv run --locked python scripts/validate_modern_parity.py \
   --environment production \
   --allow-production \
   --operations all
 
-# 4. Individual retirement-gate checks (one gate at a time)
+# Full production parity suite WITH explicit maintainer waivers for known unsupported fields
+uv run --locked python scripts/validate_modern_parity.py \
+  --environment production \
+  --allow-production \
+  --operations all \
+  --approve-waiver seller_watchers \
+  --approve-waiver lifetime_views
+
+# Individual per-gate checks (one XML operation at a time)
 uv run --locked python scripts/validate_modern_parity.py --environment production --allow-production --operations identity
 uv run --locked python scripts/validate_modern_parity.py --environment production --allow-production --operations watchlist
 uv run --locked python scripts/validate_modern_parity.py --environment production --allow-production --operations bidding
-uv run --locked python scripts/validate_modern_parity.py --environment production --allow-production --operations selling
+uv run --locked python scripts/validate_modern_parity.py --environment production --allow-production --operations selling --approve-waiver seller_watchers
 uv run --locked python scripts/validate_modern_parity.py --environment production --allow-production --operations sold_unsold
 uv run --locked python scripts/validate_modern_parity.py --environment production --allow-production --operations active_offers
-uv run --locked python scripts/validate_modern_parity.py --environment production --allow-production --operations views
+uv run --locked python scripts/validate_modern_parity.py --environment production --allow-production --operations views --approve-waiver lifetime_views
+
+# Optional: test buyer watchlist/bidding with Browse enrichment disabled (--no-browse)
+uv run --locked python scripts/validate_modern_parity.py \
+  --environment production \
+  --allow-production \
+  --operations watchlist,bidding \
+  --no-browse
 ```
 
 ---
 
-## 6. Interpreting Output & Exit Codes
+## 6. Step 5: Evaluate Representative Account Datasets
 
-The CLI prints a single JSON object containing only aggregate counts, overlap counts, field mismatch counters, truncation booleans, duration timings (`ms`), and symbolic error class names (zero secrets, listing IDs, usernames, titles, or payloads):
+Before trusting any `PASS` result for retirement:
+
+1. **Non-empty overlapping records**: Every operation requires `representative_data_available: true` (`compared_records > 0` for collections/classification, at least one listing with offers for `active_offers`, and at least one listing with lifetime views for `views`). Empty `[]` / `{}` responses report `api_access_verified: true` and `schema_compatibility_verified: true`, but `status: "INCONCLUSIVE"` and `xml_retirement_ready: false`.
+2. **Non-null required field coverage**: Fields absent from both XML and modern (`both_absent`) are tracked separately and **never** counted in `matched`. Required fields (`title`, `listing_type`, `current_price`, `currency`, `end_time`, `url`, `max_bid`, `winning`, `quantity`, `quantity_available`, `quantity_sold`) must have `matched > 0` and zero `mismatched`, `modern_missing`, or `xml_missing`.
+3. **Optional vs. unsupported fields**: Optional fields (`bid_count`, `image`, `questions`) are reported separately under `field_coverage.optional` (value mismatches fail parity, while absent optional values are tracked transparently). Known unsupported fields (`selling.watchers`, `views.lifetime_views`) are listed under `unsupported_fields` and block `xml_retirement_ready` unless explicitly waived.
+4. **Zero truncation**: Truncated XML or GraphQL pagination (`xml_truncated` or `modern_truncated`) forces `INCONCLUSIVE` and `xml_retirement_ready: false`.
+5. **Failed requests never coerce to empty**: Transport, HTTP, auth, or GraphQL errors fail closed with `FAIL` or `EXTERNALLY_BLOCKED` and populate `errors` without creating synthetic empty datasets.
+
+---
+
+## 7. Step 6: Interpreting Output & Determining XML Retirement Readiness
+
+The CLI prints a single sanitized JSON object containing zero tokens, client secrets, usernames, account IDs, listing IDs, titles, or raw payloads:
 
 ```json
 {
-  "tool": "validate_modern_parity",
+  "generated_at": "2026-12-09T00:00:00+00:00",
   "mode": "live",
+  "live_verification_performed": true,
   "environment": "production",
   "site_id": "0",
-  "overall_status": "UNSUPPORTED",
+  "approved_waivers": ["lifetime_views", "seller_watchers"],
+  "overall_status": "PASS",
   "operation_statuses": {
     "identity": "PASS",
     "watchlist": "PASS",
@@ -113,7 +148,35 @@ The CLI prints a single JSON object containing only aggregate counts, overlap co
     "selling": "PASS",
     "sold_unsold": "PASS",
     "active_offers": "PASS",
-    "views": "UNSUPPORTED"
+    "views": "PASS"
+  },
+  "operation_assessments": {
+    "selling": {
+      "status": "PASS",
+      "api_access_verified": true,
+      "schema_compatibility_verified": true,
+      "representative_data_available": true,
+      "required_field_parity_verified": true,
+      "compared_records": 12,
+      "field_coverage": { "...": "..." },
+      "unsupported_fields": ["watchers"],
+      "approved_waivers": ["lifetime_views", "seller_watchers"],
+      "approved_feature_limitations": ["selling.watchers"],
+      "unmet_retirement_requirements": [],
+      "xml_retirement_ready": true,
+      "externally_blocked": false
+    }
+  },
+  "retirement_readiness": {
+    "api_access_verified": true,
+    "schema_compatibility_verified": true,
+    "representative_data_available": true,
+    "required_field_parity_verified": true,
+    "approved_feature_limitations": ["selling.watchers", "views.lifetime_views"],
+    "xml_retirement_ready": true,
+    "externally_blocked": false,
+    "ready_operations": ["active_offers", "bidding", "identity", "selling", "sold_unsold", "views", "watchlist"],
+    "blocked_operations": []
   },
   "sections": { "...": "..." },
   "timings_ms": { "...": 0.0 },
@@ -121,33 +184,41 @@ The CLI prints a single JSON object containing only aggregate counts, overlap co
 }
 ```
 
+### Status & Exit Codes
+
 | Status | Meaning |
 |---|---|
-| `PASS` | Required XML + modern scopes verified on the same authenticated account, zero truncation, exact set/count/field parity. |
-| `FAIL` | Item set, counts, sold/unsold totals, offer counts, identity continuity, or API transport failed (failed XML calls are never coerced to empty sets). |
-| `INCONCLUSIVE` | One or both API responses truncated (`truncated=True`), preventing complete parity verification. |
-| `UNSUPPORTED` | Known schema gap: `GetSellerList` lifetime `views` has no equivalent in `eBay_Graph.graphqls` (compare vs 30d Analytics confirms non-equivalence). |
-| `NOT_TESTED` | Operation was not executed in the current run (`--dry-run` or excluded via `--operations`). |
-| `EXTERNALLY_BLOCKED` | Missing OAuth scopes (`CORE_SCOPE` or modern read scope) or eBay gateway HTTP 403 entitlement denial / HTTP 401 auth failure. |
+| `PASS` | Required XML + modern scopes verified on the same authenticated account, representative non-empty data compared, zero truncation, required fields verified, and any unsupported fields explicitly waived. |
+| `FAIL` | Item set mismatch, required field missing/mismatched, optional field value mismatch, sold/unsold or offer count mismatch, identity continuity mismatch, or API/schema failure. |
+| `INCONCLUSIVE` | Empty dataset (`representative_data_available: false`), required field absent in both providers (`both_absent`), or truncated pagination (`truncated=True`). |
+| `UNSUPPORTED` | Known schema gap (`selling.watchers` or `views.lifetime_views`) lacking an explicit maintainer `--approve-waiver`. |
+| `NOT_TESTED` | Operation not executed (`--dry-run` or omitted from `--operations`). |
+| `EXTERNALLY_BLOCKED` | Missing OAuth grant scope(s) (`CORE_SCOPE` or modern read scope) or eBay gateway HTTP 401/403 entitlement denial. |
 
 | Exit Code | Meaning |
 |---|---|
-| `0` (`EXIT_PASS`) | `--dry-run` validated cleanly, or all selected operations achieved `PASS` (for `--operations all`, `views` returning `UNSUPPORTED` does not fail overall exit status when all 6 supported gates pass). |
-| `1` (`EXIT_PARITY_OR_API_FAIL`) | Any selected operation returned `FAIL`, `INCONCLUSIVE`, `NOT_TESTED`, or explicit `--operations views` returned `UNSUPPORTED`. |
-| `2` (`EXIT_CONFIG_ERROR`) | Invalid environment/site/operations, missing tokens, placeholder client credentials in refresh-only mode, or missing `--allow-production` for live production runs. |
-| `3` (`EXIT_EXTERNALLY_BLOCKED`) | Missing OAuth grant scope(s), HTTP 401/403 token/entitlement block, or identity check blocked before comparison. |
+| `0` (`EXIT_PASS`) | `--dry-run` configuration validated cleanly (`live_verification_performed: false`), or every selected live operation achieved `PASS` and `xml_retirement_ready: true`. |
+| `1` (`EXIT_PARITY_OR_API_FAIL`) | Any selected operation returned `FAIL`, `INCONCLUSIVE`, `NOT_TESTED`, or unwaived `UNSUPPORTED`. |
+| `2` (`EXIT_CONFIG_ERROR`) | Invalid environment/site/operations/waiver, missing tokens, placeholder client credentials in refresh-only mode, or missing `--allow-production` for live production runs. |
+| `3` (`EXIT_EXTERNALLY_BLOCKED`) | Missing OAuth grant scope(s), HTTP 401/403 token/entitlement block, or identity check externally blocked. |
 
----
+### Available Maintainer Waivers (`--approve-waiver` / `EBAY_APPROVED_WAIVERS`)
 
-## 7. Per-Operation XML Retirement Gates
+| Waiver ID | Limitation Covered |
+|---|---|
+| `seller_watchers` | Waives unsupported `selling.watchers` (`ListingV2` has no `watchCount`). |
+| `lifetime_views` | Waives unsupported `views.lifetime_views` (`GetSellerList.HitCount` has no modern lifetime equivalent; 30-day Sell Analytics is semantically distinct). |
+| `buyer_metadata_without_browse` | Waives buyer `watched`/`bidding` `title` requirement only if maintainer explicitly approves titleless buyer listings without Browse `getItem`. |
 
-No Trading XML operation may be deleted from `custom_components/ebay/` until its explicit production gate passes on authorized maintainer accounts:
+### Per-Operation XML Retirement Gates
 
-| Trading XML Operation | Script `--operations` Target | Required Live Evidence Before Deletion |
+No Trading XML operation may be deleted from `custom_components/ebay/` until its individual production gate reaches `xml_retirement_ready: true` on authorized maintainer accounts:
+
+| Trading XML Operation | `--operations` Target | Required Live Evidence & Waiver Before Deletion |
 |---|---|---|
-| `GetMyeBayBuying` (`WatchList` & `BidList`) | `watchlist`, `bidding` | `PASS` on production account with active watched items and active auctions (`winning`/`outbid` & `maxBid` parity, `truncated=False`), plus documented Browse or titleless UX decision. |
-| `GetMyeBaySelling` (`ActiveList`) | `selling` | `PASS` across active FixedPrice, Chinese auction, and multi-variation listings (`price`, `currency`, `end_time`, `quantity_available`, `quantity_sold`), plus maintainer approval on `watchers=None` deprecation. |
-| `GetMyeBaySelling` (`SoldList` / `UnsoldList`) | `sold_unsold` | `PASS` with exact `sold_count`, `unsold_count`, and per-listing `sold`/`unsold`/`unpaid`/`cancelled` parity across a realistic 60-day seller history. |
-| `GetBestOffers` | `active_offers` | `PASS` against actual `GetBestOffers` pagination (pending + counteroffers matched per listing, expired/declined excluded, zero truncation). |
-| `GetSellerList` (lifetime `HitCount`) | `views` | Maintainer approval of lifetime `views` deprecation (since GraphQL `ListingV2` provides no lifetime view metric and 30d Sell Analytics `traffic_report` is semantically distinct). |
-| `GetUser` (identity + feedback handle) | `identity` | `PASS` on existing dual-scope (`EIASToken` + `modern_user_id`) production reauth continuity and confirmation of modern-only installs without `CORE_SCOPE`. |
+| `GetMyeBayBuying` (`WatchList` & `BidList`) | `watchlist`, `bidding` | `PASS` on production account with active watched items and active auctions (`winning`/`outbid`, `max_bid`, `title`, `image`, `url`, `current_price`, `currency`, `end_time`, `truncated=False`). |
+| `GetMyeBaySelling` (`ActiveList`) | `selling` | `PASS` across active FixedPrice, auction, and multi-variation listings + `--approve-waiver seller_watchers` (or maintainer decision on `watchers`). |
+| `GetMyeBaySelling` (`SoldList` / `UnsoldList`) | `sold_unsold` | `PASS` with non-empty 60-day history, exact `sold_count`, `unsold_count`, and per-listing `sold`/`unsold`/`unpaid`/`cancelled` parity (`modern_unknown_count == 0`). |
+| `GetBestOffers` | `active_offers` | `PASS` against actual `GetBestOffers` pagination with >= 1 active offer (`mismatched_offer_counts == 0`, zero truncation). |
+| `GetSellerList` (lifetime `HitCount`) | `views` | Non-empty active listings + `--approve-waiver lifetime_views` confirming maintainer approval of lifetime `views` deprecation in favor of `analytics_views_30d`. |
+| `GetUser` (identity + feedback handle) | `identity` | `PASS` on existing dual-scope (`EIASToken` + `modern_user_id`) production continuity and confirmation of zero-XML reauth/onboarding. |

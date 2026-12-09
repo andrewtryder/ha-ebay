@@ -6,11 +6,11 @@ All GraphQL operations, input/output types, unions, and OAuth `@authorize` scope
 
 ## Architecture summary
 
-- **Explicit Authorization Modes & Capability-Gated Routing (`scopes.py` + `SectionFetchMixin`)**:
+- **Explicit Authorization Modes & Zero-XML Runtime Policy (`scopes.py` + `SectionFetchMixin`)**:
   - **Legacy-only (`auth_mode = "legacy"`)**: Requests `https://api.ebay.com/oauth/api_scope` + selected optional REST scopes; routes all core buying/selling operations through Trading XML with zero GraphQL calls.
   - **Transitional Dual (`auth_mode = "dual"`)**: Requests `api_scope` plus modern GraphQL/Identity scopes for enabled capabilities (`modern_capabilities`). Runs modern GraphQL/REST when `modern_api_enabled` is enabled and no `HTTP 403` denial is cached; when `modern_api_enabled = False`, uses Trading XML without calling GraphQL; if GraphQL returns `HTTP 403` / `FORBIDDEN`, falls back to Trading XML (if `api_scope` is present).
-  - **Modern-only (`auth_mode = "modern_only"`)**: Requests `commerce.identity.readonly` and granular per-capability modern read scopes **without** `https://api.ebay.com/oauth/api_scope`, automatically sets `modern_api_enabled = True`, suppresses missing-legacy-scope repair warnings, and guarantees **zero Trading XML calls** across buying, selling, sold/unsold, views, active best offers, feedback username lookup, and account identity.
-  - **Fail-closed scope gating**: Grants missing `CORE_SCOPE` (`COMPLETE_MODERN`, `PARTIAL_MODERN`, `NO_APPLICABLE_AUTH`) never fall back to Trading XML. Non-entitlement errors (`HTTP 401`, parse errors, transient `5xx`/network errors) never hide behind XML fallback.
+  - **Modern-only / Zero-XML (`auth_mode = "modern_only"`, `RuntimeApiPolicy.ZERO_XML_MODERN`)**: Decouples OAuth scope possession from Trading XML eligibility. Guarantees **zero Trading XML calls** across polling, fallback, feedback username lookup, account identity, onboarding, reauthorization, repairs, and manual refresh — **even if `CORE_SCOPE` (`https://api.ebay.com/oauth/api_scope`) is present** (for example, retained solely for REST Browse `getItem` buyer enrichment via `browse_enrichment_enabled` or carried over from a dual-verified account).
+  - **Fail-closed scope gating**: Grants missing `CORE_SCOPE` (`COMPLETE_MODERN`, `PARTIAL_MODERN`, `NO_APPLICABLE_AUTH`) and entries under `modern_only` policy never fall back to Trading XML (enforced at both `SectionFetchMixin` policy resolution and `TradingClientMixin` transport entrypoints). Non-entitlement errors (`HTTP 401`, parse errors, transient `5xx`/network errors) never hide behind XML fallback.
 - **Cutover & rollback safety (`EbayEventMixin`)**:
   - Coordinator payloads track active per-section providers (`section_providers`). Any provider transition (`trading_xml` <-> `graphql`) suppresses disappearance, sale, outbid, offer, and price-drop diff events for that single transition tick while preserving baselines and ending-soon timer deduplication.
 
@@ -29,19 +29,26 @@ All GraphQL operations, input/output types, unions, and OAuth `@authorize` scope
 > [!NOTE]
 > Mocked CI tests verify transport hardening, schema parsing, error classification, provider routing, event suppression, and identity continuity, **not** live eBay production entitlements. Trading XML fallback cannot be deleted from the codebase until live production access and parity gates pass on authorized developer accounts.
 
-## Known schema gaps & feature deprecation proposal
+## Known schema gaps & telemetry deprecation decision table
 
 1. **Lifetime views (`GetSellerList.HitCount`) vs. 30-day Analytics (`LISTING_VIEWS_TOTAL`)**:
    - `ListingV2` in `eBay_Graph.graphqls` (`534ff7cf`) does not expose a lifetime view count.
-   - `ha-ebay` keeps `views` (lifetime) and `analytics_views_30d` (30-day Sell Analytics) as separate sensor fields. In modern-only mode without `api_scope`, item `views` and summary `selling_total_views` / `highest_view_count_item` report `None` (Home Assistant `unknown`) rather than `0` or a 30-day substitution.
-   - **Maintainer Proposal**: Formally deprecate lifetime `views` (`selling_total_views`, `highest_view_count_item`) once `analytics_views_30d` covers seller traffic needs, keeping `views` marked unsupported/unavailable until approved removal.
+   - `ha-ebay` keeps `views` (lifetime) and `analytics_views_30d` (30-day Sell Analytics) as separate sensor fields. Under zero-XML / modern-only operation, item `views` and summary `selling_total_views` / `highest_view_count_item` report `None` (Home Assistant `unknown`) rather than `0` or a 30-day substitution.
 2. **Watcher counts (`WatchCount`)**:
-   - `ListingV2` does not expose `watchCount` (`SellerListingSortFieldEnum.WATCH_COUNT` is sort-only). In GraphQL mode, `watchers`, `selling_total_watchers`, and `highest_watcher_count_item` report `None` (`unknown`) rather than returning `0`.
-   - **Maintainer Proposal**: Formally deprecate seller `watchers` (`selling_total_watchers`, `highest_watcher_count_item`) prior to deleting `GetMyeBaySelling` XML compatibility unless eBay adds watcher count to `ListingV2`.
-3. **Buyer item display metadata (`title`, `image`, `url`)**:
-   - `UserWatchList` and `UserBiddingActivity` return `Item` nodes without `title` or gallery image URLs. When `CORE_SCOPE` (`https://api.ebay.com/oauth/api_scope`) is granted, `ha-ebay` optionally enriches items via bounded, cached REST Browse `getItem` calls (`GET /buy/browse/v1/item/{item_id}`, capped at 20 lookups/refresh), and permanently suppresses Browse calls if HTTP 403 is returned.
-4. **Question counts (`question_count`)**:
-   - Remains unavailable (`None`) on GraphQL listing payloads; unread buyer conversations continue to be served via Commerce Message REST when enabled.
+   - `ListingV2` does not expose `watchCount` (`SellerListingSortFieldEnum.WATCH_COUNT` is sort-only). In GraphQL mode, `watchers`, `selling_total_watchers`, and `highest_watcher_count_item` report `None` (`unknown`) rather than returning `0`, and `watcher_count_increased` never fires on `None`.
+3. **Buyer item display metadata (`title`, `image`, `price`, `url`)**:
+   - `UserWatchList` and `UserBiddingActivity` return `Item` nodes without `title` or gallery image URLs. When `CORE_SCOPE` (`https://api.ebay.com/oauth/api_scope`) is granted and Browse enrichment is enabled, `ha-ebay` enriches buyer items via bounded, cached REST Browse `getItem` calls (`GET /buy/browse/v1/item/{item_id}` without `fieldgroups=COMPACT`, capped at 20 lookups/refresh), preserving buyer `title`, `image`, `current_price`, and `itemWebUrl` with zero Trading XML calls. If HTTP 403 is returned, Browse calls are suppressed for that account/site.
+4. **Question counts (`unansweredQuestions.count` / `QuestionCount`)**:
+   - `ListingV2.unansweredQuestions { count }` (under `sell.listing.read`) provides per-listing unanswered question counts when unanswered questions exist (`eBay_Graph.graphqls` returns `unansweredQuestions` only when there are unanswered questions on the listing, so `0` questions may appear as `None`/`null` in GraphQL vs explicit `0` in Trading XML `QuestionCount`). Unread buyer question conversations (`buyer_question_conversations` + `new_buyer_question` events) are served via Commerce Message REST (`commerce.message`).
+
+### Telemetry Deprecation Decision Table
+
+| Existing entity | Existing metric semantics | Available replacement | Remaining limitations | Required maintainer decision |
+|---|---|---|---|---|
+| `sensor.*_views`, `sensor.ebay_selling_total_views`, `highest_view_count_item` | Cumulative lifetime listing hit count (`GetSellerList.HitCount` / `GetMyeBaySelling.HitCount`) | REST Sell Analytics `traffic_report` (`analytics_views_30d`, requires `sell.analytics.readonly`) | Rolling 30-day Pacific-time window only; no modern API exposes lifetime hit count | Approve permanent retirement of lifetime `views` sensors/attributes in favor of `analytics_views_30d` (or keep `unknown` until removal) |
+| `sensor.*_watchers`, `sensor.ebay_selling_total_watchers`, `highest_watcher_count_item` | Active seller listing watcher count (`GetMyeBaySelling.WatchCount`) | None in `eBay_Graph.graphqls` (`WATCH_COUNT` is sort-only on `SellerListingSortFieldEnum`) | No documented GraphQL/REST read field exposes seller listing watch count | Approve permanent deprecation of seller `watchers` sensors/attributes and `watcher_count_increased` event before deleting `GetMyeBaySelling` XML |
+| Buyer `watched` / `bidding` `title`, `image`, `current_price`, `url` | Full listing title, gallery image, price, and URL from `GetMyeBayBuying` | GraphQL `userWatchList` / `userBiddingActivity` (`current_price`, `url`, auction data) + REST Browse `getItem` (`title`, `image`, `itemWebUrl`, fallback `price`) | Browse `getItem` requires `CORE_SCOPE` (`api_scope`) and is subject to Browse rate/budget caps (`20`/refresh); without `CORE_SCOPE`, buyer items have `url` and prices but `title=None`, `image=None` | Confirm retaining `CORE_SCOPE` solely for Browse enrichment in `modern_only` mode (via `browse_enrichment_enabled`), or approve titleless/imageless UX when `CORE_SCOPE` is omitted |
+| `sensor.*_questions`, `items_with_questions`, `question_received` | Total/active buyer questions on selling listing (`GetMyeBaySelling.QuestionCount`) | GraphQL `ListingV2.unansweredQuestions { count }` (`sell.listing.read`) + Commerce Message REST (`buyer_question_conversations`, `new_buyer_question`) | `unansweredQuestions` is omitted (`null`) when 0 unanswered questions exist (no distinction between `0` and unavailable in GraphQL alone) and does not count already-answered historical questions | Approve mapping `unansweredQuestions` as replacement semantics for `questions` (and decide whether `questions` defaults to `unknown` vs `0` when omitted, plus Commerce Message REST for alerts) |
 
 ## Authorized live parity validation
 

@@ -1,6 +1,6 @@
 # eBay API modernization
 
-`ha-ebay` prefers modern eBay JSON (GraphQL and REST) APIs wherever documented contracts, OAuth scopes, and application entitlements are satisfied, while retaining Trading XML strictly as a capability-gated compatibility fallback until live production retirement gates pass.
+`ha-ebay` prefers modern eBay JSON (GraphQL and REST) APIs wherever documented contracts, OAuth scopes, and application entitlements are satisfied. Explicit `modern_only` mode enforces a strict zero-XML runtime policy (even when `api_scope` is retained solely for REST Browse buyer enrichment), while `dual` mode preserves Trading XML strictly as a capability-gated compatibility fallback until live production retirement gates pass.
 
 ## Verified operation mapping
 

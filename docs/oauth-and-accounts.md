@@ -92,9 +92,9 @@ When a new account is added or reauthorized:
 `ha-ebay` supports three explicit OAuth authorization modes selectable during setup and Options -> General (`CONF_AUTH_MODE`):
 1. **Legacy-only (`legacy`)**: Requests `https://api.ebay.com/oauth/api_scope` plus optional REST scopes; runs all core polling on Trading XML.
 2. **Transitional Dual (`dual`)**: Requests `api_scope` alongside `commerce.identity.readonly` and selected modern GraphQL scopes, enabling safe `modern_api_enabled` opt-in, XML fallback on HTTP 403, and seamless rollback.
-3. **Modern-only (`modern_only`)**: Requests `commerce.identity.readonly` plus granular `modern_capabilities` (`watchlist`, `bidding`, `listings`, `offers`, `orders`, `commitments`) **without** `api_scope`, locks `modern_api_enabled = True`, executes zero Trading XML calls, and suppresses legacy-scope repair warnings.
+3. **Modern-only / Zero-XML (`modern_only`)**: Requests `commerce.identity.readonly` plus granular `modern_capabilities` (`watchlist`, `bidding`, `listings`, `offers`, `orders`, `commitments`) — optionally retaining `api_scope` solely for REST Browse `getItem` title/image enrichment when `browse_enrichment_enabled` is enabled — locks `modern_api_enabled = True`, enforces **zero Trading XML calls** across polling, fallback, feedback lookup, identity verification, and manual refresh even when `api_scope` is present, and suppresses legacy-scope repair warnings.
 
-Existing legacy installations retain `modern_api_enabled = False` and continue using `api_scope` with zero forced reauthorization. Upgrading to dual or modern-only scopes triggers native reauthorization only for the enabled capabilities.
+Existing legacy installations retain `modern_api_enabled = False` and continue using `api_scope` with zero forced reauthorization. Dual-verified accounts (`EIASToken` + `modern_user_id`) can transition to `modern_only` (zero-XML) with or without `api_scope` while preserving their existing Home Assistant config entry and entity unique IDs.
 
 ---
 
