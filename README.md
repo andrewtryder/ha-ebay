@@ -27,34 +27,44 @@ Keep an eye on your eBay buying and selling activity from Home Assistant. This c
 
 See the [OAuth setup guide](docs/oauth-and-accounts.md) for the callback URL, developer application, and RuName steps.
 
-## Install with HACS or Home Assistant Marketplace
+## Install or upgrade with HACS or Home Assistant Marketplace
 
 [![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=andrewtryder&repository=ha-ebay&category=integration)
 
 1. Click the **Open your Home Assistant instance** button above (backwards compatible: opens **HACS** on earlier versions and the built-in **Home Assistant Marketplace** on **2026.11+**), or manually add `https://github.com/andrewtryder/ha-ebay` as a custom repository with category **Integration**.
-2. Find and install **eBay**.
+2. Find and install (or update) **eBay**.
 3. Restart Home Assistant completely. A full restart is also required after updates.
+
+### Upgrading from v1.3.0 to v2.0.0
+
+- **Zero forced reauthorization**: Existing v1.3.0 installations continue working immediately after updating, preserving config entry IDs, entity IDs, dashboards, automations, history, pinned listings, and optional REST permissions.
+- **Guided modern API upgrade**: When ready, open **Settings → Devices & Services → eBay → Configure → API authorization & modern upgrade** to switch between **Compatibility mode**, **Modern API upgrade** (modern GraphQL/REST with Trading XML fallback), and **Modern APIs only** (zero Trading XML), reusing your existing App ID, Cert ID, and RuName.
+- **Individual developer accounts remain required**: Every Home Assistant installation must use its own eBay Developer Program keyset, RuName, and OAuth consent. `ha-ebay` never uses shared developer credentials, centralized token brokers, or shared API quota pools.
+- **Application-specific entitlements**: Some GraphQL scopes (especially buyer `buy.watchlist.read` and `buy.auction.read`) may require eBay Developer Support enablement on your keyset. If eBay rejects a scope during consent, `ha-ebay` lets you uncheck that capability and retry safely without losing your working setup.
 
 ## First-time setup
 
 1. Go to **Settings → Devices & services → Add integration**, then select **eBay**. You can also use [Add eBay to Home Assistant](https://my.home-assistant.io/redirect/config_flow_start/?domain=ebay).
 2. Choose guided setup or enter existing developer credentials. Guided setup shows the callback URL to register with eBay to obtain your RuName.
-3. Enter the matching environment, App ID, Cert ID, RuName, and marketplace, then authorize the eBay account you want to monitor.
-4. Enable optional seller features in the integration options when needed. Home Assistant may ask you to authorize additional permissions.
+3. Enter the matching environment, App ID, Cert ID, RuName, and marketplace, choose your API authorization mode, and authorize the eBay account you want to monitor.
+4. Enable optional seller features in the integration options when needed. Home Assistant may ask you to authorize additional permissions in a single consent step.
 
-If a browser callback cannot reach your instance, the setup flow offers a manual authorization fallback. Multiple distinct accounts can share one developer application; the same account cannot be added twice in the same environment.
+If a browser callback cannot reach your instance, the setup flow offers a manual authorization fallback. Multiple distinct accounts can share one user-owned developer application; the same account cannot be added twice in the same environment.
 
 ## What you'll see in Home Assistant
 
 The integration provides summary sensors, activity events, calendars, and refresh buttons. Per-item sensors are disabled by default; you can enable individual sensors or pin items in the options. Activity events appear after a change is detected, and their recent history resets after a restart or reload.
 
-Buying, selling, and active orders normally refresh on the configured interval; other sections update less often. See [advanced usage](docs/advanced-usage.md) for entity examples, refresh behavior, options, and limits.
+Buying, selling, and active orders normally refresh on the configured interval; other sections update less often. See [advanced usage](docs/advanced-usage.md) for entity examples, refresh behavior, options, and limits, and [modern API migration](docs/modern-api-migration.md) for telemetry differences between legacy XML and modern GraphQL/REST.
 
 ## Common problems and troubleshooting
 
 - **Setup or callback fails:** check the [OAuth guide](docs/oauth-and-accounts.md) and try the manual authorization fallback if needed.
 - **Credentials are rejected:** check that the selected Production or Sandbox environment matches the keyset.
+- **Modern scope rejected during consent (`invalid_scope`):** your eBay keyset may not have all GraphQL scopes enabled yet. Uncheck the unsupported capability (such as buyer watchlist/bidding) in the guided retry form, or see [how to check and request eBay OAuth permissions](docs/oauth-and-accounts.md#checking-and-requesting-ebay-oauth-permissions).
+- **Interrupted or cancelled upgrade:** cancelling or failing reauthorization preserves your existing valid tokens, credentials, and options.
 - **Optional data is missing:** enable the relevant feature and complete any requested reauthorization. Some marketplaces do not support every feature.
+- **Lifetime views or watcher counts show `unknown`:** eBay's modern GraphQL schema does not expose lifetime listing hit counts or seller watcher counts (`ha-ebay` never fakes `0` or substitutes 30-day analytics for lifetime views). See [telemetry limitations](docs/modern-api-migration.md#known-schema-gaps--telemetry-deprecation-decision-table).
 - **Refresh button reports an error:** wait for the cooldown or an in-progress refresh to finish.
 - **New features do not appear after updating:** restart Home Assistant. Check **Settings → Repairs** for additional guidance.
 

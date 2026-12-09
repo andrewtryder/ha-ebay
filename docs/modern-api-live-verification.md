@@ -42,20 +42,24 @@ Before running live parity tests on an eBay keyset:
 
 ## 3. Step 2: Obtain Authorized User Grants Securely
 
-Use an eBay OAuth Authorization Code consent flow in your own browser or the eBay Developer Portal's User Token tool with an OAuth-enabled RuName (never commit credentials to `.env` files inside the repository):
+For isolated local live verification (keeping test credentials strictly separate from `.env` and from any running Home Assistant instance), use [`scripts/authorize_modern_oauth.py`](../scripts/authorize_modern_oauth.py):
 
 ```bash
-set +o history  # Optional in zsh/bash to avoid writing tokens to shell history
-export EBAY_ENVIRONMENT=sandbox   # Start with sandbox; use production only with --allow-production
-export EBAY_SITE_ID=0             # EBAY_US=0, EBAY_UK=3, EBAY_DE=77, etc.
-export EBAY_CLIENT_ID="your-app-id"
-export EBAY_CLIENT_SECRET="your-cert-id"   # Required when using EBAY_REFRESH_TOKEN
-export EBAY_RUNAME="your-runame"
-export EBAY_SCOPES="https://api.ebay.com/oauth/api_scope https://api.ebay.com/oauth/api_scope/commerce.identity.readonly https://api.ebay.com/oauth/api_scope/buy.watchlist.read https://api.ebay.com/oauth/api_scope/buy.auction.read https://api.ebay.com/oauth/api_scope/sell.listing.read https://api.ebay.com/oauth/api_scope/sell.offer.read https://api.ebay.com/oauth/api_scope/sell.order.read https://api.ebay.com/oauth/api_scope/sell.commitment.read https://api.ebay.com/oauth/api_scope/sell.fulfillment.readonly https://api.ebay.com/oauth/api_scope/sell.analytics.readonly"
+# Phase A (current): prepare consent URL with the 8 available seller/identity/REST scopes
+# (explicitly excludes buy.watchlist.read and buy.auction.read pending ticket 261209-000016)
+uv run --locked python scripts/authorize_modern_oauth.py prepare
+
+# Open the generated consent URL from .parity_reports/consent_url.local.txt in your browser,
+# sign in, grant consent, and exchange the redirected callback URL into .env.modern-test:
+uv run --locked python scripts/authorize_modern_oauth.py exchange --callback-url "<redirected-callback-url>"
+
+# Phase B (after eBay approves ticket 261209-000016): include buyer scopes
+uv run --locked python scripts/authorize_modern_oauth.py prepare --include-buyer-scopes
 ```
 
-Provide either:
-- `EBAY_ACCESS_TOKEN="..."` (and optionally `EBAY_ACCESS_TOKEN_EXPIRES_AT="2026-12-31T00:00:00Z"`), **or**
+Alternatively, provide tokens via `--env-file` (`.env.modern-test`, chmod `0600`, gitignored) or environment variables (`set +o history` in zsh/bash; never commit credentials):
+
+- `EBAY_ACCESS_TOKEN="..."` (and optionally `EBAY_ACCESS_TOKEN_EXPIRES_AT="..."`), **or**
 - `EBAY_REFRESH_TOKEN="..."` together with non-placeholder `EBAY_CLIENT_ID` and `EBAY_CLIENT_SECRET`.
 
 ---
@@ -66,12 +70,14 @@ Always verify local CLI configuration first. **A `--dry-run` check validates con
 
 ```bash
 # 1. Non-network configuration readiness check (exits 0 on valid args, 2 on invalid config)
-uv run --locked python scripts/validate_modern_parity.py --dry-run
+uv run --locked python scripts/validate_modern_parity.py --dry-run --env-file .env.modern-test
 
 # 2. Sandbox connectivity and identity smoke check
 uv run --locked python scripts/validate_modern_parity.py \
+  --env-file .env.modern-test \
   --environment sandbox \
-  --operations identity,watchlist,selling
+  --operations identity,watchlist,selling \
+  --probe-apis
 ```
 
 Sandbox accounts are safe for protocol/schema validation, but typically lack realistic buyer auction competition, active best offers, aged orders, or Sell Analytics traffic rows. Empty datasets return `INCONCLUSIVE` (`representative_data_available: false`), never `PASS`.
@@ -83,17 +89,29 @@ Sandbox accounts are safe for protocol/schema validation, but typically lack rea
 Live production execution is **strictly opt-in** and fails with exit code `2` unless `--allow-production` (or `EBAY_ALLOW_PRODUCTION=1`) is explicitly passed. All requests issued by `validate_modern_parity.py` are strictly read-only (`GET` REST calls, read-only GraphQL queries, read-only Trading XML reads).
 
 ```bash
-# Full production parity suite (shows unmet waivers for watchers & lifetime views unless approved)
+# Seller + identity parity + individual API probes (before ticket 261209-000016 approval)
 uv run --locked python scripts/validate_modern_parity.py \
+  --env-file .env.modern-test \
   --environment production \
   --allow-production \
-  --operations all
+  --operations identity,selling,sold_unsold,active_offers,views \
+  --probe-apis
 
-# Full production parity suite WITH explicit maintainer waivers for known unsupported fields
+# Full production parity suite (after buyer scopes are approved; shows unmet waivers unless approved)
 uv run --locked python scripts/validate_modern_parity.py \
+  --env-file .env.modern-test \
   --environment production \
   --allow-production \
   --operations all \
+  --probe-apis
+
+# Full production parity suite WITH explicit maintainer waivers for known unsupported fields
+uv run --locked python scripts/validate_modern_parity.py \
+  --env-file .env.modern-test \
+  --environment production \
+  --allow-production \
+  --operations all \
+  --probe-apis \
   --approve-waiver seller_watchers \
   --approve-waiver lifetime_views
 

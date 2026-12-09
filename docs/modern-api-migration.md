@@ -66,7 +66,53 @@ EBAY_SCOPES="https://api.ebay.com/oauth/api_scope https://api.ebay.com/oauth/api
 uv run --locked python scripts/validate_modern_parity.py --allow-production --operations all
 ```
 
-## Rollback strategy
+## Rollback & Legacy Decommissioning Behavior
 
-- Existing installations keep `modern_api_enabled = False` by default and continue using Trading XML with zero forced reauthorization.
-- If a user opts into modern APIs (`Prefer modern eBay APIs` in Options -> General) and eBay denies a GraphQL operation (`HTTP 403`), `ApiCapabilityCache` records the permanent denial for that account/environment/marketplace and automatically routes back to Trading XML when `api_scope` is present, with transition-tick event suppression preventing spurious notifications.
+- **Zero forced reauthorization on upgrade**: Existing v1.3.0 installations keep `modern_api_enabled = False` by default and continue using Trading XML with zero forced reauthorization, preserving all config entry IDs, entity unique IDs, dashboards, automations, pinned items, calendars, event entities, and recorder history.
+- **Guided upgrade & partial-grant reconciliation**: Users can upgrade from **Configure -> API authorization & modern upgrade** without re-entering credentials. If eBay denies or omits specific capabilities (such as buyer GraphQL scopes), `ha-ebay` lets users retry without those capabilities and reconciles granted scopes so no reauth loop occurs.
+- **Automatic dual-mode fallback**: If a user opts into **Modern API upgrade** (`dual`) and eBay denies a GraphQL operation (`HTTP 403` / `FORBIDDEN`), `ApiCapabilityCache` records the permanent denial for that account/environment/marketplace and automatically routes back to Trading XML when `api_scope` is present, with transition-tick event suppression preventing spurious notifications.
+- **Graceful handling of decommissioned Trading operations**: If eBay decommissions a Trading XML operation (`HTTP 410` or XML `ErrorCode` `2` / `5` / unsupported-call error) before modern buyer access is enabled, `TradingClientMixin` caches the denial and `SectionFetchMixin` marks only that section `unavailable`, preserves prior items (no false zeros or disappearance events), and keeps all other sections (selling, seller ops, analytics) running normally.
+
+---
+
+## External Blocker & Buyer API Activation Procedure
+
+- **Active eBay Developer Support Ticket**: `261209-000016` (submitted December 9, 2026) requesting enablement of:
+  - `https://api.ebay.com/oauth/api_scope/buy.watchlist.read`
+  - `https://api.ebay.com/oauth/api_scope/buy.auction.read`
+- Buyer GraphQL (`userWatchList`, `userBiddingActivity`) and Browse enrichment code are implemented, schema-verified, and unit-tested, **but must not be probed repeatedly or claimed live-verified** until eBay enables those scopes on ticket `261209-000016`.
+
+### Exact Activation Procedure After eBay Approves Ticket `261209-000016`
+1. Confirm `buy.watchlist.read` and `buy.auction.read` appear under **User Tokens** in the eBay Developer Portal for the production keyset.
+2. Generate an isolated 10-scope consent URL including buyer scopes without modifying `.env` or production Home Assistant:
+   ```bash
+   uv run --locked python scripts/authorize_modern_oauth.py prepare --include-buyer-scopes
+   ```
+3. Complete browser OAuth consent and exchange the callback URL into `.env.modern-test`:
+   ```bash
+   uv run --locked python scripts/authorize_modern_oauth.py exchange --callback-url "<redirected-url>"
+   ```
+4. Execute read-only live production parity validation for buyer operations (with and without `--no-browse`) and the full parity suite:
+   ```bash
+   uv run --locked python scripts/validate_modern_parity.py --env-file .env.modern-test --allow-production --operations watchlist,bidding --probe-apis
+   uv run --locked python scripts/validate_modern_parity.py --env-file .env.modern-test --allow-production --operations watchlist,bidding --no-browse
+   uv run --locked python scripts/validate_modern_parity.py --env-file .env.modern-test --allow-production --operations all --probe-apis
+   ```
+5. Record the sanitized parity outcome and resolve maintainer telemetry decisions before deleting any Trading XML code.
+
+---
+
+## Unified v2.0.0 Modernization Release Checklist
+
+- [x] Official schema baseline (`eBay_Graph.graphqls` `534ff7cf`) & read-only GraphQL/REST clients implemented
+- [x] Zero-XML policy decoupling (`modern_only` retains `api_scope` for REST Browse without Trading XML)
+- [x] Guided existing-user upgrade (`Options -> API authorization & modern upgrade`, credential reuse, safe scope retry, loop-free partial-grant reconciliation)
+- [x] Account identity continuity (`EIASToken` -> `DUAL_VERIFIED` -> `modern_user_id` + atomic reauth guards)
+- [x] Graceful degradation for decommissioned Trading XML operations (`HTTP 410` / XML `ErrorCode` `2`/`5`)
+- [x] Per-operation & multi-account quota audit documented in [Reliability & Rate Limits](reliability-and-rate-limits.md)
+- [x] Full automated regression + isolated HA 2026.10.4 staging upgrade suite (`tests/test_v2_upgrade_experience.py`)
+- [ ] Live production seller & identity parity verification (awaiting maintainer OAuth consent via `scripts/authorize_modern_oauth.py`)
+- [ ] Maintainer approval of telemetry deprecation decision table (`watchers`, `views`, `questions`, Browse `api_scope`)
+- [ ] Live production buyer parity verification (`watchlist`, `bidding` — blocked on eBay support ticket `261209-000016`)
+- [ ] Final Trading XML retirement (only after all live parity gates and telemetry decisions are approved)
+- [ ] Merge PR #140 and publish unified `v2.0.0` release
