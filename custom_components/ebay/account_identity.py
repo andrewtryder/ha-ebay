@@ -1187,11 +1187,6 @@ async def async_verify_entry_existing_identity(
         CONF_AUTH_MODE
     )
     allow_trading_xml = entry_auth_mode != AUTH_MODE_MODERN_ONLY
-    entry_options = getattr(entry, "options", {}) or {}
-    entry_auth_mode = entry_options.get(CONF_AUTH_MODE) or entry_data.get(
-        CONF_AUTH_MODE
-    )
-    allow_trading_xml = entry_auth_mode != AUTH_MODE_MODERN_ONLY
     if access_token and isinstance(access_token, str) and access_token.strip():
         kwargs: dict[str, Any] = {
             "environment": environment,

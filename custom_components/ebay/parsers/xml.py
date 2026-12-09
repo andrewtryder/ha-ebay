@@ -122,6 +122,33 @@ def _rate_limit_error(root: ET.Element) -> bool:
     return False
 
 
+_DECOMMISSIONED_MARKERS = (
+    "decommissioned",
+    "retired",
+    "no longer supported",
+    "unsupported verb",
+    "call is not supported",
+    "operation is not supported",
+    "call has been deprecated",
+)
+
+
+def _decommissioned_error(root: ET.Element) -> bool:
+    """Return whether a Trading API XML failure indicates a decommissioned call."""
+    for error in root.findall("e:Errors", namespaces=NS):
+        code = _text(error, "e:ErrorCode")
+        if code in {"2", "5"}:
+            return True
+        fields = [
+            _text(error, "e:ShortMessage"),
+            _text(error, "e:LongMessage"),
+        ]
+        haystack = " ".join(value for value in fields if value).lower()
+        if any(marker in haystack for marker in _DECOMMISSIONED_MARKERS):
+            return True
+    return False
+
+
 def _sanitize_warning_text(value: str | None) -> str | None:
     """Suppress arbitrary remote text; it may contain personal data or secrets."""
     return "[redacted]" if value else None

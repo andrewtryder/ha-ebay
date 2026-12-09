@@ -18,6 +18,7 @@ from .clients.errors import (
     EbayError,
     EbayGraphQLPermissionError,
     EbayPartialFailure,
+    EbayTradingOperationUnavailableError,
     merge_partial_failure_details,
 )
 from .clients.graphql import ListingQuery
@@ -70,6 +71,9 @@ from .parsers.xml import _duration_ms
 from .parsers.trading_builders import (
     BEST_OFFERS_CALL_NAME,
     BEST_OFFERS_MAX_PAGES,
+    READ_ONLY_CALL_NAME,
+    SELLER_LIST_CALL_NAME,
+    SELLING_CALL_NAME,
     SOLD_UNSOLD_DURATION_DAYS,
     _parse_optional_datetime,
     _should_fetch_sold_unsold,
@@ -526,6 +530,7 @@ class SectionFetchMixin:
         refresh_start: float,
     ) -> dict[str, Any]:
         """Execute section fetch operations under an active refresh budget."""
+        env_name = getattr(self, "environment", "")
         trading_sections = SECTION_BUYING in sections or SECTION_SELLING in sections
         if trading_sections:
             self._api_warnings = []
@@ -560,14 +565,40 @@ class SectionFetchMixin:
 
             if not want_modern_watched and not want_modern_bidding:
                 if has_legacy_xml:
-                    (
-                        fetched_watched,
-                        fetched_bidding,
-                        watched_truncated,
-                        bidding_truncated,
-                    ) = await self._fetch_buying_pages()
-                    section_providers["watched"] = "trading_xml"
-                    section_providers["bidding"] = "trading_xml"
+                    buying_denied = (
+                        capability_cache is not None
+                        and capability_cache.is_denied(
+                            f"trading:{READ_ONLY_CALL_NAME}",
+                            environment=env_name,
+                            site_id=self.site_id,
+                        )
+                    )
+                    if buying_denied:
+                        watched_truncated = True
+                        bidding_truncated = True
+                        partial_failures.append("buying_trading_unavailable")
+                        section_providers["watched"] = "unavailable"
+                        section_providers["bidding"] = "unavailable"
+                    else:
+                        try:
+                            (
+                                fetched_watched,
+                                fetched_bidding,
+                                watched_truncated,
+                                bidding_truncated,
+                            ) = await self._fetch_buying_pages()
+                            section_providers["watched"] = "trading_xml"
+                            section_providers["bidding"] = "trading_xml"
+                        except EbayTradingOperationUnavailableError as exc:
+                            _LOGGER.debug(
+                                "Trading GetMyeBayBuying unavailable error=%s",
+                                _safe_exception_context(exc),
+                            )
+                            watched_truncated = True
+                            bidding_truncated = True
+                            partial_failures.append("buying_trading_unavailable")
+                            section_providers["watched"] = "unavailable"
+                            section_providers["bidding"] = "unavailable"
                 else:
                     watched_truncated = True
                     bidding_truncated = True
@@ -618,20 +649,52 @@ class SectionFetchMixin:
                     section_providers["bidding"] = "unavailable"
 
                 if need_xml_watched or need_xml_bidding:
-                    (
-                        xml_watched,
-                        xml_bidding,
-                        xml_watched_trunc,
-                        xml_bidding_trunc,
-                    ) = await self._fetch_buying_pages()
-                    if need_xml_watched:
-                        fetched_watched = xml_watched
-                        watched_truncated = xml_watched_trunc
-                        section_providers["watched"] = "trading_xml"
-                    if need_xml_bidding:
-                        fetched_bidding = xml_bidding
-                        bidding_truncated = xml_bidding_trunc
-                        section_providers["bidding"] = "trading_xml"
+                    buying_denied = (
+                        capability_cache is not None
+                        and capability_cache.is_denied(
+                            f"trading:{READ_ONLY_CALL_NAME}",
+                            environment=env_name,
+                            site_id=self.site_id,
+                        )
+                    )
+                    if buying_denied:
+                        if need_xml_watched:
+                            watched_truncated = True
+                            section_providers["watched"] = "unavailable"
+                        if need_xml_bidding:
+                            bidding_truncated = True
+                            section_providers["bidding"] = "unavailable"
+                        if "buying_trading_unavailable" not in partial_failures:
+                            partial_failures.append("buying_trading_unavailable")
+                    else:
+                        try:
+                            (
+                                xml_watched,
+                                xml_bidding,
+                                xml_watched_trunc,
+                                xml_bidding_trunc,
+                            ) = await self._fetch_buying_pages()
+                            if need_xml_watched:
+                                fetched_watched = xml_watched
+                                watched_truncated = xml_watched_trunc
+                                section_providers["watched"] = "trading_xml"
+                            if need_xml_bidding:
+                                fetched_bidding = xml_bidding
+                                bidding_truncated = xml_bidding_trunc
+                                section_providers["bidding"] = "trading_xml"
+                        except EbayTradingOperationUnavailableError as exc:
+                            _LOGGER.debug(
+                                "Trading GetMyeBayBuying fallback unavailable error=%s",
+                                _safe_exception_context(exc),
+                            )
+                            if need_xml_watched:
+                                watched_truncated = True
+                                section_providers["watched"] = "unavailable"
+                            if need_xml_bidding:
+                                bidding_truncated = True
+                                section_providers["bidding"] = "unavailable"
+                            if "buying_trading_unavailable" not in partial_failures:
+                                partial_failures.append("buying_trading_unavailable")
 
             truncated_collections["watched"] = watched_truncated
             truncated_collections["bidding"] = bidding_truncated
@@ -686,14 +749,61 @@ class SectionFetchMixin:
                         )
                     if not has_legacy_xml:
                         raise
-                    (
-                        fetched_selling,
-                        selling_truncated,
-                    ) = await self._fetch_selling_pages()
-                    section_providers["selling"] = "trading_xml"
+                    selling_denied = (
+                        capability_cache is not None
+                        and capability_cache.is_denied(
+                            f"trading:{SELLING_CALL_NAME}",
+                            environment=env_name,
+                            site_id=self.site_id,
+                        )
+                    )
+                    if selling_denied:
+                        selling_truncated = True
+                        partial_failures.append("selling_trading_unavailable")
+                        section_providers["selling"] = "unavailable"
+                    else:
+                        try:
+                            (
+                                fetched_selling,
+                                selling_truncated,
+                            ) = await self._fetch_selling_pages()
+                            section_providers["selling"] = "trading_xml"
+                        except EbayTradingOperationUnavailableError as exc:
+                            _LOGGER.debug(
+                                "Trading GetMyeBaySelling fallback unavailable error=%s",
+                                _safe_exception_context(exc),
+                            )
+                            selling_truncated = True
+                            partial_failures.append("selling_trading_unavailable")
+                            section_providers["selling"] = "unavailable"
             elif has_legacy_xml:
-                fetched_selling, selling_truncated = await self._fetch_selling_pages()
-                section_providers["selling"] = "trading_xml"
+                selling_denied = (
+                    capability_cache is not None
+                    and capability_cache.is_denied(
+                        f"trading:{SELLING_CALL_NAME}",
+                        environment=env_name,
+                        site_id=self.site_id,
+                    )
+                )
+                if selling_denied:
+                    selling_truncated = True
+                    partial_failures.append("selling_trading_unavailable")
+                    section_providers["selling"] = "unavailable"
+                else:
+                    try:
+                        (
+                            fetched_selling,
+                            selling_truncated,
+                        ) = await self._fetch_selling_pages()
+                        section_providers["selling"] = "trading_xml"
+                    except EbayTradingOperationUnavailableError as exc:
+                        _LOGGER.debug(
+                            "Trading GetMyeBaySelling unavailable error=%s",
+                            _safe_exception_context(exc),
+                        )
+                        selling_truncated = True
+                        partial_failures.append("selling_trading_unavailable")
+                        section_providers["selling"] = "unavailable"
             else:
                 selling_truncated = True
                 partial_failures.append("selling_missing_scope")
@@ -786,7 +896,14 @@ class SectionFetchMixin:
                                 sold_unsold_truncated,
                             ) = await self.async_fetch_sold_unsold_classification()
                             section_providers["sold_unsold"] = "trading_xml"
-                    elif has_legacy_xml:
+                    elif has_legacy_xml and not (
+                        capability_cache is not None
+                        and capability_cache.is_denied(
+                            f"trading:{SELLING_CALL_NAME}",
+                            environment=env_name,
+                            site_id=self.site_id,
+                        )
+                    ):
                         (
                             selling_classification,
                             sold_items_count,
@@ -840,7 +957,14 @@ class SectionFetchMixin:
                         )
                     truncated_collections["sold_unsold"] = True
 
-            if has_legacy_xml:
+            if has_legacy_xml and not (
+                capability_cache is not None
+                and capability_cache.is_denied(
+                    f"trading:{SELLER_LIST_CALL_NAME}",
+                    environment=env_name,
+                    site_id=self.site_id,
+                )
+            ):
                 try:
                     (
                         seller_list_views,
@@ -934,7 +1058,14 @@ class SectionFetchMixin:
                             selling[item_id]["offers"] = previous_selling[item_id][
                                 "offers"
                             ]
-            elif has_legacy_xml:
+            elif has_legacy_xml and not (
+                capability_cache is not None
+                and capability_cache.is_denied(
+                    f"trading:{BEST_OFFERS_CALL_NAME}",
+                    environment=env_name,
+                    site_id=self.site_id,
+                )
+            ):
                 await self._fetch_legacy_best_offers_into(
                     selling,
                     previous_selling,

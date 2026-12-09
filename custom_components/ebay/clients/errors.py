@@ -59,6 +59,20 @@ class EbayApiError(EbayError):
         self.status = status
 
 
+class EbayTradingOperationUnavailableError(EbayApiError):
+    """A Trading XML operation was decommissioned or is no longer supported."""
+
+    def __init__(
+        self,
+        message: str = "eBay Trading API operation is unavailable or decommissioned",
+        *,
+        status: int | None = 410,
+        call_name: str | None = None,
+    ) -> None:
+        super().__init__(message, status=status)
+        self.call_name = call_name
+
+
 class EbayGraphQLPermissionError(EbayApiError):
     """Permanent GraphQL permission, scope, or entitlement denial (HTTP 403 / FORBIDDEN)."""
 

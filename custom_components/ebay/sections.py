@@ -82,7 +82,11 @@ SECTION_SPECS: dict[str, SectionSpec] = {
         retry_minutes=None,
         marketplace_capability=None,
         fetcher_name="_fetch_buying_pages",
-        partial_failure_categories=("buying_truncated",),
+        partial_failure_categories=(
+            "buying_truncated",
+            "buying_missing_scope",
+            "buying_trading_unavailable",
+        ),
         truncation_collections=("watched", "bidding"),
     ),
     SECTION_SELLING: SectionSpec(
@@ -95,6 +99,8 @@ SECTION_SPECS: dict[str, SectionSpec] = {
         fetcher_name="_fetch_selling_pages",
         partial_failure_categories=(
             "selling_truncated",
+            "selling_missing_scope",
+            "selling_trading_unavailable",
             "sold_unsold_truncated",
             "sold_unsold_classification",
             "seller_list_views_truncated",

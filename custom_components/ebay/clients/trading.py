@@ -30,6 +30,7 @@ from ..parsers.trading_items import (
 from ..parsers.xml import (
     MAX_PAGES,
     _auth_like_error,
+    _decommissioned_error,
     _duration_ms,
     _page_number_from_xml,
     _rate_limit_error,
@@ -37,7 +38,12 @@ from ..parsers.xml import (
     _text,
     extract_trading_warnings,
 )
-from .errors import EbayApiError, EbayAuthError, EbayParseError
+from .errors import (
+    EbayApiError,
+    EbayAuthError,
+    EbayParseError,
+    EbayTradingOperationUnavailableError,
+)
 from .resilience import (
     BoundedRetryPolicy,
     EndpointFamily,
@@ -226,6 +232,26 @@ class TradingClientMixin:
                         f"eBay Trading API failed with HTTP {response.status}",
                         status=429,
                     )
+                if response.status == 410:
+                    cache = getattr(self, "capability_cache", None)
+                    if cache is not None:
+                        cache.mark_denied(
+                            f"trading:{call_name}",
+                            "operation_decommissioned",
+                            environment=getattr(self, "environment", ""),
+                            site_id=self.site_id,
+                        )
+                    _LOGGER.debug(
+                        "Trading API operation decommissioned call=%s page=%s status=410 duration_ms=%.1f",
+                        call_name,
+                        page,
+                        _duration_ms(start),
+                    )
+                    raise EbayTradingOperationUnavailableError(
+                        f"eBay Trading API operation {call_name} is decommissioned (HTTP 410)",
+                        status=410,
+                        call_name=call_name,
+                    )
                 if response.status >= 400:
                     _LOGGER.debug(
                         "Trading API call failed call=%s page=%s status=%s duration_ms=%.1f",
@@ -279,6 +305,20 @@ class TradingClientMixin:
                 raise EbayAuthError(
                     f"eBay Trading API returned Ack={ack!r}",
                     failed_token=access_token,
+                )
+            if _decommissioned_error(root):
+                cache = getattr(self, "capability_cache", None)
+                if cache is not None:
+                    cache.mark_denied(
+                        f"trading:{call_name}",
+                        "operation_decommissioned",
+                        environment=getattr(self, "environment", ""),
+                        site_id=self.site_id,
+                    )
+                raise EbayTradingOperationUnavailableError(
+                    f"eBay Trading API operation {call_name} is unavailable or decommissioned",
+                    status=410,
+                    call_name=call_name,
                 )
             raise EbayApiError(f"eBay Trading API returned Ack={ack!r}")
         if ack == "Warning":
