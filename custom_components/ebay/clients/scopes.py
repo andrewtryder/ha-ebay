@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
@@ -14,6 +15,7 @@ from ..const import (
     ALL_MODERN_CAPABILITIES,
     CONF_ANALYTICS_ENABLED,
     CONF_AUTH_MODE,
+    CONF_BROWSE_ENRICHMENT_ENABLED,
     CONF_BUYING_ENABLED,
     CONF_MODERN_API_ENABLED,
     CONF_MODERN_CAPABILITIES,
@@ -88,6 +90,26 @@ class AuthorizationState(StrEnum):
     COMPLETE_MODERN = "complete_modern"
     PARTIAL_MODERN = "partial_modern"
     NO_APPLICABLE_AUTH = "no_applicable_auth"
+
+
+class RuntimeApiPolicy(StrEnum):
+    """Runtime provider policy decoupled from raw OAuth scope possession."""
+
+    LEGACY_XML = "legacy_xml"
+    TRANSITIONAL_DUAL = "transitional_dual"
+    ZERO_XML_MODERN = "zero_xml_modern"
+
+
+@dataclass(frozen=True)
+class ProviderPolicy:
+    """Resolved runtime provider policy separating OAuth scopes from XML eligibility."""
+
+    auth_mode: str
+    runtime_policy: RuntimeApiPolicy
+    auth_state: AuthorizationState
+    allow_modern: bool
+    allow_trading_xml: bool
+    allow_rest_browse: bool
 
 
 def module_scopes() -> dict[str, tuple[str, ...]]:
@@ -232,6 +254,148 @@ def has_legacy_xml_authorization(granted: str | set[str] | None) -> bool:
     )
 
 
+def resolve_provider_policy(
+    granted: str | set[str] | None,
+    *,
+    options: Mapping[str, Any] | None = None,
+    auth_mode: str | None = None,
+    modern_api_enabled: bool | None = None,
+    allow_trading_xml: bool | None = None,
+    browse_enrichment_enabled: bool | None = None,
+) -> ProviderPolicy:
+    """Resolve runtime provider routing independently of raw CORE_SCOPE possession.
+
+    Possession of ``CORE_SCOPE`` is required for both Trading XML and REST Browse
+    ``getItem``. Explicit ``modern_only`` mode (or ``allow_trading_xml=False``)
+    enforces a zero-XML policy while preserving ``CORE_SCOPE`` for REST Browse
+    enrichment when granted and enabled.
+    """
+    auth_state = classify_grant_authorization(granted, options=options)
+    granted_set = (
+        set()
+        if granted is None
+        else (granted if isinstance(granted, set) else parse_scope_set(granted))
+    )
+    raw_mode = (
+        auth_mode
+        if auth_mode is not None
+        else (options.get(CONF_AUTH_MODE) if options else None)
+    )
+    explicit_mode: str | None = None
+    if raw_mode is not None:
+        candidate = str(raw_mode).strip()
+        if candidate not in AUTH_MODES:
+            raise ValueError(f"Unsupported auth mode: {candidate}")
+        explicit_mode = candidate
+
+    effective_modern_enabled = (
+        bool(modern_api_enabled)
+        if modern_api_enabled is not None
+        else bool((options or {}).get(CONF_MODERN_API_ENABLED, False))
+    )
+    if browse_enrichment_enabled is not None:
+        browse_opt: bool | None = bool(browse_enrichment_enabled)
+    elif options and CONF_BROWSE_ENRICHMENT_ENABLED in options:
+        browse_opt = bool(options.get(CONF_BROWSE_ENRICHMENT_ENABLED))
+    else:
+        browse_opt = None
+
+    has_core = CORE_SCOPE in granted_set
+    legacy_grant_ok = auth_state in (
+        AuthorizationState.UNKNOWN_LEGACY_METADATA,
+        AuthorizationState.EXPLICIT_LEGACY,
+        AuthorizationState.DUAL_AUTHORIZED,
+    )
+
+    if explicit_mode == AUTH_MODE_MODERN_ONLY or allow_trading_xml is False:
+        return ProviderPolicy(
+            auth_mode=AUTH_MODE_MODERN_ONLY,
+            runtime_policy=RuntimeApiPolicy.ZERO_XML_MODERN,
+            auth_state=auth_state,
+            allow_modern=True,
+            allow_trading_xml=False,
+            allow_rest_browse=has_core and (browse_opt is not False),
+        )
+
+    if explicit_mode == AUTH_MODE_LEGACY:
+        return ProviderPolicy(
+            auth_mode=AUTH_MODE_LEGACY,
+            runtime_policy=RuntimeApiPolicy.LEGACY_XML,
+            auth_state=auth_state,
+            allow_modern=False,
+            allow_trading_xml=legacy_grant_ok,
+            allow_rest_browse=False,
+        )
+
+    if explicit_mode == AUTH_MODE_DUAL:
+        effective_allow_modern = effective_modern_enabled or auth_state in (
+            AuthorizationState.COMPLETE_MODERN,
+            AuthorizationState.PARTIAL_MODERN,
+        )
+        return ProviderPolicy(
+            auth_mode=AUTH_MODE_DUAL,
+            runtime_policy=(
+                RuntimeApiPolicy.TRANSITIONAL_DUAL
+                if legacy_grant_ok
+                else RuntimeApiPolicy.ZERO_XML_MODERN
+            ),
+            auth_state=auth_state,
+            allow_modern=effective_allow_modern,
+            allow_trading_xml=legacy_grant_ok,
+            allow_rest_browse=has_core and (browse_opt is not False),
+        )
+
+    # No explicit mode: preserve backward compatibility for existing callers/tests.
+    if auth_state in (
+        AuthorizationState.COMPLETE_MODERN,
+        AuthorizationState.PARTIAL_MODERN,
+    ):
+        return ProviderPolicy(
+            auth_mode=AUTH_MODE_MODERN_ONLY,
+            runtime_policy=RuntimeApiPolicy.ZERO_XML_MODERN,
+            auth_state=auth_state,
+            allow_modern=True,
+            allow_trading_xml=False,
+            allow_rest_browse=False,
+        )
+
+    if auth_state == AuthorizationState.NO_APPLICABLE_AUTH:
+        return ProviderPolicy(
+            auth_mode=(
+                AUTH_MODE_MODERN_ONLY if effective_modern_enabled else AUTH_MODE_LEGACY
+            ),
+            runtime_policy=RuntimeApiPolicy.ZERO_XML_MODERN,
+            auth_state=auth_state,
+            allow_modern=False,
+            allow_trading_xml=False,
+            allow_rest_browse=False,
+        )
+
+    if auth_state == AuthorizationState.DUAL_AUTHORIZED:
+        effective_allow_modern = effective_modern_enabled
+        return ProviderPolicy(
+            auth_mode=AUTH_MODE_DUAL if effective_allow_modern else AUTH_MODE_LEGACY,
+            runtime_policy=(
+                RuntimeApiPolicy.TRANSITIONAL_DUAL
+                if effective_allow_modern
+                else RuntimeApiPolicy.LEGACY_XML
+            ),
+            auth_state=auth_state,
+            allow_modern=effective_allow_modern,
+            allow_trading_xml=True,
+            allow_rest_browse=has_core and (browse_opt is not False),
+        )
+
+    return ProviderPolicy(
+        auth_mode=AUTH_MODE_LEGACY,
+        runtime_policy=RuntimeApiPolicy.LEGACY_XML,
+        auth_state=auth_state,
+        allow_modern=False,
+        allow_trading_xml=True,
+        allow_rest_browse=False,
+    )
+
+
 def scopes_for_options(
     options: Mapping[str, Any],
     *,
@@ -248,6 +412,10 @@ def scopes_for_options(
         scopes = [CORE_SCOPE, *modern_scopes_for_options(options)]
     else:
         scopes = list(modern_scopes_for_options(options))
+        if bool(options.get(CONF_BROWSE_ENRICHMENT_ENABLED)) and bool(
+            options.get(CONF_BUYING_ENABLED, True)
+        ):
+            scopes.append(CORE_SCOPE)
 
     for option_key, option_scopes in module_scopes().items():
         if not options.get(option_key):
@@ -290,6 +458,14 @@ def missing_scopes_for_options(
         ]
         if absent_modern:
             missing[CONF_MODERN_API_ENABLED] = absent_modern
+    if (
+        explicit_mode == AUTH_MODE_MODERN_ONLY
+        and bool(options.get(CONF_BROWSE_ENRICHMENT_ENABLED))
+        and bool(options.get(CONF_BUYING_ENABLED, True))
+        and granted is not None
+        and CORE_SCOPE not in granted_set
+    ):
+        missing[CONF_BROWSE_ENRICHMENT_ENABLED] = [CORE_SCOPE]
     for option_key, option_scopes in module_scopes().items():
         if not options.get(option_key):
             continue

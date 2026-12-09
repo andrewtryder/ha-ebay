@@ -25,6 +25,7 @@ from .const import (
     CONF_ACCOUNT_PRIVILEGES_ENABLED,
     CONF_ANALYTICS_ENABLED,
     CONF_AUTH_MODE,
+    CONF_BROWSE_ENRICHMENT_ENABLED,
     CONF_BUYING_ENABLED,
     CONF_ENDING_SOON_THRESHOLD,
     CONF_ENTITY_MODE,
@@ -98,6 +99,11 @@ class EbayOptionsFlow(config_entries.OptionsFlow):
             ):
                 merged[CONF_AUTH_MODE] = infer_auth_mode(granted, merged)
             if (
+                merged.get(CONF_AUTH_MODE) == AUTH_MODE_MODERN_ONLY
+                and CONF_MODERN_API_ENABLED not in self._config_entry.options
+            ):
+                merged[CONF_MODERN_API_ENABLED] = True
+            elif (
                 granted is not None
                 and not has_core_scope(granted)
                 and has_modern_core_scopes(granted)
@@ -201,7 +207,9 @@ class EbayOptionsFlow(config_entries.OptionsFlow):
             errors=errors,
             description_placeholders={
                 "missing_scope_note": self._missing_scope_note(
-                    CONF_MODERN_API_ENABLED, CONF_AUTH_MODE
+                    CONF_MODERN_API_ENABLED,
+                    CONF_AUTH_MODE,
+                    CONF_BROWSE_ENRICHMENT_ENABLED,
                 ),
             },
         )
@@ -517,7 +525,7 @@ def _schema_general(options: dict[str, Any]) -> vol.Schema:
         ),
         selector.SelectOptionDict(
             value=AUTH_MODE_MODERN_ONLY,
-            label="Modern-only (GraphQL & Identity, zero Trading XML)",
+            label="Modern-only (GraphQL & REST, zero Trading XML)",
         ),
     ]
     capability_labels = {
@@ -555,6 +563,10 @@ def _schema_general(options: dict[str, Any]) -> vol.Schema:
             vol.Optional(
                 CONF_MODERN_API_ENABLED,
                 default=bool(options.get(CONF_MODERN_API_ENABLED, False)),
+            ): bool,
+            vol.Optional(
+                CONF_BROWSE_ENRICHMENT_ENABLED,
+                default=bool(options.get(CONF_BROWSE_ENRICHMENT_ENABLED, False)),
             ): bool,
             vol.Optional(
                 CONF_MODERN_CAPABILITIES,

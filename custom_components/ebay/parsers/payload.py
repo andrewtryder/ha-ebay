@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 
@@ -14,6 +15,8 @@ def summarize_payload(
     bidding: dict[str, dict[str, Any]],
     selling: dict[str, dict[str, Any]],
     ending_soon_threshold_seconds: int,
+    *,
+    section_providers: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Build bounded summary metrics and attributes."""
 
@@ -61,13 +64,18 @@ def summarize_payload(
         known_watchers, key=lambda item: item["watchers"], default=None
     )
     highest_views = max(known_views, key=lambda item: item["views"], default=None)
+    providers = section_providers or {}
+    views_unavailable = providers.get("views") == "unavailable"
+    watchers_unavailable = providers.get("selling") in ("graphql", "unavailable")
+    offers_unavailable = providers.get("active_offers") == "unavailable"
+
     selling_total_offers: int | None
     selling_total_watchers: int | None
     selling_total_views: int | None
     if not selling_items:
-        selling_total_offers = 0
-        selling_total_watchers = 0
-        selling_total_views = 0
+        selling_total_offers = None if offers_unavailable else 0
+        selling_total_watchers = None if watchers_unavailable else 0
+        selling_total_views = None if views_unavailable else 0
     else:
         selling_total_offers = (
             sum(int(item["offers"]) for item in known_offers) if known_offers else None

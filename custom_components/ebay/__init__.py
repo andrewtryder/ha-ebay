@@ -129,13 +129,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     )
 
     granted_scopes = entry.data.get(CONF_OAUTH_SCOPES)
-    if not has_any_supported_core_scope(granted_scopes):
+    options = {**DEFAULT_OPTIONS, **entry.options}
+    effective_auth_mode = options.get(CONF_AUTH_MODE) or entry.data.get(CONF_AUTH_MODE)
+    if effective_auth_mode == AUTH_MODE_MODERN_ONLY:
+        if granted_scopes is not None and not has_modern_core_scopes(granted_scopes):
+            raise ConfigEntryAuthFailed(
+                "eBay modern-only mode requires modern identity and read scopes; reauthorize to continue"
+            )
+        options[CONF_MODERN_API_ENABLED] = True
+        options[CONF_AUTH_MODE] = AUTH_MODE_MODERN_ONLY
+    elif not has_any_supported_core_scope(granted_scopes):
         raise ConfigEntryAuthFailed(
             "eBay OAuth is missing the core API scope; reauthorize to continue"
         )
-
-    options = {**DEFAULT_OPTIONS, **entry.options}
-    if (
+    elif (
         granted_scopes is not None
         and not has_core_scope(granted_scopes)
         and has_modern_core_scopes(granted_scopes)
@@ -169,6 +176,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             site_id=entry.data[CONF_SITE_ID],
             oauth_session=oauth_session,
             rate_limit_tracker=tracker,
+            allow_trading_xml=(options.get(CONF_AUTH_MODE) != AUTH_MODE_MODERN_ONLY),
         )
         coordinator = EbayDataUpdateCoordinator(hass, entry, client, options)
         coordinator._loaded_config = _loaded_config_snapshot(entry, options)

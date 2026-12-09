@@ -25,8 +25,12 @@ from .clients.errors import API_WARNINGS_STATE_ATTR_MAX
 from .parsers.xml import _duration_ms
 from .sections import enabled_sections_for_options
 from .const import (
+    AUTH_MODE_MODERN_ONLY,
+    AUTH_MODES,
     CONF_ACCOUNT_PRIVILEGES_ENABLED,
     CONF_ANALYTICS_ENABLED,
+    CONF_AUTH_MODE,
+    CONF_BROWSE_ENRICHMENT_ENABLED,
     CONF_BUYING_ENABLED,
     CONF_ENDING_SOON_THRESHOLD,
     CONF_ENTITY_MODE,
@@ -417,6 +421,18 @@ class EbayDataUpdateCoordinator(EbayEventMixin, DataUpdateCoordinator[dict[str, 
                 fetch_kwargs["modern_capabilities"] = self.options[
                     CONF_MODERN_CAPABILITIES
                 ]
+            effective_auth_mode = self.options.get(
+                CONF_AUTH_MODE
+            ) or self.entry.data.get(CONF_AUTH_MODE)
+            if effective_auth_mode in AUTH_MODES:
+                fetch_kwargs["auth_mode"] = effective_auth_mode
+                if effective_auth_mode == AUTH_MODE_MODERN_ONLY:
+                    fetch_kwargs["modern_api_enabled"] = True
+                    fetch_kwargs["allow_trading_xml"] = False
+            if CONF_BROWSE_ENRICHMENT_ENABLED in self.options:
+                fetch_kwargs["browse_enrichment_enabled"] = bool(
+                    self.options[CONF_BROWSE_ENRICHMENT_ENABLED]
+                )
             payload = await self.api.async_fetch_data(**fetch_kwargs)
         except EbayAuthError as exc:
             self._record_refresh_attempt(

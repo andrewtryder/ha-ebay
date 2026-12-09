@@ -1083,3 +1083,324 @@ def test_optional_rest_sections_partial_failures_and_truncation_in_modern_only()
     assert "payment_disputes" in res["partial_failures"]
     assert "seller_standards" in res["partial_failures"]
     assert "feedback_user_lookup" in res["partial_failures"]
+
+
+def test_zero_xml_policy_with_core_scope_retained_for_browse_and_manual_refresh(
+    hass: Any,
+) -> None:
+    """AUTH_MODE_MODERN_ONLY with CORE_SCOPE retained allows Browse REST while rejecting 100% of Trading XML."""
+    from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+    from custom_components.ebay.button import EbayRefreshButton
+    from custom_components.ebay.clients.errors import EbayPartialFailure
+    from custom_components.ebay.clients.scopes import (
+        RuntimeApiPolicy,
+        missing_scopes_for_options,
+        resolve_provider_policy,
+        scopes_for_options,
+    )
+    from custom_components.ebay.const import (
+        AUTH_MODE_MODERN_ONLY,
+        CONF_AUTH_MODE,
+        CONF_BROWSE_ENRICHMENT_ENABLED,
+        CONF_BUYING_ENABLED,
+        CONF_SELLING_ENABLED,
+        SECTION_BUYING,
+        SECTION_SELLING,
+    )
+    from custom_components.ebay.parsers.payload import summarize_payload
+
+    # 1. Scope & policy decoupling: CORE_SCOPE + modern_only -> zero XML, REST Browse enabled
+    requested = scopes_for_options(
+        {
+            CONF_BUYING_ENABLED: True,
+            CONF_SELLING_ENABLED: False,
+            CONF_BROWSE_ENRICHMENT_ENABLED: True,
+        },
+        auth_mode=AUTH_MODE_MODERN_ONLY,
+    )
+    assert CORE_SCOPE in requested.split()
+    assert SCOPE_BUY_WATCHLIST_READ in requested.split()
+    assert missing_scopes_for_options(
+        {SCOPE_IDENTITY_READONLY, SCOPE_BUY_WATCHLIST_READ, SCOPE_BUY_AUCTION_READ},
+        {
+            CONF_AUTH_MODE: AUTH_MODE_MODERN_ONLY,
+            CONF_BUYING_ENABLED: True,
+            CONF_SELLING_ENABLED: False,
+            CONF_BROWSE_ENRICHMENT_ENABLED: True,
+        },
+    ) == {CONF_BROWSE_ENRICHMENT_ENABLED: [CORE_SCOPE]}
+
+    from custom_components.ebay.const import AUTH_MODE_DUAL, AUTH_MODE_LEGACY
+
+    with pytest.raises(ValueError, match="Unsupported auth mode"):
+        resolve_provider_policy(CORE_SCOPE, auth_mode="invalid_mode")
+    dual_with_core_check = join_scopes((CORE_SCOPE, SCOPE_BUY_WATCHLIST_READ))
+    leg_pol = resolve_provider_policy(dual_with_core_check, auth_mode=AUTH_MODE_LEGACY)
+    assert leg_pol.allow_trading_xml is True
+    assert leg_pol.allow_modern is False
+    dual_pol = resolve_provider_policy(
+        dual_with_core_check, auth_mode=AUTH_MODE_DUAL, modern_api_enabled=True
+    )
+    assert dual_pol.runtime_policy == RuntimeApiPolicy.TRANSITIONAL_DUAL
+    assert dual_pol.allow_trading_xml is True
+    assert dual_pol.allow_rest_browse is True
+    no_auth_pol = resolve_provider_policy(set(), modern_api_enabled=True)
+    assert no_auth_pol.allow_trading_xml is False
+    assert no_auth_pol.allow_modern is False
+
+    dual_with_core = join_scopes(
+        (
+            CORE_SCOPE,
+            SCOPE_IDENTITY_READONLY,
+            SCOPE_BUY_WATCHLIST_READ,
+            SCOPE_BUY_AUCTION_READ,
+            SCOPE_SELL_LISTING_READ,
+            SCOPE_SELL_OFFER_READ,
+            SCOPE_SELL_ORDER_READ,
+        )
+    )
+    policy = resolve_provider_policy(
+        dual_with_core,
+        options={
+            CONF_AUTH_MODE: AUTH_MODE_MODERN_ONLY,
+            CONF_BROWSE_ENRICHMENT_ENABLED: True,
+        },
+    )
+    assert policy.runtime_policy == RuntimeApiPolicy.ZERO_XML_MODERN
+    assert policy.allow_trading_xml is False
+    assert policy.allow_modern is True
+    assert policy.allow_rest_browse is True
+
+    # 2. Direct Trading XML guard rejects any attempted Trading XML call when _allow_trading_xml=False
+    guarded = _client()
+    guarded._allow_trading_xml = False
+    guarded._session.post = MagicMock(
+        side_effect=AssertionError("HTTP POST to Trading XML must never execute")
+    )
+    with pytest.raises(EbayApiError, match="zero-XML runtime policy"):
+        asyncio.run(guarded.async_call_trading_api("GetMyeBayBuying", "<xml/>"))
+    with pytest.raises(EbayApiError, match="zero-XML runtime policy"):
+        asyncio.run(guarded._async_call_trading_api_once("GetUser", "<xml/>"))
+
+    # 3. Full zero-XML polling WITH CORE_SCOPE granted: Browse REST enrichment works,
+    #    GraphQL 403 does NOT fall back to XML, feedback lookup does NOT call XML GetUser.
+    client = _client()
+    client._session.post = MagicMock(
+        side_effect=AssertionError(
+            "Trading XML HTTP POST must never run under modern_only"
+        )
+    )
+    client.async_call_trading_api = AsyncMock(
+        side_effect=AssertionError(
+            "Trading XML must not run when auth_mode=modern_only"
+        )
+    )
+    client._fetch_buying_pages = AsyncMock(
+        side_effect=AssertionError("Buying XML must not run when auth_mode=modern_only")
+    )
+    client._fetch_selling_pages = AsyncMock(
+        side_effect=AssertionError(
+            "Selling XML must not run when auth_mode=modern_only"
+        )
+    )
+    client._fetch_seller_list_views = AsyncMock(
+        side_effect=AssertionError(
+            "GetSellerList XML must not run when auth_mode=modern_only"
+        )
+    )
+    client.async_fetch_sold_unsold_classification = AsyncMock(
+        side_effect=AssertionError(
+            "Sold/Unsold XML must not run when auth_mode=modern_only"
+        )
+    )
+
+    browse_calls: list[tuple[str, dict[str, Any] | None]] = []
+
+    async def _rest_get(url: str, **kwargs: Any) -> dict[str, Any]:
+        browse_calls.append((url, kwargs.get("params")))
+        return {
+            "itemId": "v1|111222333|0",
+            "title": "Browse Enriched Title",
+            "image": {"imageUrl": "https://i.ebayimg.com/enriched.jpg"},
+            "itemWebUrl": "https://www.ebay.com/itm/111222333",
+            "price": {"value": "25.00", "currency": "USD"},
+        }
+
+    client._async_rest_get = AsyncMock(side_effect=_rest_get)
+    client._async_graphql_query = AsyncMock(
+        side_effect=[
+            {
+                "userWatchList": {
+                    "items": [
+                        {
+                            "item": {
+                                "itemId": "111222333",
+                                "itemIdRestReference": "v1|111222333|0",
+                                "itemTerms": {
+                                    "pricingTerms": {
+                                        "fixedPrice": {
+                                            "original": {
+                                                "value": "25.00",
+                                                "currency": "USD",
+                                            }
+                                        }
+                                    }
+                                },
+                            }
+                        }
+                    ],
+                    "pagination": {"nextCursor": None},
+                    "watchListCount": 1,
+                }
+            },
+            {
+                "userBiddingActivity": {
+                    "auctions": [],
+                    "paginationOutput": {"nextCursor": None},
+                }
+            },
+        ]
+    )
+
+    # Mock selling to simulate 403 permission error -> MUST NOT fall back to XML even with CORE_SCOPE!
+    client.async_fetch_modern_selling_listings = AsyncMock(
+        side_effect=EbayGraphQLPermissionError("forbidden")
+    )
+    with pytest.raises(EbayGraphQLPermissionError):
+        asyncio.run(
+            client.async_fetch_data(
+                buying_enabled=True,
+                selling_enabled=True,
+                analytics_enabled=False,
+                ending_soon_threshold_seconds=3600,
+                granted_scopes=dual_with_core,
+                auth_mode=AUTH_MODE_MODERN_ONLY,
+                browse_enrichment_enabled=True,
+                sections={SECTION_BUYING, SECTION_SELLING},
+            )
+        )
+    client.async_call_trading_api.assert_not_awaited()
+    client._fetch_buying_pages.assert_not_awaited()
+    client._fetch_selling_pages.assert_not_awaited()
+    assert len(browse_calls) == 1
+    assert "/item/v1%7C111222333%7C0" in browse_calls[0][0]
+    assert browse_calls[0][1] is None  # default full Browse payload (not COMPACT)
+
+    # Verify buying-only fetch preserves Browse title, image, price, and URL
+    client._async_graphql_query = AsyncMock(
+        side_effect=[
+            {
+                "userWatchList": {
+                    "items": [
+                        {
+                            "item": {
+                                "itemId": "111222333",
+                                "itemIdRestReference": "v1|111222333|0",
+                            }
+                        }
+                    ],
+                    "pagination": {"nextCursor": None},
+                    "watchListCount": 1,
+                }
+            },
+            {
+                "userBiddingActivity": {
+                    "auctions": [],
+                    "paginationOutput": {"nextCursor": None},
+                }
+            },
+        ]
+    )
+    buying_payload = asyncio.run(
+        client.async_fetch_data(
+            buying_enabled=True,
+            selling_enabled=False,
+            analytics_enabled=False,
+            ending_soon_threshold_seconds=3600,
+            granted_scopes=dual_with_core,
+            auth_mode=AUTH_MODE_MODERN_ONLY,
+            browse_enrichment_enabled=True,
+            sections={SECTION_BUYING},
+        )
+    )
+    watched_1 = buying_payload["watched"]["111222333"]
+    assert watched_1["title"] == "Browse Enriched Title"
+    assert watched_1["image"] == "https://i.ebayimg.com/enriched.jpg"
+    assert watched_1["current_price"] == 25.0
+    assert watched_1["url"] == "https://www.ebay.com/itm/111222333"
+    assert client.get_modern_api_diagnostics()["runtime_policy"] == "zero_xml_modern"
+    assert client.get_modern_api_diagnostics()["allow_trading_xml"] is False
+    assert client.get_modern_api_diagnostics()["allow_rest_browse"] is True
+
+    # Feedback lookup without identity scope under zero-XML policy WITH CORE_SCOPE refuses GetUser XML
+    fb_client = _client()
+    fb_client._granted_scopes = {CORE_SCOPE}
+    fb_client._granted_scopes_explicit = True
+    fb_client._allow_trading_xml = False
+    fb_client.async_call_trading_api = AsyncMock(
+        side_effect=AssertionError("GetUser XML must NOT run under zero-XML policy")
+    )
+    with pytest.raises(EbayPartialFailure, match="feedback_user_lookup"):
+        asyncio.run(fb_client.async_get_feedback_user_id())
+    fb_client.async_call_trading_api.assert_not_awaited()
+
+    # 4. Manual refresh & Coordinator propagate auth_mode=modern_only and allow_trading_xml=False
+    entry = MockConfigEntry(
+        domain="ebay",
+        entry_id="entry-zero-xml",
+        data={CONF_OAUTH_SCOPES: dual_with_core, CONF_AUTH_MODE: AUTH_MODE_MODERN_ONLY},
+        options={
+            **DEFAULT_OPTIONS,
+            CONF_AUTH_MODE: AUTH_MODE_MODERN_ONLY,
+            CONF_MODERN_API_ENABLED: True,
+            CONF_BROWSE_ENRICHMENT_ENABLED: True,
+        },
+    )
+    api = Mock()
+    api.async_fetch_data = AsyncMock(
+        return_value={
+            "watched": {},
+            "bidding": {},
+            "selling": {},
+            "seller_ops": {},
+            "selling_classification": {},
+            "sold_item_ids": [],
+            "unsold_item_ids": [],
+            "summary": {},
+            "last_update": datetime.now(timezone.utc),
+            "last_successful_update": datetime.now(timezone.utc),
+            "partial_failures": [],
+            "truncated_collections": {},
+            "api_warnings": [],
+            "section_last_fetched": {},
+            "section_last_attempt": {},
+            "section_last_success": {},
+            "section_providers": {},
+        }
+    )
+    coordinator = EbayDataUpdateCoordinator(hass, entry, api, dict(entry.options))
+    coordinator.async_request_refresh = AsyncMock(
+        side_effect=coordinator._async_update_data
+    )
+    refresh_btn = EbayRefreshButton(coordinator, entry)
+    asyncio.run(refresh_btn.async_press())
+    assert api.async_fetch_data.await_args.kwargs["auth_mode"] == AUTH_MODE_MODERN_ONLY
+    assert api.async_fetch_data.await_args.kwargs["allow_trading_xml"] is False
+    assert api.async_fetch_data.await_args.kwargs["browse_enrichment_enabled"] is True
+
+    # 5. Unavailable telemetry never becomes 0 even when selling == {} under GraphQL/zero-XML
+    empty_modern_summary = summarize_payload(
+        {},
+        {},
+        {},
+        3600,
+        section_providers={
+            "selling": "graphql",
+            "views": "unavailable",
+            "active_offers": "unavailable",
+        },
+    )
+    assert empty_modern_summary["selling_total_views"] is None
+    assert empty_modern_summary["selling_total_watchers"] is None
+    assert empty_modern_summary["selling_total_offers"] is None

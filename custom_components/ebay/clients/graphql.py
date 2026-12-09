@@ -1296,6 +1296,8 @@ class GraphQLClientMixin:
         """Optionally enrich GraphQL buyer items with Browse getItem metadata."""
         if not enabled or not items:
             return {}
+        if getattr(self, "_allow_rest_browse", True) is False:
+            return {}
         granted = getattr(self, "_granted_scopes", set()) or set()
         if CORE_SCOPE not in granted:
             return {}

@@ -922,3 +922,326 @@ def test_identity_security_conflicting_dual_ids_and_zero_xml(hass: Any) -> None:
         async_verify_entry_existing_identity(session_no_xml, mock_entry)
     )
     assert res_entry_check.failure_reason == IdentityFailureReason.AUTH_FAILED
+
+
+def test_dual_verified_account_transitions_to_zero_xml_retaining_core_scope_for_browse(
+    hass: Any,
+) -> None:
+    """Dual-verified entry transitions to modern_only with CORE_SCOPE retained, zero XML, and intact unique IDs."""
+    from homeassistant import config_entries
+
+    from custom_components.ebay.account_identity import (
+        async_verify_entry_existing_identity,
+        get_entry_account_identity,
+    )
+    from custom_components.ebay.clients.scopes import MODERN_READ_SCOPES
+    from custom_components.ebay.const import (
+        AUTH_MODE_DUAL,
+        AUTH_MODE_MODERN_ONLY,
+        CONF_ACCOUNT_ID,
+        CONF_ACCOUNT_IDENTITY,
+        CONF_ACCOUNT_USERNAME,
+        CONF_AUTH_MODE,
+        CONF_BROWSE_ENRICHMENT_ENABLED,
+    )
+
+    dual_identity = AccountIdentity(
+        entry_id="entry-dual-to-zero-xml",
+        environment="production",
+        client_id="app-1",
+        account_id="EIAS-DURABLE-100",
+        identifier_type=AccountIdentifierType.EIASTOKEN,
+        username="dual_seller",
+        binding_state=AccountBindingState.VERIFIED,
+        provenance=AccountIdentityProvenance.DUAL_VERIFIED,
+        verified_at=datetime.now(timezone.utc),
+        eias_token="EIAS-DURABLE-100",
+        modern_user_id="MOD-DURABLE-100",
+    )
+    dual_scopes = join_scopes((CORE_SCOPE, *MODERN_READ_SCOPES))
+    entry = MockConfigEntry(
+        domain="ebay",
+        entry_id="entry-dual-to-zero-xml",
+        unique_id="production:EIAS-DURABLE-100",
+        title="eBay (dual_seller)",
+        data={
+            CONF_ENVIRONMENT: "production",
+            CONF_SITE_ID: "0",
+            CONF_CLIENT_ID: "app-1",
+            CONF_CLIENT_SECRET: "sec-1",
+            CONF_RUNAME: "runame-1",
+            CONF_AUTH_MODE: AUTH_MODE_DUAL,
+            CONF_OAUTH_SCOPES: dual_scopes,
+            CONF_ACCOUNT_ID: "EIAS-DURABLE-100",
+            CONF_ACCOUNT_USERNAME: "dual_seller",
+            CONF_ACCOUNT_IDENTITY: dual_identity.to_config_entry_dict(),
+            "token": {
+                "access_token": "tok",
+                "refresh_token": "ref",
+                "expires_in": 7200,
+            },
+        },
+        options={CONF_AUTH_MODE: AUTH_MODE_DUAL, CONF_MODERN_API_ENABLED: True},
+    )
+    entry.add_to_hass(hass)
+
+    # 1. Transition via Options flow to modern_only + browse_enrichment_enabled with zero forced reauth
+    opt_flow = EbayOptionsFlow(entry)
+    opt_flow.hass = hass
+    asyncio.run(
+        opt_flow.async_step_general(
+            {
+                CONF_AUTH_MODE: AUTH_MODE_MODERN_ONLY,
+                CONF_MODERN_API_ENABLED: True,
+                CONF_BROWSE_ENRICHMENT_ENABLED: True,
+            }
+        )
+    )
+    with patch.object(
+        hass.config_entries.flow, "async_init", AsyncMock()
+    ) as reauth_init:
+        saved = asyncio.run(opt_flow.async_step_save())
+    reauth_init.assert_not_called()
+    assert saved["type"] == "create_entry"
+    assert saved["data"][CONF_AUTH_MODE] == AUTH_MODE_MODERN_ONLY
+    assert saved["data"][CONF_BROWSE_ENRICHMENT_ENABLED] is True
+    assert entry.unique_id == "production:EIAS-DURABLE-100"
+
+    # 2. async_setup_entry honors modern_only + CORE_SCOPE and configures allow_trading_xml=False
+    hass.config_entries.async_update_entry(entry, options=dict(saved["data"]))
+    created_clients: list[Any] = []
+    from custom_components.ebay.api import EbayApiClient as RealClient
+
+    def _capture_client(*args: Any, **kwargs: Any) -> Any:
+        c = RealClient(*args, **kwargs)
+        created_clients.append(c)
+        return c
+
+    with (
+        patch("custom_components.ebay.api.EbayApiClient", side_effect=_capture_client),
+        patch(
+            "custom_components.ebay.coordinator.EbayDataUpdateCoordinator.async_config_entry_first_refresh",
+            AsyncMock(),
+        ),
+        patch.object(hass.config_entries, "async_forward_entry_setups", AsyncMock()),
+    ):
+        assert asyncio.run(async_setup_entry(hass, entry)) is True
+    assert len(created_clients) == 1
+    assert created_clients[0]._allow_trading_xml is False
+
+    # 3. Existing identity verification under modern_only + CORE_SCOPE makes ZERO XML calls
+    session_zero_xml = MagicMock()
+    session_zero_xml.get.return_value = _json_response(
+        {"userId": "MOD-DURABLE-100", "username": "dual_seller_renamed"}
+    )
+    session_zero_xml.post = MagicMock(
+        side_effect=AssertionError(
+            "Trading GetUser XML must not be called in zero-XML mode"
+        )
+    )
+    existing_checked = asyncio.run(
+        async_verify_entry_existing_identity(session_zero_xml, entry)
+    )
+    assert existing_checked.is_verified is True
+    assert existing_checked.modern_user_id == "MOD-DURABLE-100"
+    session_zero_xml.post.assert_not_called()
+
+    # 4. Reauth under modern_only WITH CORE_SCOPE retained (for Browse) preserves EIAS unique ID & zero XML
+    reauth_flow = EbayConfigFlow()
+    reauth_flow.hass = hass
+    reauth_flow.context = {
+        "source": config_entries.SOURCE_REAUTH,
+        "entry_id": entry.entry_id,
+    }
+    reauth_flow._get_reauth_entry = MagicMock(return_value=entry)
+    reauth_flow._data = {
+        CONF_ENVIRONMENT: "production",
+        CONF_CLIENT_ID: "app-1",
+        CONF_CLIENT_SECRET: "sec-1",
+        CONF_RUNAME: "runame-1",
+        CONF_SITE_ID: "0",
+        CONF_AUTH_MODE: AUTH_MODE_MODERN_ONLY,
+        CONF_BROWSE_ENRICHMENT_ENABLED: True,
+    }
+    reauth_flow._requested_scopes = dual_scopes
+
+    with patch(
+        "custom_components.ebay.config_flow.async_get_clientsession",
+        return_value=session_zero_xml,
+    ):
+        reauth_res = asyncio.run(
+            reauth_flow.async_oauth_create_entry(
+                {
+                    "auth_implementation": "ebay:production:app-1",
+                    "token": {
+                        "access_token": "acc-new",
+                        "refresh_token": "ref-new",
+                        "expires_in": 7200,
+                        "scope": dual_scopes,
+                    },
+                }
+            )
+        )
+    session_zero_xml.post.assert_not_called()
+    assert reauth_res["type"] == "abort"
+    assert reauth_res["reason"] == "reauth_successful"
+    updated_entry = hass.config_entries.async_get_entry(entry.entry_id)
+    assert updated_entry is not None
+    assert updated_entry.unique_id == "production:EIAS-DURABLE-100"
+    assert updated_entry.data[CONF_AUTH_MODE] == AUTH_MODE_MODERN_ONLY
+    merged_id = get_entry_account_identity(updated_entry)
+    assert merged_id.account_id == "EIAS-DURABLE-100"
+    assert merged_id.identifier_type == AccountIdentifierType.EIASTOKEN
+    assert merged_id.modern_user_id == "MOD-DURABLE-100"
+    assert merged_id.provenance == AccountIdentityProvenance.DUAL_VERIFIED
+    assert merged_id.username == "dual_seller_renamed"
+
+    # 5. Conflicting modern_user_id fails closed as account_mismatch with zero XML
+    session_conflict = MagicMock()
+    session_conflict.get.return_value = _json_response(
+        {"userId": "MOD-OTHER-USER", "username": "wrong_account"}
+    )
+    session_conflict.post = MagicMock(
+        side_effect=AssertionError("Trading XML must not run")
+    )
+    conflict_flow = EbayConfigFlow()
+    conflict_flow.hass = hass
+    conflict_flow.context = {
+        "source": config_entries.SOURCE_REAUTH,
+        "entry_id": entry.entry_id,
+    }
+    conflict_flow._get_reauth_entry = MagicMock(return_value=updated_entry)
+    conflict_flow._data = dict(reauth_flow._data)
+    conflict_flow._requested_scopes = dual_scopes
+    with patch(
+        "custom_components.ebay.config_flow.async_get_clientsession",
+        return_value=session_conflict,
+    ):
+        conflict_res = asyncio.run(
+            conflict_flow.async_oauth_create_entry(
+                {
+                    "auth_implementation": "ebay:production:app-1",
+                    "token": {
+                        "access_token": "acc-bad",
+                        "refresh_token": "ref-bad",
+                        "expires_in": 7200,
+                        "scope": dual_scopes,
+                    },
+                }
+            )
+        )
+    assert conflict_res["type"] == "abort"
+    assert conflict_res["reason"] == "account_mismatch"
+    session_conflict.post.assert_not_called()
+
+    # 6. Unbridged EIAS-only entry (no modern_user_id) fails closed as account_unverifiable with zero XML
+    unbridged_identity = AccountIdentity(
+        entry_id="entry-unbridged",
+        environment="production",
+        client_id="app-1",
+        account_id="EIAS-UNBRIDGED",
+        identifier_type=AccountIdentifierType.EIASTOKEN,
+        username="legacy_only_user",
+        binding_state=AccountBindingState.VERIFIED,
+        provenance=AccountIdentityProvenance.AUTHENTICATED_GET_USER,
+        verified_at=datetime.now(timezone.utc),
+        eias_token="EIAS-UNBRIDGED",
+    )
+    unbridged_entry = MockConfigEntry(
+        domain="ebay",
+        entry_id="entry-unbridged",
+        unique_id="production:EIAS-UNBRIDGED",
+        data={
+            CONF_ENVIRONMENT: "production",
+            CONF_SITE_ID: "0",
+            CONF_CLIENT_ID: "app-1",
+            CONF_CLIENT_SECRET: "sec-1",
+            CONF_RUNAME: "runame-1",
+            CONF_OAUTH_SCOPES: CORE_SCOPE,
+            CONF_ACCOUNT_IDENTITY: unbridged_identity.to_config_entry_dict(),
+        },
+        options={},
+    )
+    unbridged_entry.add_to_hass(hass)
+    unbridged_flow = EbayConfigFlow()
+    unbridged_flow.hass = hass
+    unbridged_flow.context = {
+        "source": config_entries.SOURCE_REAUTH,
+        "entry_id": unbridged_entry.entry_id,
+    }
+    unbridged_flow._get_reauth_entry = MagicMock(return_value=unbridged_entry)
+    unbridged_flow._data = dict(reauth_flow._data)
+    unbridged_flow._requested_scopes = dual_scopes
+    with patch(
+        "custom_components.ebay.config_flow.async_get_clientsession",
+        return_value=session_zero_xml,
+    ):
+        unbridged_res = asyncio.run(
+            unbridged_flow.async_oauth_create_entry(
+                {
+                    "auth_implementation": "ebay:production:app-1",
+                    "token": {
+                        "access_token": "acc-unbridged",
+                        "refresh_token": "ref-unbridged",
+                        "expires_in": 7200,
+                        "scope": dual_scopes,
+                    },
+                }
+            )
+        )
+    assert unbridged_res["type"] == "abort"
+    assert unbridged_res["reason"] == "account_unverifiable"
+    session_zero_xml.post.assert_not_called()
+
+    # 7. allow_trading_xml=False refuses GetUser even when CORE_SCOPE is passed without identity scope,
+    #    and falls back to GraphQL user query when REST identity fails; async_setup_entry rejects missing modern scopes.
+    import pytest
+    from homeassistant.exceptions import ConfigEntryAuthFailed
+
+    no_id_zero = asyncio.run(
+        async_verify_authenticated_account(
+            session_zero_xml,
+            environment="production",
+            access_token="tok",
+            granted_scopes=CORE_SCOPE,
+            allow_trading_xml=False,
+        )
+    )
+    assert not no_id_zero.is_verified
+    assert no_id_zero.failure_reason == IdentityFailureReason.AUTH_FAILED
+
+    gql_fallback_sess = MagicMock()
+    gql_fallback_sess.get.return_value = _json_response({}, status=500)
+    gql_fallback_sess.post.return_value = _json_response(
+        {"data": {"user": {"userId": "MOD-GQL-ONLY", "username": "gql_fallback"}}}
+    )
+    gql_res = asyncio.run(
+        async_verify_authenticated_account(
+            gql_fallback_sess,
+            environment="production",
+            access_token="tok",
+            granted_scopes=join_scopes((CORE_SCOPE, SCOPE_IDENTITY_READONLY)),
+            allow_trading_xml=False,
+        )
+    )
+    assert gql_res.is_verified is True
+    assert gql_res.account_id == "MOD-GQL-ONLY"
+    assert gql_res.provenance == AccountIdentityProvenance.AUTHENTICATED_GRAPHQL_USER
+
+    bad_mod_entry = MockConfigEntry(
+        domain="ebay",
+        entry_id="entry-bad-mod",
+        data={
+            CONF_ENVIRONMENT: "production",
+            CONF_SITE_ID: "0",
+            CONF_CLIENT_ID: "app-1",
+            CONF_CLIENT_SECRET: "sec-1",
+            CONF_RUNAME: "runame-1",
+            CONF_AUTH_MODE: AUTH_MODE_MODERN_ONLY,
+            CONF_OAUTH_SCOPES: CORE_SCOPE,
+        },
+        options={CONF_AUTH_MODE: AUTH_MODE_MODERN_ONLY},
+    )
+    bad_mod_entry.add_to_hass(hass)
+    with pytest.raises(ConfigEntryAuthFailed, match="modern-only mode"):
+        asyncio.run(async_setup_entry(hass, bad_mod_entry))

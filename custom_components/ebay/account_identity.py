@@ -27,7 +27,9 @@ from .clients.scopes import CORE_SCOPE, SCOPE_IDENTITY_READONLY, parse_scope_set
 from .clients.trading import COMPATIBILITY_LEVEL
 from .marketplace import accept_language_for_site, marketplace_id_for_site
 from .const import (
+    AUTH_MODE_MODERN_ONLY,
     CONF_ACCOUNT_IDENTITY,
+    CONF_AUTH_MODE,
     CONF_CLIENT_ID,
     CONF_CLIENT_SECRET,
     CONF_ENVIRONMENT,
@@ -802,17 +804,58 @@ async def async_verify_authenticated_account(
     site_id: str = "0",
     timeout_seconds: float = DEFAULT_IDENTITY_VERIFICATION_TIMEOUT,
     granted_scopes: str | set[str] | None = None,
+    allow_trading_xml: bool = True,
 ) -> AccountIdentity:
     """Verify authenticated eBay account identity using authorized modern or XML APIs.
 
+    - When ``allow_trading_xml=False`` (zero-XML runtime policy), never invokes
+      Trading ``GetUser`` even if ``CORE_SCOPE`` is present (e.g. retained for
+      REST Browse enrichment), verifying via REST Identity ``getUser`` with
+      GraphQL ``user`` fallback.
     - Without ``commerce.identity.readonly``, uses Trading ``GetUser`` (preserving
-      existing ``EIASToken`` verification).
-    - With both ``commerce.identity.readonly`` and ``CORE_SCOPE``, performs
-      transitional dual-identity verification linking ``EIASToken`` and
+      existing ``EIASToken`` verification) when Trading XML is allowed.
+    - With both ``commerce.identity.readonly`` and ``CORE_SCOPE`` (and XML allowed),
+      performs transitional dual-identity verification linking ``EIASToken`` and
       modern ``userId`` for the same authenticated token.
     - With ``commerce.identity.readonly`` only (no ``CORE_SCOPE``), uses REST
       Identity ``getUser`` (with GraphQL ``user`` fallback) and zero XML calls.
     """
+    if not allow_trading_xml:
+        if granted_scopes is not None:
+            scope_set = (
+                granted_scopes
+                if isinstance(granted_scopes, set)
+                else parse_scope_set(granted_scopes)
+            )
+            if SCOPE_IDENTITY_READONLY not in scope_set:
+                return AccountIdentity(
+                    environment=environment,
+                    client_id=client_id,
+                    binding_state=AccountBindingState.FAILED,
+                    failure_reason=IdentityFailureReason.AUTH_FAILED,
+                )
+        modern_identity = await async_verify_modern_account_identity(
+            session,
+            environment=environment,
+            access_token=access_token,
+            client_id=client_id,
+            site_id=site_id,
+            timeout_seconds=timeout_seconds,
+        )
+        if modern_identity.is_verified:
+            return modern_identity
+        gql_identity = await async_verify_graphql_account_identity(
+            session,
+            environment=environment,
+            access_token=access_token,
+            client_id=client_id,
+            site_id=site_id,
+            timeout_seconds=timeout_seconds,
+        )
+        if gql_identity.is_verified:
+            return gql_identity
+        return modern_identity
+
     if granted_scopes is None:
         return await _async_verify_trading_get_user(
             session,
@@ -1139,6 +1182,16 @@ async def async_verify_entry_existing_identity(
 
     access_token = token.get("access_token")
     entry_scopes = entry_data.get(CONF_OAUTH_SCOPES)
+    entry_options = getattr(entry, "options", {}) or {}
+    entry_auth_mode = entry_options.get(CONF_AUTH_MODE) or entry_data.get(
+        CONF_AUTH_MODE
+    )
+    allow_trading_xml = entry_auth_mode != AUTH_MODE_MODERN_ONLY
+    entry_options = getattr(entry, "options", {}) or {}
+    entry_auth_mode = entry_options.get(CONF_AUTH_MODE) or entry_data.get(
+        CONF_AUTH_MODE
+    )
+    allow_trading_xml = entry_auth_mode != AUTH_MODE_MODERN_ONLY
     if access_token and isinstance(access_token, str) and access_token.strip():
         kwargs: dict[str, Any] = {
             "environment": environment,
@@ -1146,6 +1199,7 @@ async def async_verify_entry_existing_identity(
             "client_id": client_id,
             "site_id": site_id,
             "timeout_seconds": timeout_seconds,
+            "allow_trading_xml": allow_trading_xml,
         }
         if entry_scopes is not None:
             kwargs["granted_scopes"] = entry_scopes
@@ -1217,6 +1271,7 @@ async def async_verify_entry_existing_identity(
                 "client_id": client_id,
                 "site_id": site_id,
                 "timeout_seconds": timeout_seconds,
+                "allow_trading_xml": allow_trading_xml,
             }
             if entry_scopes is not None:
                 kwargs_refresh["granted_scopes"] = entry_scopes

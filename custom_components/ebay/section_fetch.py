@@ -22,7 +22,6 @@ from .clients.errors import (
 )
 from .clients.graphql import ListingQuery
 from .clients.scopes import (
-    AuthorizationState,
     SCOPE_BUY_AUCTION_READ,
     SCOPE_BUY_WATCHLIST_READ,
     SCOPE_FULFILLMENT_READONLY,
@@ -30,14 +29,16 @@ from .clients.scopes import (
     SCOPE_SELL_LISTING_READ,
     SCOPE_SELL_OFFER_READ,
     SCOPE_SELL_ORDER_READ,
-    classify_grant_authorization,
     missing_scopes_for_options,
     normalize_modern_capabilities,
     parse_scope_set,
+    resolve_provider_policy,
 )
 from .const import (
     CONF_ACCOUNT_PRIVILEGES_ENABLED,
     CONF_ANALYTICS_ENABLED,
+    CONF_AUTH_MODE,
+    CONF_BROWSE_ENRICHMENT_ENABLED,
     CONF_BUYING_ENABLED,
     CONF_FEEDBACK_ENABLED,
     CONF_FINANCES_ENABLED,
@@ -290,6 +291,9 @@ class SectionFetchMixin:
         finances_enabled: bool = False,
         modern_api_enabled: bool = False,
         modern_capabilities: list[str] | tuple[str, ...] | set[str] | None = None,
+        auth_mode: str | None = None,
+        allow_trading_xml: bool | None = None,
+        browse_enrichment_enabled: bool | None = None,
         ending_soon_threshold_seconds: int,
         granted_scopes: str | None = None,
     ) -> dict[str, Any]:
@@ -359,6 +363,10 @@ class SectionFetchMixin:
             feature_options[CONF_MODERN_API_ENABLED] = True
         if enabled_capabilities is not None:
             feature_options[CONF_MODERN_CAPABILITIES] = enabled_capabilities
+        if auth_mode is not None:
+            feature_options[CONF_AUTH_MODE] = auth_mode
+        if browse_enrichment_enabled is not None:
+            feature_options[CONF_BROWSE_ENRICHMENT_ENABLED] = browse_enrichment_enabled
 
         if granted_scopes is not None:
             granted_set = parse_scope_set(granted_scopes)
@@ -370,28 +378,27 @@ class SectionFetchMixin:
             self._granted_scopes_explicit = False
             grant_for_classification = None
 
-        auth_state = classify_grant_authorization(
-            grant_for_classification, options=feature_options
+        effective_allow_xml = (
+            allow_trading_xml
+            if allow_trading_xml is not None
+            else (False if getattr(self, "_allow_trading_xml", True) is False else None)
         )
-        has_legacy_xml = auth_state in (
-            AuthorizationState.UNKNOWN_LEGACY_METADATA,
-            AuthorizationState.EXPLICIT_LEGACY,
-            AuthorizationState.DUAL_AUTHORIZED,
+        policy = resolve_provider_policy(
+            grant_for_classification,
+            options=feature_options,
+            auth_mode=auth_mode,
+            modern_api_enabled=modern_api_enabled,
+            allow_trading_xml=effective_allow_xml,
+            browse_enrichment_enabled=browse_enrichment_enabled,
         )
-        if auth_state in (
-            AuthorizationState.COMPLETE_MODERN,
-            AuthorizationState.PARTIAL_MODERN,
-        ):
-            allow_modern = True
-        elif auth_state == AuthorizationState.DUAL_AUTHORIZED:
-            allow_modern = bool(modern_api_enabled)
-        else:
-            allow_modern = False
+        auth_state = policy.auth_state
+        has_legacy_xml = policy.allow_trading_xml
+        allow_modern = policy.allow_modern
 
         if allow_modern:
             feature_options[CONF_MODERN_API_ENABLED] = True
         missing_by_feature = missing_scopes_for_options(
-            grant_for_classification, feature_options
+            grant_for_classification, feature_options, auth_mode=policy.auth_mode
         )
         missing_scope_features = sorted(missing_by_feature)
 
@@ -406,6 +413,9 @@ class SectionFetchMixin:
         self._granted_scopes_snapshot = set(granted_set)
         self._auth_state = auth_state.value
         self._has_legacy_xml = has_legacy_xml
+        self._allow_trading_xml = has_legacy_xml
+        self._allow_rest_browse = policy.allow_rest_browse
+        self._runtime_policy = policy.runtime_policy.value
         self._allow_modern = allow_modern
         self._enabled_modern_capabilities = enabled_capabilities
 
@@ -1264,7 +1274,11 @@ class SectionFetchMixin:
 
         now = datetime.now(timezone.utc)
         summary = summarize_payload(
-            watched, bidding, selling, ending_soon_threshold_seconds
+            watched,
+            bidding,
+            selling,
+            ending_soon_threshold_seconds,
+            section_providers=section_providers,
         )
         summary.update(_seller_ops_summary_keys(seller_ops))
         summary["sold_items_count"] = sold_items_count

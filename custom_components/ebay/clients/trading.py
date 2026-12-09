@@ -65,6 +65,11 @@ class TradingClientMixin:
 
     async def async_call_trading_api(self, call_name: str, xml_body: str) -> ET.Element:
         """Call a read-only Trading API operation with bounded retries and token refresh."""
+        if getattr(self, "_allow_trading_xml", True) is False:
+            raise EbayApiError(
+                f"eBay Trading API call {call_name} blocked by zero-XML runtime policy",
+                status=403,
+            )
         policy = getattr(self, "retry_policy", None) or BoundedRetryPolicy()
         max_attempts = policy.max_retries + 1
         deadline = time.monotonic() + policy.total_timeout
@@ -139,6 +144,11 @@ class TradingClientMixin:
         self, call_name: str, xml_body: str, deadline: float | None = None
     ) -> ET.Element:
         """Call a Trading API operation once."""
+        if getattr(self, "_allow_trading_xml", True) is False:
+            raise EbayApiError(
+                f"eBay Trading API call {call_name} blocked by zero-XML runtime policy",
+                status=403,
+            )
         client_id = getattr(self, "client_id", None)
         tracker = self.rate_limit_tracker
         cooldown = tracker.cooldown_remaining(EndpointFamily.TRADING, client_id)

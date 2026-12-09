@@ -75,6 +75,7 @@ class EbayApiClient(
         oauth_session: Any | None = None,
         rate_limit_tracker: Any | None = None,
         retry_policy: Any | None = None,
+        allow_trading_xml: bool = True,
     ) -> None:
         self._session = session
         self._oauth_session = oauth_session
@@ -102,6 +103,9 @@ class EbayApiClient(
         self._metadata_cache: dict[str, tuple[float, dict[str, Any]]] = {}
         self._auth_state: str | None = None
         self._has_legacy_xml: bool | None = None
+        self._allow_trading_xml: bool = bool(allow_trading_xml)
+        self._allow_rest_browse: bool = True
+        self._runtime_policy: str | None = None
         self._allow_modern: bool | None = None
         self._granted_scopes_explicit: bool = False
         self._granted_scopes_snapshot: set[str] | None = None
@@ -120,6 +124,9 @@ class EbayApiClient(
         granted = getattr(self, "_granted_scopes", set()) or set()
         return {
             "auth_state": getattr(self, "_auth_state", None),
+            "runtime_policy": getattr(self, "_runtime_policy", None),
+            "allow_trading_xml": getattr(self, "_allow_trading_xml", True),
+            "allow_rest_browse": getattr(self, "_allow_rest_browse", True),
             "active_providers": dict(self.capability_cache.last_provider_by_section),
             "denied_operations": self.capability_cache.denied_operations(),
             "fallback_reasons": dict(self.capability_cache.fallback_reasons),
@@ -143,6 +150,9 @@ class EbayApiClient(
         finances_enabled: bool = False,
         modern_api_enabled: bool = False,
         modern_capabilities: list[str] | tuple[str, ...] | set[str] | None = None,
+        auth_mode: str | None = None,
+        allow_trading_xml: bool | None = None,
+        browse_enrichment_enabled: bool | None = None,
         ending_soon_threshold_seconds: int,
         granted_scopes: str | None = None,
         sections: set[str] | None = None,
@@ -183,6 +193,9 @@ class EbayApiClient(
             finances_enabled=finances_enabled,
             modern_api_enabled=modern_api_enabled,
             modern_capabilities=modern_capabilities,
+            auth_mode=auth_mode,
+            allow_trading_xml=allow_trading_xml,
+            browse_enrichment_enabled=browse_enrichment_enabled,
             ending_soon_threshold_seconds=ending_soon_threshold_seconds,
             granted_scopes=granted_scopes,
         )

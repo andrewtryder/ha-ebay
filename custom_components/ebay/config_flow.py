@@ -48,6 +48,7 @@ from .const import (
     CONF_ACCOUNT_IDENTITY,
     CONF_ACCOUNT_USERNAME,
     CONF_AUTH_MODE,
+    CONF_BROWSE_ENRICHMENT_ENABLED,
     CONF_CLIENT_ID,
     CONF_CLIENT_SECRET,
     CONF_ENVIRONMENT,
@@ -210,16 +211,29 @@ class EbayConfigFlow(config_entry_oauth2_flow.AbstractOAuth2FlowHandler, domain=
         granted_scopes_str = entry_data[CONF_OAUTH_SCOPES]
         granted_legacy = has_core_scope(granted_scopes_str)
         granted_modern = has_modern_core_scopes(granted_scopes_str)
-        if not granted_legacy and granted_modern:
+        requested_mode = self._data.get(CONF_AUTH_MODE)
+        if requested_mode is None and self.source == config_entries.SOURCE_REAUTH:
+            reauth_entry = self._get_reauth_entry()
+            pending_opts = reauth_entry.data.get(CONF_PENDING_OPTIONS)
+            if (
+                isinstance(pending_opts, dict)
+                and pending_opts.get(CONF_AUTH_MODE) in AUTH_MODES
+            ):
+                requested_mode = pending_opts.get(CONF_AUTH_MODE)
+            else:
+                requested_mode = (getattr(reauth_entry, "options", {}) or {}).get(
+                    CONF_AUTH_MODE
+                ) or reauth_entry.data.get(CONF_AUTH_MODE)
+        if requested_mode == AUTH_MODE_MODERN_ONLY and granted_modern:
+            effective_auth_mode = AUTH_MODE_MODERN_ONLY
+        elif not granted_legacy and granted_modern:
             effective_auth_mode = AUTH_MODE_MODERN_ONLY
         elif granted_legacy and granted_modern:
             effective_auth_mode = AUTH_MODE_DUAL
         elif granted_legacy:
             effective_auth_mode = AUTH_MODE_LEGACY
         else:
-            effective_auth_mode = str(
-                self._data.get(CONF_AUTH_MODE) or AUTH_MODE_LEGACY
-            )
+            effective_auth_mode = str(requested_mode or AUTH_MODE_LEGACY)
         if CONF_AUTH_MODE in self._data or effective_auth_mode != AUTH_MODE_LEGACY:
             entry_data[CONF_AUTH_MODE] = effective_auth_mode
 
@@ -231,6 +245,7 @@ class EbayConfigFlow(config_entry_oauth2_flow.AbstractOAuth2FlowHandler, domain=
             client_id=self._data.get(CONF_CLIENT_ID, ""),
             site_id=self._data.get(CONF_SITE_ID, "0"),
             granted_scopes=granted_scopes_str,
+            allow_trading_xml=(effective_auth_mode != AUTH_MODE_MODERN_ONLY),
         )
 
         if self.source == config_entries.SOURCE_REAUTH:
@@ -366,6 +381,10 @@ class EbayConfigFlow(config_entry_oauth2_flow.AbstractOAuth2FlowHandler, domain=
         if effective_auth_mode in (AUTH_MODE_DUAL, AUTH_MODE_MODERN_ONLY):
             initial_options[CONF_MODERN_API_ENABLED] = True
             initial_options[CONF_AUTH_MODE] = effective_auth_mode
+        if CONF_BROWSE_ENRICHMENT_ENABLED in self._data:
+            initial_options[CONF_BROWSE_ENRICHMENT_ENABLED] = bool(
+                self._data[CONF_BROWSE_ENRICHMENT_ENABLED]
+            )
         return self.async_create_entry(
             title=title,
             data=entry_data,
@@ -402,7 +421,12 @@ class EbayConfigFlow(config_entry_oauth2_flow.AbstractOAuth2FlowHandler, domain=
         cleaned = {
             key: value
             for key, value in entry_data.items()
-            if key != CONF_PENDING_OPTIONS and key != "manual_authorization"
+            if key
+            not in (
+                CONF_PENDING_OPTIONS,
+                "manual_authorization",
+                CONF_BROWSE_ENRICHMENT_ENABLED,
+            )
         }
         raw_generation = entry.data.get(CONF_REAUTH_GENERATION)
         previous_generation = (
@@ -529,7 +553,7 @@ class EbayConfigFlow(config_entry_oauth2_flow.AbstractOAuth2FlowHandler, domain=
             ),
             selector.SelectOptionDict(
                 value=AUTH_MODE_MODERN_ONLY,
-                label="Modern-only (GraphQL & Identity, zero Trading XML)",
+                label="Modern-only (GraphQL & REST, zero Trading XML)",
             ),
         ]
         default_auth_mode = str(defaults.get(CONF_AUTH_MODE) or AUTH_MODE_LEGACY)
@@ -572,6 +596,10 @@ class EbayConfigFlow(config_entry_oauth2_flow.AbstractOAuth2FlowHandler, domain=
                     )
                 ),
                 vol.Optional(
+                    CONF_BROWSE_ENRICHMENT_ENABLED,
+                    default=bool(defaults.get(CONF_BROWSE_ENRICHMENT_ENABLED, False)),
+                ): bool,
+                vol.Optional(
                     "manual_authorization",
                     default=defaults.get(
                         "manual_authorization", self._oauth_mode == OAUTH_MODE_MANUAL
@@ -604,6 +632,9 @@ class EbayConfigFlow(config_entry_oauth2_flow.AbstractOAuth2FlowHandler, domain=
         defaults[CONF_AUTH_MODE] = infer_auth_mode(
             entry.data.get(CONF_OAUTH_SCOPES), opts
         )
+        defaults[CONF_BROWSE_ENRICHMENT_ENABLED] = bool(
+            opts.get(CONF_BROWSE_ENRICHMENT_ENABLED, False)
+        )
         return defaults
 
     def _scopes_for_authorization(self) -> str:
@@ -612,6 +643,10 @@ class EbayConfigFlow(config_entry_oauth2_flow.AbstractOAuth2FlowHandler, domain=
         if self.source != config_entries.SOURCE_REAUTH:
             mode = requested_mode or AUTH_MODE_LEGACY
             options = {**DEFAULT_OPTIONS, CONF_AUTH_MODE: mode}
+            if CONF_BROWSE_ENRICHMENT_ENABLED in self._data:
+                options[CONF_BROWSE_ENRICHMENT_ENABLED] = bool(
+                    self._data[CONF_BROWSE_ENRICHMENT_ENABLED]
+                )
             return scopes_for_options(options, auth_mode=mode)
         entry = self._get_reauth_entry()
         pending = entry.data.get(CONF_PENDING_OPTIONS)
@@ -619,6 +654,10 @@ class EbayConfigFlow(config_entry_oauth2_flow.AbstractOAuth2FlowHandler, domain=
             options = {**DEFAULT_OPTIONS, **pending}
         else:
             options = {**DEFAULT_OPTIONS, **dict(getattr(entry, "options", {}) or {})}
+        if CONF_BROWSE_ENRICHMENT_ENABLED in self._data:
+            options[CONF_BROWSE_ENRICHMENT_ENABLED] = bool(
+                self._data[CONF_BROWSE_ENRICHMENT_ENABLED]
+            )
         mode = requested_mode or infer_auth_mode(
             entry.data.get(CONF_OAUTH_SCOPES), options
         )
@@ -665,6 +704,14 @@ def _normalize_credentials(
             errors[CONF_AUTH_MODE] = "invalid_auth_mode"
     else:
         data[CONF_AUTH_MODE] = AUTH_MODE_LEGACY
+
+    if (
+        CONF_BROWSE_ENRICHMENT_ENABLED in user_input
+        and user_input[CONF_BROWSE_ENRICHMENT_ENABLED] is not None
+    ):
+        data[CONF_BROWSE_ENRICHMENT_ENABLED] = bool(
+            user_input[CONF_BROWSE_ENRICHMENT_ENABLED]
+        )
 
     # Environment validation (fail-closed)
     if CONF_ENVIRONMENT in user_input and user_input[CONF_ENVIRONMENT] is not None:

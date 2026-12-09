@@ -59,7 +59,7 @@ from ..seller_ops import (
     utc_rolling_days_bounds,
 )
 from .errors import EbayAuthError, EbayError, EbayPartialFailure
-from .scopes import SCOPE_IDENTITY_READONLY, has_legacy_xml_authorization
+from .scopes import CORE_SCOPE, SCOPE_IDENTITY_READONLY, has_legacy_xml_authorization
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -302,13 +302,17 @@ class RestApisClientMixin:
         if self._feedback_user_id:
             return self._feedback_user_id
         granted = getattr(self, "_granted_scopes", set()) or set()
-        has_legacy_xml = getattr(self, "_has_legacy_xml", None)
-        if has_legacy_xml is None:
-            has_legacy_xml = (
-                True
-                if not getattr(self, "_granted_scopes_explicit", False)
-                else has_legacy_xml_authorization(granted)
-            )
+        allow_trading_xml = getattr(self, "_allow_trading_xml", None)
+        if allow_trading_xml is False:
+            has_legacy_xml = False
+        else:
+            has_legacy_xml = getattr(self, "_has_legacy_xml", None)
+            if has_legacy_xml is None:
+                has_legacy_xml = (
+                    True
+                    if not getattr(self, "_granted_scopes_explicit", False)
+                    else has_legacy_xml_authorization(granted)
+                )
         prefer_modern_identity = SCOPE_IDENTITY_READONLY in granted
         if prefer_modern_identity:
             payload = await self._async_rest_get(
@@ -340,7 +344,11 @@ class RestApisClientMixin:
                 ebay_error_id=None,
                 ebay_domain=None,
                 ebay_category=None,
-                message="missing_identity_and_legacy_scope",
+                message=(
+                    "trading_xml_disabled_by_policy"
+                    if allow_trading_xml is False and CORE_SCOPE in granted
+                    else "missing_identity_and_legacy_scope"
+                ),
                 classification="permission",
                 mapped_category="feedback_user_lookup",
             )
@@ -645,7 +653,6 @@ class RestApisClientMixin:
         encoded_id = quote(rest_item_id.strip(), safe="")
         return await self._async_rest_get(
             f"{self._endpoints.browse}/item/{encoded_id}",
-            params={"fieldgroups": "COMPACT"},
             partial_category="browse_item",
             allow_404=True,
             operation="browse.get_item",
