@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import json
+from unittest.mock import patch
 
 from custom_components.ebay.account_identity import (
     AccountBindingState,
@@ -146,7 +147,7 @@ def test_parity_cli_auth_validation_and_live_orchestration(
 ) -> None:
     """Exercise auth edge cases, mocked live orchestration, exit codes, and sanitization."""
     import asyncio
-    from unittest.mock import AsyncMock, MagicMock, patch
+    from unittest.mock import AsyncMock, MagicMock
 
     from custom_components.ebay.clients.scopes import (
         CORE_SCOPE,
@@ -641,7 +642,7 @@ def test_strict_parity_rejects_missing_modern_both_absent_and_empty_datasets(
 def test_strict_parity_waivers_empty_collections_and_failed_requests() -> None:
     """Verify unwaived unsupported fields, empty collections, and failed API calls."""
     import asyncio
-    from unittest.mock import AsyncMock, MagicMock, patch
+    from unittest.mock import AsyncMock, MagicMock
 
     from custom_components.ebay.clients.errors import EbayApiError, EbayParseError
     from custom_components.ebay.clients.scopes import (
@@ -883,3 +884,229 @@ def test_strict_parity_waivers_empty_collections_and_failed_requests() -> None:
         empty_fail_rep["operation_assessments"]["bidding"]["api_access_verified"]
         is False
     )
+
+
+def test_authorize_modern_oauth_prepare_and_exchange_isolated(
+    tmp_path, monkeypatch
+) -> None:
+    """Standalone OAuth helper prepares 8 seller-available scopes and exchanges safely."""
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    from scripts.authorize_modern_oauth import (
+        BUYER_PENDING_SCOPES,
+        SELLER_AVAILABLE_SCOPES,
+        exchange_callback_async,
+        prepare_consent,
+    )
+
+    monkeypatch.delenv("EBAY_CLIENT_ID", raising=False)
+    monkeypatch.delenv("EBAY_APP_ID", raising=False)
+    monkeypatch.delenv("EBAY_CLIENT_SECRET", raising=False)
+    monkeypatch.delenv("EBAY_CERT_ID", raising=False)
+    monkeypatch.delenv("EBAY_RUNAME", raising=False)
+    monkeypatch.delenv("EBAY_ENV", raising=False)
+    monkeypatch.delenv("EBAY_ENVIRONMENT", raising=False)
+
+    source_env = tmp_path / ".env"
+    source_env.write_text(
+        "EBAY_ENV=production\n"
+        "EBAY_APP_ID=RealAppId12345\n"
+        "EBAY_CERT_ID=RealCertSecret999\n"
+        "EBAY_RUNAME=Real-App-Runame-PRD-123\n",
+        encoding="utf-8",
+    )
+    original_env_text = source_env.read_text(encoding="utf-8")
+    state_file = tmp_path / ".env.modern-test.state"
+    consent_file = tmp_path / "consent_url.local.txt"
+    output_env = tmp_path / ".env.modern-test"
+
+    prep = prepare_consent(
+        source_env=source_env,
+        state_file=state_file,
+        consent_file=consent_file,
+    )
+    assert prep["environment"] == "production"
+    assert prep["requested_scopes"] == list(SELLER_AVAILABLE_SCOPES)
+    assert prep["excluded_scopes"] == list(BUYER_PENDING_SCOPES)
+    assert "RealAppId12345" not in json.dumps(prep)
+    assert "RealCertSecret999" not in json.dumps(prep)
+    assert source_env.read_text(encoding="utf-8") == original_env_text
+
+    state_payload = json.loads(state_file.read_text(encoding="utf-8"))
+    consent_url = consent_file.read_text(encoding="utf-8").strip()
+    assert f"state={state_payload['state']}" in consent_url
+    assert "buy.watchlist.read" not in consent_url
+    assert "buy.auction.read" not in consent_url
+    assert "sell.listing.read" in consent_url
+
+    mock_client = MagicMock()
+    mock_client.async_exchange_authorization_code = AsyncMock(
+        return_value={
+            "access_token": "tok-access-123",
+            "refresh_token": "tok-refresh-456",
+            "expires_in": 7200,
+            "scope": " ".join(SELLER_AVAILABLE_SCOPES),
+        }
+    )
+    callback_url = f"https://example.invalid/callback?code=auth-code-xyz&state={state_payload['state']}"
+    with patch(
+        "scripts.authorize_modern_oauth.EbayApiClient", return_value=mock_client
+    ):
+        import asyncio
+
+        res = asyncio.run(
+            exchange_callback_async(
+                callback_url,
+                source_env=source_env,
+                state_file=state_file,
+                output_env=output_env,
+            )
+        )
+    assert res["status"] == "exchanged"
+    assert res["has_refresh_token"] is True
+    assert res["missing_requested_scopes"] == []
+    assert "tok-access-123" not in json.dumps(res)
+    assert "tok-refresh-456" not in json.dumps(res)
+    assert source_env.read_text(encoding="utf-8") == original_env_text
+    out_text = output_env.read_text(encoding="utf-8")
+    assert "tok-access-123" in out_text
+    assert "tok-refresh-456" in out_text
+
+
+def test_validate_modern_parity_env_file_and_individual_probes(
+    tmp_path, capsys, monkeypatch
+) -> None:
+    """--env-file loads isolated credentials and --probe-apis probes all 9 APIs safely."""
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock
+
+    from custom_components.ebay.clients.errors import EbayGraphQLPermissionError
+    from custom_components.ebay.clients.scopes import (
+        CORE_SCOPE,
+        SCOPE_ANALYTICS_READONLY,
+        SCOPE_FULFILLMENT_READONLY,
+        SCOPE_IDENTITY_READONLY,
+        SCOPE_SELL_COMMITMENT_READ,
+        SCOPE_SELL_LISTING_READ,
+        SCOPE_SELL_OFFER_READ,
+        SCOPE_SELL_ORDER_READ,
+    )
+
+    for key in (
+        "EBAY_ENVIRONMENT",
+        "EBAY_ENV",
+        "EBAY_ACCESS_TOKEN",
+        "EBAY_REFRESH_TOKEN",
+        "EBAY_CLIENT_ID",
+        "EBAY_CLIENT_SECRET",
+        "EBAY_SCOPES",
+        "EBAY_ALLOW_PRODUCTION",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+    env_file = tmp_path / ".env.modern-test"
+    scopes = " ".join(
+        [
+            CORE_SCOPE,
+            SCOPE_IDENTITY_READONLY,
+            SCOPE_SELL_LISTING_READ,
+            SCOPE_SELL_OFFER_READ,
+            SCOPE_SELL_ORDER_READ,
+            SCOPE_SELL_COMMITMENT_READ,
+            SCOPE_FULFILLMENT_READONLY,
+            SCOPE_ANALYTICS_READONLY,
+        ]
+    )
+    env_file.write_text(
+        f'EBAY_ENVIRONMENT="production"\n'
+        f'EBAY_SITE_ID="0"\n'
+        f'EBAY_CLIENT_ID="RealCid123"\n'
+        f'EBAY_CLIENT_SECRET="RealSecret123"\n'
+        f'EBAY_RUNAME="Real-Runame"\n'
+        f'EBAY_ACCESS_TOKEN="tok-123"\n'
+        f'EBAY_REFRESH_TOKEN="ref-456"\n'
+        f'EBAY_SCOPES="{scopes}"\n',
+        encoding="utf-8",
+    )
+
+    code = main(["--dry-run", "--env-file", str(env_file), "--allow-production"])
+    assert code == EXIT_PASS
+    dry_out = json.loads(capsys.readouterr().out)
+    assert dry_out["environment"] == "production"
+    assert dry_out["sections"]["dry_run"]["credentials_configured"] is True
+
+    mock_client = MagicMock()
+    mock_client.async_fetch_modern_selling_listings = AsyncMock(
+        return_value=({"111222333": {"item_id": "111222333"}}, False)
+    )
+    mock_client.async_fetch_modern_listing = AsyncMock(
+        return_value={"listingId": "111222333"}
+    )
+    mock_client.async_fetch_modern_seller_orders = AsyncMock(
+        return_value=([{"orderId": "ORD-1"}], False)
+    )
+    mock_client.async_fetch_modern_seller_commitments = AsyncMock(
+        side_effect=EbayGraphQLPermissionError("forbidden")
+    )
+    mock_client.async_fetch_modern_active_offers = AsyncMock(
+        return_value=({"111222333": 2}, False)
+    )
+    mock_client.async_fetch_browse_item_summary = AsyncMock(
+        return_value={"title": "Secret Item Title"}
+    )
+    mock_client.async_fetch_orders = AsyncMock(
+        return_value=({"by_id": {"ORD-1": {"order_id": "ORD-1"}}}, False)
+    )
+    mock_client.async_fetch_analytics_views = AsyncMock(
+        return_value=({"111222333": 42}, False)
+    )
+    rest_id = AccountIdentity(
+        account_id="MOD-1",
+        identifier_type=AccountIdentifierType.MODERN_USER_ID,
+        username="secret_seller",
+        binding_state=AccountBindingState.VERIFIED,
+    )
+    from scripts.validate_modern_parity import _run_individual_api_probes
+
+    probes = asyncio.run(
+        _run_individual_api_probes(
+            mock_client,
+            MagicMock(),
+            environment="production",
+            site_id="0",
+            access_token="tok-123",
+            client_id="RealCid123",
+            granted_scopes=set(scopes.split()),
+            rest_identity=rest_id,
+        )
+    )
+    assert set(probes) == {
+        "graphql_seller_listing_search",
+        "graphql_seller_listing_details",
+        "graphql_seller_orders",
+        "graphql_seller_commitments",
+        "graphql_seller_negotiations",
+        "rest_identity",
+        "rest_browse",
+        "rest_fulfillment",
+        "rest_analytics",
+    }
+    assert probes["graphql_seller_listing_search"]["status"] == ParityStatus.PASS.value
+    assert probes["graphql_seller_listing_details"]["status"] == ParityStatus.PASS.value
+    assert probes["graphql_seller_orders"]["status"] == ParityStatus.PASS.value
+    assert (
+        probes["graphql_seller_commitments"]["status"]
+        == ParityStatus.EXTERNALLY_BLOCKED.value
+    )
+    assert probes["graphql_seller_commitments"]["connectivity_ok"] is True
+    assert probes["graphql_seller_commitments"]["entitled"] is False
+    assert probes["graphql_seller_negotiations"]["status"] == ParityStatus.PASS.value
+    assert probes["rest_identity"]["status"] == ParityStatus.PASS.value
+    assert probes["rest_browse"]["status"] == ParityStatus.PASS.value
+    assert probes["rest_fulfillment"]["status"] == ParityStatus.PASS.value
+    assert probes["rest_analytics"]["status"] == ParityStatus.PASS.value
+    blob = json.dumps(probes)
+    assert "111222333" not in blob
+    assert "Secret Item Title" not in blob
+    assert "secret_seller" not in blob
+    assert "ORD-1" not in blob
