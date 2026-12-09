@@ -207,3 +207,13 @@ Before cutting a major or minor release, perform this minimal smoke test on a li
 5. **Diagnostics & Privacy Audit**:
    - Download the integration diagnostics JSON from Home Assistant.
    - Verify that all OAuth client secrets, refresh tokens, auth codes, and buyer postal addresses are fully redacted.
+
+## Opt-in live parity validation
+
+To compare Trading XML and modern GraphQL/REST payloads in memory against an authorized developer test account (never executed in pytest or CI):
+
+```bash
+uv run --locked python scripts/validate_modern_parity.py --dry-run
+```
+
+See [modern-api-migration.md](modern-api-migration.md) for environment variables and parity gates.

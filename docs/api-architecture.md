@@ -1,12 +1,12 @@
 # eBay Integration Architecture & API Design
 
-This document details the architectural design, API transport layer, empirical investigation findings, and runtime guarantees of the `ha-ebay` integration.
+This document details the architectural design, API transport layer, capability-gated provider selection, and runtime guarantees of the `ha-ebay` integration.
 
 ---
 
 ## 1. High-Level System Architecture
 
-`ha-ebay` uses a **hybrid API architecture** optimized for completeness, reliability, and conservative rate-limit consumption:
+`ha-ebay` uses a **capability-gated hybrid API architecture** combining modern eBay GraphQL and REST APIs with an isolated Trading XML compatibility layer:
 
 ```
                                   +---------------------------------------+
@@ -19,111 +19,108 @@ This document details the architectural design, API transport layer, empirical i
                                   +---------------------------------------+
                                   |       EbayDataUpdateCoordinator       |
                                   |   (Section-based Polling Scheduler,   |
-                                  |    Rate-Limit Backoff, Debouncing)    |
+                                  |    Rate-Limit Backoff, Cutover Safe)  |
                                   +-------------------+-------------------+
                                                       |
                                                       v
                                   +---------------------------------------+
                                   |             EbayApiClient             |
-                                  |  (Session Token Lifecycle, Auth Lock) |
-                                  +---------+-------------------+---------+
-                                            |                   |
-                       +--------------------+                   +--------------------+
-                       v                                                             v
-        +-----------------------------+                               +-----------------------------+
-        |     TradingClientMixin      |                               |       RestClientMixin       |
-        |      (eBay Trading XML)     |                               |      (eBay REST APIs)       |
-        +--------------+--------------+                               +--------------+--------------+
-                       |                                                             |
-                       v                                                             v
-     +-----------------------------------+                         +-----------------------------------+
-     | Core Buyer & Seller Operations:   |                         | Dedicated Seller Operations:      |
-     | - GetMyeBayBuying (Watch, Bids)   |                         | - Sell Fulfillment (Orders)       |
-     | - GetMyeBaySelling (Active, Sold) |                         | - Sell Analytics (Traffic, Views) |
-     | - GetUser (Account Identity)      |                         | - Sell Finances (Payouts, Balances|
-     |                                   |                         | - Sell Feedback, Account, etc.    |
-     +-----------------------------------+                         +-----------------------------------+
+                                  |  (Token Refresh Lock, CapabilityCache)|
+                                  +---+---------------+---------------+---+
+                                      |               |               |
+                 +--------------------+               |               +--------------------+
+                 v                                    v                                    v
+  +-----------------------------+      +-----------------------------+      +-----------------------------+
+  |     GraphQLClientMixin      |      |       RestClientMixin       |      |     TradingClientMixin      |
+  | (graphqlapi.ebay.com/graphql|      |      (eBay REST APIs)       |      |  (Legacy Compatibility XML) |
+  +--------------+--------------+      +--------------+--------------+      +--------------+--------------+
+                 |                                    |                                    |
+                 v                                    v                                    v
+  +-----------------------------+      +-----------------------------+      +-----------------------------+
+  | Modern Read Queries:        |      | Domain REST Endpoints:      |      | Fallback When Modern Unauth:|
+  | - userWatchList             |      | - Commerce Identity getUser |      | - GetMyeBayBuying           |
+  | - userBiddingActivity       |      | - Buy Browse getItem (opt.) |      | - GetMyeBaySelling          |
+  | - sellerListingSearch       |      | - Sell Fulfillment (Orders) |      | - GetSellerList (Views)     |
+  | - sellerListings            |      | - Sell Analytics (Traffic)  |      | - GetBestOffers             |
+  | - sellerNegotiationHistory  |      | - Sell Finances / Account   |      | - GetUser (No IdentityScope)|
+  | - orders / itemCommitments  |      | - Commerce Feedback/Messages|      |                             |
+  | - user (CurrentUser)        |      |                             |      |                             |
+  +-----------------------------+      +-----------------------------+      +-----------------------------+
 ```
 
 ---
 
-## 2. The Trading XML Permanent Baseline
+## 2. Provider Routing & Compatibility Layer
 
-Extensive empirical research and live testing (conducted across Milestones 1–8) verified that **eBay's Trading XML API remains the only stable, publicly entitled API capable of delivering complete buyer and seller censuses for consumer and developer accounts**.
+`SectionFetchMixin` selects the provider for each section/sub-collection independently using `ApiCapabilityCache`:
 
-### Why Not REST for Core Buying & Selling?
-1. **Browse API (`buy/browse`)**:
-   - The Browse API is designed for affiliate item search, not personal account management.
-   - It cannot retrieve a buyer's private watchlist, active bids, outbid status, or purchased items.
-2. **Inventory API (`sell/inventory`)**:
-   - Manages merchant inventory records and SKUs, **not** active eBay listing ItemIDs.
-   - Items listed via the eBay consumer mobile app or web interface do not have inventory records in `sell/inventory`.
-3. **Fulfillment API (`sell/fulfillment`)**:
-   - Excellent for completed order fulfillment, shipping labels, and tracking.
-   - Does **not** provide unsold item history, active seller listings, or watcher counts.
-
-### Why Not eBay GraphQL? (Empirical Findings)
-During Milestones 0–8, a potential migration to eBay's GraphQL API (`api.ebay.com/graphql`) was investigated. Live probes and contract audits revealed:
-- **Private Entitlements**: GraphQL operations such as `userWatchList`, `userBiddingActivity`, and `sellerListingSearch` are internal eBay operations restricted to eBay first-party applications.
-- **OAuth Rejection**: Standard developer OAuth tokens (bearing public scopes like `myebay` or `sell.inventory`) receive `403 Forbidden` or `PERMISSION_DENIED` errors when querying these schemas.
-- **Conclusion**: All dead GraphQL exploration scaffolding was removed in Phase 1 of codebase consolidation. The integration maintains a rock-solid, production-proven Trading XML foundation.
+1. **Modern GraphQL + REST (Preferred when authorized & entitled)**:
+   - Requires the exact read-only OAuth scope for the operation, a supported eBay marketplace (`X-EBAY-C-MARKETPLACE-ID`), and no prior permanent `HTTP 403` / `FORBIDDEN` denial recorded for that account.
+   - When a grant holds `commerce.identity.readonly` and modern read scopes without `https://api.ebay.com/oauth/api_scope`, ordinary polling runs in **modern-only mode** with zero Trading XML calls.
+2. **Trading XML Compatibility Fallback (`TradingClientMixin`)**:
+   - Retained for existing installations carrying only `https://api.ebay.com/oauth/api_scope`, for operations where an application receives `HTTP 403` entitlement denial from eBay's GraphQL gateway, and for lifetime view counts (`GetSellerList.HitCount`, which is not exposed in `eBay_Graph.graphqls`).
+   - Non-permission errors (`HTTP 401`, malformed payloads, transient `5xx` or timeouts) never trigger silent XML fallback.
 
 ---
 
-## 3. Dedicated REST APIs for Seller Operations
+## 3. Modern GraphQL & REST Surfaces
 
-While Trading XML powers core buying and selling censuses, modern eBay REST APIs are used where they provide superior granularity and dedicated endpoints:
+### GraphQL (`https://graphqlapi.ebay.com/graphql`)
+
+All GraphQL queries are fixed, allowlisted, read-only documents verified against `eBay_Graph.graphqls`:
+
+| Domain | Operation Name | Required Read-Only Scope | Capabilities & Notes |
+|---|---|---|---|
+| **Watchlist** | `UserWatchList` (`userWatchList`) | `buy.watchlist.read` | Paginated default watchlist, `watchListCount` completeness check, optional Browse enrichment. |
+| **Bidding** | `UserBiddingActivity` (`userBiddingActivity`) | `buy.auction.read` | Active auctions with `maxBid` and authoritative `BidStatus` (`WINNING` / `OUTBID`). |
+| **Selling** | `ActiveListingsTelemetry` (`sellerListingSearch`) | `sell.listing.read` | Inline `ListingV2` projection with bounded/cached `ListingDetails` (`sellerListings`) fallback. |
+| **Ended / Sold** | `EndedListingsTelemetry`, `SellerOrders`, `SellerCommitments` | `sell.listing.read`, `sell.order.read`, `sell.commitment.read` | Distinguishes paid orders, unpaid commitments, cancellations, and unsold endings. |
+| **Best Offers** | `SellerNegotiationHistory` (`sellerNegotiationHistory`) | `sell.offer.read` | Active buyer-initiated negotiations (`ACTIONABLE`, `PENDING`/`COUNTERED`, deduplicated). |
+| **Identity** | `CurrentUser` (`user`) | `commerce.identity.readonly` | Immutable `userId` and current `username`. |
+
+### Dedicated REST APIs (`RestApisClientMixin`)
 
 | Domain | API Family | Endpoint | Capabilities |
 |---|---|---|---|
+| **Account Identity** | Commerce Identity v1 | `GET /commerce/identity/v1/user/` | Immutable `userId` and current `username` (no PII retained). |
+| **Item Enrichment** | Buy Browse v1 | `GET /buy/browse/v1/item/{item_id}` | Optional bounded title/image/URL enrichment for GraphQL buyer items. |
 | **Orders & Shipping** | Sell Fulfillment v1 | `GET /sell/fulfillment/v1/order` | Real-time order status, tracking numbers, line items, buyer checkout status. |
-| **Traffic & Analytics** | Sell Analytics v1 | `GET /sell/analytics/v1/traffic_report` | Total page views, impressions, click-through rates. |
+| **Traffic & Analytics** | Sell Analytics v1 | `GET /sell/analytics/v1/traffic_report` | 30-day rolling views (`LISTING_VIEWS_TOTAL`), impressions, click-through rates. |
 | **Finances & Payouts** | Sell Finances v1 | `GET /sell/finances/v1/transaction` | Available balance, pending payouts, transaction fees. |
 | **Seller Standards** | Sell Analytics v1 | `GET /sell/analytics/v1/customer_service_metric` | Defect rates, late shipment rates, seller level standing. |
 | **Account Privileges** | Sell Account v1 | `GET /sell/account/v1/privilege` | Selling limits, gross merchandise volume caps. |
 | **Feedback** | Commerce Feedback v1 | `GET /commerce/feedback/v1/summary` | Positive, neutral, and negative feedback percentages and counts. |
-| **Member Messages** | Trading XML | `GetMemberMessages` | Unread buyer inquiries and alert counts. |
+| **Messages** | Commerce Message v1 | `GET /commerce/message/v1/conversation` | Unread member conversations and buyer question counts. |
 
 ---
 
 ## 4. Section-Based Polling & Rate-Limit Management
 
-To avoid request bursts and respect eBay API rate limits, polling is split into independent **sections**:
+Polling is split into independent **sections**:
 
-- **Core Buying** (`watched`, `bidding`): Evaluated every poll interval (default: 30 minutes). Can be accelerated during active bidding.
-- **Core Selling** (`active_selling`, `sold`, `unsold`): Polled periodically.
-- **Seller Operations** (`orders`, `finances`, `analytics`, `standards`): Polled on a staggered schedule or only when enabled by user options.
-- **High-Priority Auctions**: Watched items ending in under 12 hours or active bids can be polled at an expedited cadence if configured.
-
-### Rate-Limit Resilience
-- All requests adhere to a unified token bucket and circuit breaker.
-- HTTP 429 (Rate Limit Exceeded) responses trigger exponential backoff.
-- Per-day call budgets are respected, ensuring consumer accounts never exhaust their daily quota.
+- **Core Buying** (`watched`, `bidding`): Evaluated every poll interval (default: 30 minutes).
+- **Core Selling** (`active_selling`, `sold`, `unsold`, `active_offers`): Polled periodically; sold/unsold refreshes every 6 hours or when an active item leaves the active set.
+- **Seller Operations** (`orders`, `finances`, `analytics`, `standards`, `feedback`, `messages`, `account_privileges`): Polled on staggered intervals when enabled and scoped.
 
 ---
 
 ## 5. Token Lifecycle & Error Recovery Semantics
 
-Authentication recovery adheres to strict production invariants:
-
-1. **HTTP 401 Recovery**:
-   - If an endpoint returns HTTP 401, the integration invokes `async_refresh_access_token(failed_token=...)`.
-   - The failed token is passed explicitly so concurrent callers deduplicate refreshes and avoid redundant token rotations.
-   - Exactly **one** forced refresh sequence and replay is permitted per logical request.
-   - Total request deadline is capped at 35 seconds across all retries.
-2. **HTTP 403 Permanent Behavior**:
-   - HTTP 403 (Forbidden / Permission Denied) indicates a lack of scope or account entitlement.
-   - HTTP 403 **never** retries and **never** refreshes tokens. It fails immediately to prevent reauthorization storms.
-3. **HTTP 400 & 404**:
-   - Client errors fail immediately without retry.
-4. **Transient Network Errors (5xx, timeouts)**:
-   - Retried up to 2 times with jittered exponential backoff before surfacing as a temporary coordinator update failure.
+1. **HTTP 401 / GraphQL `UNAUTHENTICATED` Recovery**:
+   - Invokes `async_refresh_access_token(failed_token=...)` under `_token_refresh_lock` so concurrent callers deduplicate refreshes.
+   - Exactly **one** forced refresh sequence and replay is permitted per logical request within a 35-second total deadline.
+2. **HTTP 403 / GraphQL `FORBIDDEN` Permanent Behavior**:
+   - Indicates missing scope or application entitlement denial.
+   - **Never** retries and **never** refreshes tokens; GraphQL denials are recorded in per-client `ApiCapabilityCache` to prevent re-probing.
+3. **HTTP 429 / GraphQL `RATE_LIMITED`**:
+   - Recorded in `RateLimitTracker` (operation-scoped for GraphQL; family-scoped for REST and Trading) and honors `Retry-After`.
+4. **Transient Network Errors (`5xx`, timeouts)**:
+   - Retried up to 2 times with bounded exponential backoff.
 
 ---
 
 ## 6. Strict Read-Only Safety Guarantee
 
 The `ha-ebay` integration is strictly **read-only**:
-- It **never** places bids, accepts offers, initiates purchases, or sends buyer messages.
-- It **never** modifies active listings, prices, or inventory quantities.
-- Every HTTP request method is strictly verified (`GET` or read-only Trading XML calls). Any speculative mutation payloads are rejected at the transport layer.
+- All GraphQL mutations are prohibited and rejected by the `ListingQuery` allowlist.
+- It **never** places bids, accepts/declines/counters offers, initiates purchases, edits listings, or sends buyer messages.

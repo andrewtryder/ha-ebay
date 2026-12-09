@@ -70,21 +70,26 @@ To reliably support multiple eBay accounts on a single Home Assistant instance, 
 
 ### Why Canonical Identity is Required
 - eBay usernames are user-mutable (changeable once every 30 days). Using a username as the sole unique identifier leads to broken entity IDs or duplicate entries upon username changes.
-- eBay accounts are uniquely and immutably identified by their durable encrypted account token (`EIASToken`) returned via authenticated Trading `GetUser`.
-- Multiple environments (Production vs. Sandbox) must never collide even if identical usernames are registered.
+- eBay accounts are uniquely and immutably identified by their durable encrypted account token (`EIASToken` from Trading `GetUser`) and/or their immutable modern `userId` (from Commerce Identity `getUser` / GraphQL `user`).
+- Multiple environments (Production vs. Sandbox) must never collide even if identical identifiers exist.
 
-### Identity Model
+### Identity Model & Transitional Dual Verification
 Each config entry computes a canonical identity structure:
 1. **Environment**: `production` or `sandbox`.
-2. **Canonical Account ID**: The immutable `EIASToken` retrieved via authenticated Trading `GetUser` (`AccountIdentifierType.EIASTOKEN`).
-3. **Username**: The current display username (used for friendly names, fallback logging, and diagnostics).
-4. **Unique ID**: Formatted as `{environment}:{canonical_account_id}`.
+2. **Canonical Account ID**:
+   - Existing and dual-verified entries preserve their immutable `EIASToken` (`AccountIdentifierType.EIASTOKEN`) and unique ID `{environment}:{eias_token}` so Home Assistant config entry IDs and entity unique IDs never change.
+   - When `commerce.identity.readonly` and `api_scope` are both granted, onboarding/reauth performs **dual verification** using the same authenticated token, linking both `eias_token` and `modern_user_id` (`AccountIdentityProvenance.DUAL_VERIFIED`).
+   - Modern-only installations (holding `commerce.identity.readonly` without `api_scope`) verify solely via Commerce Identity `getUser` (with GraphQL `user` fallback), using `AccountIdentifierType.MODERN_USER_ID` and unique ID `{environment}:modern:{user_id}` with zero Trading XML calls.
+3. **Username**: The current display username (used for friendly titles, feedback lookup, and pseudonymized diagnostics; never used alone for account matching).
 
-### Duplicate Detection Matrix
+### Duplicate Detection & Fail-Closed Rules
 When a new account is added or reauthorized:
-- **Same environment + same canonical ID (`EIASToken`)**: Rejected as a duplicate during setup; updates credentials atomically during reauth.
-- **Same environment + different canonical ID**: Permitted (creates a second distinct config entry).
-- **Different environment + same account ID**: Permitted (completely isolated configs and entity registries).
+- **Same environment + matching durable ID (`eias_token` or linked `modern_user_id`)**: Rejected as a duplicate during setup; updates credentials atomically during reauth (even across username changes).
+- **Heterogeneous unlinked types (`EIASToken` vs. bare `modern_user_id` without dual-verified link)**: Fails closed as `AccountEquivalence.UNKNOWN`—never assumes `EIASToken` and `userId` are interchangeable or compares mutable usernames.
+- **Different environment**: Permitted (completely isolated configs and entity registries).
+
+### Optional Modern Scope Upgrade
+Existing installations continue functioning with `https://api.ebay.com/oauth/api_scope` without forced reauthorization. Users who want to opt into modern GraphQL and Identity scopes can enable **Prefer modern eBay APIs (GraphQL / Identity)** under **Options -> General**; Home Assistant will prompt for reauthorization only for the read-only scopes matching their enabled features (`buy.watchlist.read`, `buy.auction.read`, `sell.listing.read`, `sell.offer.read`, `sell.order.read`, `sell.commitment.read`, `commerce.identity.readonly`).
 
 ---
 

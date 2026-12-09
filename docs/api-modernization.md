@@ -1,25 +1,25 @@
 # eBay API modernization
 
-Prefer modern eBay JSON APIs for new functionality. Modern replacements include both REST and GraphQL; do not assume every Trading call has a REST equivalent or that production access is generally available.
+`ha-ebay` prefers modern eBay JSON (GraphQL and REST) APIs wherever documented contracts, OAuth scopes, and application entitlements are satisfied, while retaining Trading XML strictly as a capability-gated compatibility fallback until live production retirement gates pass.
 
-## Migration candidates
+## Verified operation mapping
 
-| Existing call | Candidate replacement |
-| --- | --- |
-| GetUser | Commerce Identity getUser (REST) or User API (GraphQL) |
-| GetMyeBayBuying WatchList | Watchlist userWatchList (GraphQL) |
-| GetMyeBayBuying BidList | Auction userBiddingActivity (GraphQL) |
-| GetMyeBaySelling / GetSellerList | Listing sellerListingSearch (GraphQL) |
-| GetItem | Browse getItem (REST) for buyer-side item information |
+| Legacy XML call | Modern replacement | Protocol | Verified read-only scope(s) |
+| --- | --- | --- | --- |
+| `GetUser` | Commerce Identity `getUser` / GraphQL `user` | REST / GraphQL | `commerce.identity.readonly` |
+| `GetMyeBayBuying` (`WatchList`) | Watchlist `userWatchList` (+ optional Browse `getItem`) | GraphQL (+ REST) | `buy.watchlist.read` (+ `api_scope` for Browse) |
+| `GetMyeBayBuying` (`BidList`) | Auction `userBiddingActivity` (+ optional Browse `getItem`) | GraphQL (+ REST) | `buy.auction.read` (+ `api_scope` for Browse) |
+| `GetMyeBaySelling` (`ActiveList`) | Listing `sellerListingSearch.activeListings` + `sellerListings` | GraphQL | `sell.listing.read` |
+| `GetMyeBaySelling` (`SoldList` / `UnsoldList`) | `sellerListingSearch.endedListings` + `orders.sellerOrders` / Fulfillment + `itemCommitments` | GraphQL / REST | `sell.listing.read`, `sell.order.read` / `sell.fulfillment.readonly`, `sell.commitment.read` |
+| `GetBestOffers` | Offer `sellerNegotiationHistory` | GraphQL | `sell.offer.read` |
+| `GetSellerList` (lifetime views) | No lifetime GraphQL equivalent; 30-day rolling views via `traffic_report` (`analytics_views_30d`) | REST Analytics | `sell.analytics.readonly` |
 
-See the [official migration guide](https://developer.ebay.com/develop/guides/sell/modern-apis-migration-guide). Before removing an XML call, verify scopes, production approval, marketplace coverage, pagination, data parity, and durable account identity. In particular, never rebind an existing account using a mutable display username or assume REST and Trading identifiers are equivalent. Keep read-only behavior and compatibility until parity tests pass.
+See [`docs/modern-api-migration.md`](modern-api-migration.md) for the full retirement ledger, schema gap analysis, and live parity validation instructions, and eBay's [official migration guide](https://developer.ebay.com/develop/guides/sell/modern-apis-migration-guide).
 
-## Auction automation
+## Read-only contract & auction automation
 
-The current integration is read-only. A future auction-assistant blueprint can use existing ending-soon events to notify users, show price and time remaining, and open an eBay listing for manual bidding. It should not make purchase or bid requests.
-
-The [REST Offer API](https://developer.ebay.com/api-docs/buy/offer/static/overview.html) is limited release and requires production approval. The [Trading PlaceOffer policies](https://developer.ebay.com/devzone/xml/docs/Reference/ebay/PlaceOffer.html) explicitly prohibit scheduled/automatic bidding via that call. Do not implement a scheduled bidding service, scrape the website, or add bid-write OAuth scopes without explicit eBay authorization for the proposed use and separate review of the read-only contract. Sandbox experiments and any future write-capable feature must be isolated from the default integration and require explicit user confirmation for each financial commitment unless the applicable API terms expressly allow another model.
+The integration is strictly read-only. Ending-soon events and [automation blueprints](blueprints.md) can notify users, show price and time remaining, and open an eBay listing URL for manual review, without ever placing bids or submitting financial commitments. GraphQL mutations (`addToWatchList`, `acceptOffer`, `counterOffer`, `declineOffer`, etc.) and write scopes are prohibited.
 
 ## Logging and diagnostics
 
-Log operation names, status codes, exception classes, counts and bounded timing data. Do not emit raw remote error descriptions, exception text, OAuth credentials, listing IDs or response bodies. Prefer structured metadata for diagnostics and include synthetic secret/PII regression fixtures in CI.
+Log operation names, HTTP status codes, safe symbolic error codes, exception classes, counts, and bounded timing data. Never emit raw remote error descriptions, exception text, OAuth credentials, PII, listing IDs, or response bodies.

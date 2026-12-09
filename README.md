@@ -71,7 +71,7 @@ Some optional features need additional permissions. Disabling a feature stops it
 - [Advanced usage and limitations](docs/advanced-usage.md)
 - [OAuth and account setup](docs/oauth-and-accounts.md)
 - [Automation blueprints](docs/blueprints.md)
-- [API architecture](docs/api-architecture.md) and [rate limits](docs/reliability-and-rate-limits.md)
+- [API architecture](docs/api-architecture.md), [modern API migration](docs/modern-api-migration.md), and [rate limits](docs/reliability-and-rate-limits.md)
 - [Development](docs/development.md) and [contributing](CONTRIBUTING.md)
 
 ## Support and license
