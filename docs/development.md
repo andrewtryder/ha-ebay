@@ -216,4 +216,4 @@ To compare Trading XML and modern GraphQL/REST payloads in memory against an aut
 uv run --locked python scripts/validate_modern_parity.py --dry-run
 ```
 
-See [modern-api-migration.md](modern-api-migration.md) for environment variables and parity gates.
+See the [live verification runbook](modern-api-live-verification.md) for credentials, commands, and parity gates.

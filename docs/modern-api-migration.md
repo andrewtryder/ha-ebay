@@ -56,17 +56,6 @@ All GraphQL operations, input/output types, unions, and OAuth `@authorize` scope
 
 Use [`scripts/validate_modern_parity.py`](../scripts/validate_modern_parity.py) and follow the [Authorized Live Verification Runbook](./modern-api-live-verification.md) for opt-in, read-only comparison of XML and modern API responses on an authorized test account. The tool enforces identical authenticated account verification first, compares normalized payloads in memory, handles `PASS` / `FAIL` / `INCONCLUSIVE` / `UNSUPPORTED` / `NOT_TESTED` / `EXTERNALLY_BLOCKED` statuses cleanly, returns nonzero exit codes on incomplete or failed runs, and emits only sanitized aggregate metrics.
 
-```bash
-# Check environment readiness without network calls
-uv run --locked python scripts/validate_modern_parity.py --dry-run
-
-# Run explicit production live parity comparison for the 8 granted scopes
-uv run --locked python scripts/validate_modern_parity.py \
-  --env-file .env.modern-test \
-  --allow-production \
-  --operations identity,selling,sold_unsold,active_offers,views \
-  --probe-apis
-```
 
 ## Rollback & Legacy Decommissioning Behavior
 
@@ -95,17 +84,7 @@ If you run your own keyset and optionally want to enable `buy.watchlist.read` / 
 3. Enter: `"I would like to request a rate limit increase"`.
 4. Complete the **Application Growth Check** form for your keyset.
 
-Once eBay approves the Growth Check and `buy.watchlist.read` / `buy.auction.read` appear under **User Tokens** for your production keyset:
-
-1. Prepare an isolated consent URL including the optional buyer scopes without modifying `.env`:
-   ```bash
-   uv run --locked python scripts/authorize_modern_oauth.py prepare --include-buyer-scopes
-   ```
-2. Complete browser OAuth consent and exchange the callback URL into `.env.modern-test`:
-   ```bash
-   uv run --locked python scripts/authorize_modern_oauth.py exchange
-   ```
-3. In Home Assistant **Configure -> API authorization & modern upgrade**, check the optional **Buyer: Watchlist** and **Buyer: Bidding activity** capabilities and save to reauthorize.
+Once eBay approves the Growth Check and both scopes appear under **User Tokens**, follow the [live verification runbook](modern-api-live-verification.md#3-step-2-obtain-authorized-user-grants-securely) to prepare and exchange an isolated consent grant. In Home Assistant **Configure -> API authorization & modern upgrade**, select **Buyer: Watchlist** and **Buyer: Bidding activity** and save to reauthorize.
 
 ---
 
