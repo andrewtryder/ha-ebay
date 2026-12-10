@@ -112,6 +112,17 @@ def _copy_seller_ops(seller_ops: dict[str, Any]) -> dict[str, Any]:
     return copied
 
 
+def _restore_selling_field(
+    selling: dict[str, dict[str, Any]],
+    previous: dict[str, dict[str, Any]],
+    field: str,
+) -> None:
+    """Keep the last known field value after an optional fetch fails."""
+    for item_id in selling:
+        if item_id in previous and field in previous[item_id]:
+            selling[item_id][field] = previous[item_id][field]
+
+
 def _stamp_section_attempt(
     section: str,
     *,
@@ -855,14 +866,7 @@ class SectionFetchMixin:
                     )
                     partial_failures.append("seller_list_views")
                     # Preserve prior views on transient failure
-                    for item_id in selling:
-                        if (
-                            item_id in previous_selling
-                            and "views" in previous_selling[item_id]
-                        ):
-                            selling[item_id]["views"] = previous_selling[item_id][
-                                "views"
-                            ]
+                    _restore_selling_field(selling, previous_selling, "views")
             else:
                 # Modern GraphQL ListingV2 does not expose lifetime hit counts;
                 # represent views honestly as None rather than substituting 30d analytics.
@@ -905,28 +909,14 @@ class SectionFetchMixin:
                             _safe_exception_context(exc),
                         )
                         partial_failures.append("active_offers")
-                        for item_id in selling:
-                            if (
-                                item_id in previous_selling
-                                and "offers" in previous_selling[item_id]
-                            ):
-                                selling[item_id]["offers"] = previous_selling[item_id][
-                                    "offers"
-                                ]
+                        _restore_selling_field(selling, previous_selling, "offers")
                 except (EbayError, aiohttp.ClientError, TimeoutError) as exc:
                     _LOGGER.debug(
                         "Optional modern best offers failed error=%s",
                         _safe_exception_context(exc),
                     )
                     partial_failures.append("active_offers")
-                    for item_id in selling:
-                        if (
-                            item_id in previous_selling
-                            and "offers" in previous_selling[item_id]
-                        ):
-                            selling[item_id]["offers"] = previous_selling[item_id][
-                                "offers"
-                            ]
+                    _restore_selling_field(selling, previous_selling, "offers")
             elif has_legacy_xml and not (
                 capability_cache is not None
                 and capability_cache.is_denied(
@@ -1005,14 +995,9 @@ class SectionFetchMixin:
                     )
                     partial_failures.append("analytics_views")
                     analytics_ok = False
-                    for item_id in selling:
-                        if (
-                            item_id in previous_selling
-                            and "analytics_views_30d" in previous_selling[item_id]
-                        ):
-                            selling[item_id]["analytics_views_30d"] = previous_selling[
-                                item_id
-                            ]["analytics_views_30d"]
+                    _restore_selling_field(
+                        selling, previous_selling, "analytics_views_30d"
+                    )
             _stamp_section_attempt(
                 SECTION_ANALYTICS,
                 success=analytics_ok,
@@ -1364,9 +1349,4 @@ class SectionFetchMixin:
                 _safe_exception_context(exc),
             )
             partial_failures.append("active_offers")
-            for item_id in selling:
-                if (
-                    item_id in previous_selling
-                    and "offers" in previous_selling[item_id]
-                ):
-                    selling[item_id]["offers"] = previous_selling[item_id]["offers"]
+            _restore_selling_field(selling, previous_selling, "offers")
