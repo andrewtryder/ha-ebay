@@ -716,10 +716,20 @@ async def test_same_account_aborts_duplicate_across_apps(
 
 
 @pytest.mark.asyncio
-async def test_case_d_legacy_entry_duplicate_check(
+@pytest.mark.parametrize(
+    ("account_id", "prior_verified", "reason"),
+    [
+        pytest.param("eias_legacy", False, "account_ambiguous", id="unverified"),
+        pytest.param("eias_legacy_123", True, "already_configured", id="matching-eias"),
+    ],
+)
+async def test_unbound_legacy_entry_duplicate_detection(
     monkeypatch: pytest.MonkeyPatch,
+    account_id: str,
+    prior_verified: bool,
+    reason: str,
 ) -> None:
-    """Case D: Pre-M9 legacy entry with unverifiable durable identity aborts account_ambiguous."""
+    """An unbound legacy entry is ambiguous unless its durable identity matches."""
     legacy_entry = Mock()
     legacy_entry.entry_id = "entry-legacy"
     legacy_entry.unique_id = "production:client-id"
@@ -728,13 +738,11 @@ async def test_case_d_legacy_entry_duplicate_check(
         CONF_CLIENT_ID: "client-id",
         CONF_ACCOUNT_USERNAME: "legacy_seller",
     }
-
     flow = EbayConfigFlow()
     flow.hass = Mock()
     flow._data = _flow_data(client_id="client-id")
-
     identity = AccountIdentity(
-        account_id="eias_legacy",
+        account_id=account_id,
         username="legacy_seller",
         environment="production",
         client_id="client-id",
@@ -742,58 +750,16 @@ async def test_case_d_legacy_entry_duplicate_check(
         binding_state=AccountBindingState.VERIFIED,
     )
     _mock_identity_verification(monkeypatch, identity)
+    if prior_verified:
+        monkeypatch.setattr(
+            "custom_components.ebay.config_flow.async_verify_entry_existing_identity",
+            AsyncMock(return_value=identity),
+        )
     monkeypatch.setattr(flow, "_async_current_entries", lambda: [legacy_entry])
 
     res = await flow.async_oauth_create_entry(_oauth_result())
-
     assert res["type"] == "abort"
-    assert res["reason"] == "account_ambiguous"
-
-
-@pytest.mark.asyncio
-async def test_case_d_unbound_legacy_with_verified_matching_eias_aborts_duplicate(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Unbound legacy entry whose prior identity returns matching EIASToken aborts already_configured."""
-    legacy_entry = Mock()
-    legacy_entry.entry_id = "entry-legacy"
-    legacy_entry.unique_id = "production:client-id"
-    legacy_entry.data = {
-        CONF_ENVIRONMENT: "production",
-        CONF_CLIENT_ID: "client-id",
-        CONF_ACCOUNT_USERNAME: "legacy_seller",
-    }
-
-    flow = EbayConfigFlow()
-    flow.hass = Mock()
-    flow._data = _flow_data(client_id="client-id")
-
-    identity = AccountIdentity(
-        account_id="eias_legacy_123",
-        username="legacy_seller",
-        environment="production",
-        client_id="client-id",
-        identifier_type=AccountIdentifierType.EIASTOKEN,
-        binding_state=AccountBindingState.VERIFIED,
-    )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_verify_authenticated_account",
-        AsyncMock(return_value=identity),
-    )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_verify_entry_existing_identity",
-        AsyncMock(return_value=identity),
-    )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_get_clientsession",
-        lambda hass: Mock(),
-    )
-    monkeypatch.setattr(flow, "_async_current_entries", lambda: [legacy_entry])
-
-    res = await flow.async_oauth_create_entry(_oauth_result())
-
-    assert res["type"] == "abort"
-    assert res["reason"] == "already_configured"
+    assert res["reason"] == reason
 
 
 @pytest.mark.asyncio
