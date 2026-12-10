@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+import asyncio
+from datetime import datetime, timedelta, UTC
 import logging
 from typing import Any
+from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 import aiohttp
@@ -38,6 +40,7 @@ from ..seller_ops import (
     normalize_conversation,
     normalize_dispute,
     normalize_order,
+    order_page_records,
     parse_account_privileges,
     parse_awaiting_feedback_count,
     parse_customer_service_metric,
@@ -56,8 +59,8 @@ from ..seller_ops import (
     utc_month_bounds,
     utc_rolling_days_bounds,
 )
-from .errors import EbayAuthError, EbayError, EbayPartialFailure
-from .scopes import SCOPE_IDENTITY_READONLY
+from .errors import EbayAuthError, EbayError, EbayParseError, EbayPartialFailure
+from .scopes import CORE_SCOPE, SCOPE_IDENTITY_READONLY, has_legacy_xml_authorization
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -68,6 +71,19 @@ _FAILED_PAYOUT_STATUS_FILTERS = (
     ("TERMINAL_FAILED", "failed"),
     ("REVERSED", "returned"),
 )
+
+
+def _offset_past_total(
+    offset: int, payload: dict[str, Any], *, total_key: str = "total"
+) -> bool:
+    """Return True when offset has reached the API-reported total item count."""
+    total = payload.get(total_key)
+    if total is None:
+        return False
+    try:
+        return offset >= int(total)
+    except TypeError, ValueError:
+        return False
 
 
 def analytics_date_range_filter(*, now: datetime | None = None, days: int = 30) -> str:
@@ -150,16 +166,19 @@ class RestApisClientMixin:
 
     async def async_fetch_orders(
         self,
+        *,
+        lookback_days: int = ORDERS_LOOKBACK_DAYS,
     ) -> tuple[dict[str, Any], bool]:
         """Fetch open and recent orders; return summary and truncation flag."""
-        now = datetime.now(timezone.utc)
-        start = now - timedelta(days=ORDERS_LOOKBACK_DAYS)
+        now = datetime.now(UTC)
+        start = now - timedelta(days=lookback_days)
         filters = [
             encode_fulfillment_status_filter(["NOT_STARTED", "IN_PROGRESS"]),
             encode_creation_date_filter(start, now),
         ]
         merged: dict[str, dict[str, Any]] = {}
         truncated = False
+        evidence_incomplete = False
         for filter_value in filters:
             offset = 0
             page = 0
@@ -174,26 +193,36 @@ class RestApisClientMixin:
                     },
                     partial_category="orders",
                 )
-                orders = payload.get("orders") or []
-                for raw in orders:
+                records, incomplete = order_page_records(payload)
+                if incomplete:
+                    raise EbayParseError("eBay order response was incomplete")
+                parsed_ids = 0
+                for raw in records:
                     normalized = normalize_order(raw, now=now)
-                    if normalized.get("order_id"):
-                        merged[normalized["order_id"]] = normalized
-                total = payload.get("total")
+                    if normalized.pop("_line_items_unreadable", False):
+                        evidence_incomplete = True
+                    order_id = normalized.get("order_id")
+                    if order_id:
+                        merged[str(order_id)] = normalized
+                        parsed_ids += 1
+                if records and parsed_ids == 0:
+                    raise EbayParseError("eBay order response was incomplete")
+                orders_field = payload.get("orders")
+                page_len = (
+                    len(orders_field)
+                    if isinstance(orders_field, list)
+                    else len(records)
+                )
                 offset += ORDERS_PAGE_LIMIT
-                if not orders:
+                if page_len == 0:
                     break
-                if total is not None:
-                    try:
-                        if offset >= int(total):
-                            break
-                    except (TypeError, ValueError):
-                        pass
-                elif len(orders) < ORDERS_PAGE_LIMIT:
+                if _offset_past_total(offset, payload):
+                    break
+                if payload.get("total") is None and page_len < ORDERS_PAGE_LIMIT:
                     break
             else:
                 truncated = True
-        return summarize_orders(list(merged.values())), truncated
+        return summarize_orders(list(merged.values())), truncated or evidence_incomplete
 
     async def async_fetch_payment_disputes(self) -> tuple[dict[str, Any], bool]:
         """Fetch open payment dispute summaries."""
@@ -219,16 +248,11 @@ class RestApisClientMixin:
                     if status in {"OPEN", "ACTION_NEEDED", "WAITING_SELLER"}:
                         merged[normalized["dispute_id"]] = normalized
             offset += DISPUTES_PAGE_LIMIT
-            total = payload.get("total")
             if not summaries:
                 break
-            if total is not None:
-                try:
-                    if offset >= int(total):
-                        break
-                except (TypeError, ValueError):
-                    pass
-            elif len(summaries) < DISPUTES_PAGE_LIMIT:
+            if _offset_past_total(offset, payload):
+                break
+            if payload.get("total") is None and len(summaries) < DISPUTES_PAGE_LIMIT:
                 break
             if page == DISPUTES_MAX_PAGES - 1:
                 truncated = True
@@ -244,6 +268,7 @@ class RestApisClientMixin:
         profiles = await self._async_rest_get(
             f"{self._endpoints.analytics_base}/seller_standards_profile",
             partial_category="seller_standards",
+            operation="seller_standards.profile",
             allow_404=True,
         )
         parsed = parse_seller_standards_profiles(profiles)
@@ -278,6 +303,7 @@ class RestApisClientMixin:
                     ),
                     params={"evaluation_marketplace_id": marketplace},
                     partial_category="seller_standards",
+                    operation="seller_standards.metric",
                     allow_404=True,
                 )
             except EbayPartialFailure:
@@ -297,7 +323,20 @@ class RestApisClientMixin:
         """Return the authenticated account username for Feedback API user_id."""
         if self._feedback_user_id:
             return self._feedback_user_id
-        if SCOPE_IDENTITY_READONLY in getattr(self, "_granted_scopes", set()):
+        granted = getattr(self, "_granted_scopes", set()) or set()
+        allow_trading_xml = getattr(self, "_allow_trading_xml", None)
+        if allow_trading_xml is False:
+            has_legacy_xml = False
+        else:
+            has_legacy_xml = getattr(self, "_has_legacy_xml", None)
+            if has_legacy_xml is None:
+                has_legacy_xml = (
+                    True
+                    if not getattr(self, "_granted_scopes_explicit", False)
+                    else has_legacy_xml_authorization(granted)
+                )
+        prefer_modern_identity = SCOPE_IDENTITY_READONLY in granted
+        if prefer_modern_identity:
             payload = await self._async_rest_get(
                 self._endpoints.identity,
                 partial_category="feedback_user_lookup",
@@ -316,6 +355,23 @@ class RestApisClientMixin:
                 ebay_category=None,
                 message="missing_username",
                 classification="malformed_request",
+                mapped_category="feedback_user_lookup",
+            )
+            self._raise_partial_failure("feedback_user_lookup", failure=failure)
+        if not has_legacy_xml:
+            failure = ApiFailure(
+                operation="identity.get_user",
+                endpoint_key="/commerce/identity/v1/user/",
+                http_status=403,
+                ebay_error_id=None,
+                ebay_domain=None,
+                ebay_category=None,
+                message=(
+                    "trading_xml_disabled_by_policy"
+                    if allow_trading_xml is False and CORE_SCOPE in granted
+                    else "missing_identity_and_legacy_scope"
+                ),
+                classification="permission",
                 mapped_category="feedback_user_lookup",
             )
             self._raise_partial_failure("feedback_user_lookup", failure=failure)
@@ -408,16 +464,14 @@ class RestApisClientMixin:
                     or []
                 )
                 offset += FEEDBACK_ITEMS_PAGE_LIMIT
-                total = items_payload.get("total")
                 if not items:
                     break
-                if total is not None:
-                    try:
-                        if offset >= int(total):
-                            break
-                    except (TypeError, ValueError):
-                        pass
-                elif len(items) < FEEDBACK_ITEMS_PAGE_LIMIT:
+                if _offset_past_total(offset, items_payload):
+                    break
+                if (
+                    items_payload.get("total") is None
+                    and len(items) < FEEDBACK_ITEMS_PAGE_LIMIT
+                ):
                     break
                 if page == FEEDBACK_ITEMS_MAX_PAGES - 1:
                     items_truncated = True
@@ -456,7 +510,7 @@ class RestApisClientMixin:
         """Fetch member conversation metadata aggregates."""
         merged: dict[str, dict[str, Any]] = {}
         truncated = False
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         offset = 0
         for page in range(CONVERSATIONS_MAX_PAGES):
             payload = await self._async_rest_get(
@@ -474,16 +528,14 @@ class RestApisClientMixin:
                 if normalized.get("conversation_id"):
                     merged[normalized["conversation_id"]] = normalized
             offset += CONVERSATIONS_PAGE_LIMIT
-            total = payload.get("total")
             if not conversations:
                 break
-            if total is not None:
-                try:
-                    if offset >= int(total):
-                        break
-                except (TypeError, ValueError):
-                    pass
-            elif len(conversations) < CONVERSATIONS_PAGE_LIMIT:
+            if _offset_past_total(offset, payload):
+                break
+            if (
+                payload.get("total") is None
+                and len(conversations) < CONVERSATIONS_PAGE_LIMIT
+            ):
                 break
             if page == CONVERSATIONS_MAX_PAGES - 1:
                 truncated = True
@@ -560,7 +612,7 @@ class RestApisClientMixin:
 
     async def _async_fetch_period_summaries(self, finances: dict[str, Any]) -> None:
         """Soft-fetch rolling/day/month transaction and payout summaries."""
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         windows = (
             ("recent", *utc_rolling_days_bounds(30, now)),
             ("daily", *utc_day_bounds(now)),
@@ -602,3 +654,114 @@ class RestApisClientMixin:
                     finances["funds_currency"] = parsed["currency"]
             except EbayPartialFailure:
                 pass
+
+    # ------------------------------------------------------------------
+    # Buy Browse Enrichment (Read-Only Item Metadata)
+    # ------------------------------------------------------------------
+
+    async def async_fetch_browse_item_summary(
+        self, rest_item_id: str
+    ) -> dict[str, Any] | None:
+        """Fetch read-only item metadata via Browse ``getItem`` when authorized."""
+        if not isinstance(rest_item_id, str) or not rest_item_id.strip():
+            return None
+        marketplace = marketplace_id_for_site(self.site_id)
+        if marketplace is None:
+            return None
+        encoded_id = quote(rest_item_id.strip(), safe="")
+        return await self._async_rest_get(
+            f"{self._endpoints.browse}/item/{encoded_id}",
+            partial_category="browse_item",
+            allow_404=True,
+            operation="browse.get_item",
+            extra_headers={"X-EBAY-C-MARKETPLACE-ID": marketplace},
+        )
+
+    async def async_enrich_items_via_browse(
+        self,
+        items: list[tuple[str, str | None]],
+        *,
+        max_calls: int = 30,
+        concurrency: int = 4,
+    ) -> dict[str, dict[str, Any]]:
+        """Bounded, cached Browse enrichment for GraphQL buyer items.
+
+        Permanently suppresses further Browse attempts on HTTP 403 entitlement
+        denials and soft-fails cleanly on transient item errors.
+        """
+        cache = getattr(self, "capability_cache", None)
+        if cache is not None and cache.is_denied(
+            "browse.get_item", environment=self.environment, site_id=self.site_id
+        ):
+            return {}
+        results: dict[str, dict[str, Any]] = {}
+        to_fetch: list[tuple[str, str]] = []
+        get_cached = getattr(self, "_get_cached_metadata", None)
+        set_cached = getattr(self, "_set_cached_metadata", None)
+        consume_budget = getattr(self, "_consume_modern_request_budget", None)
+        budget = getattr(self, "_modern_refresh_budget", None)
+        attempted_in_refresh = (
+            budget.get("browse_attempted") if isinstance(budget, dict) else None
+        )
+        seen_lids: set[str] = set()
+        for lid, rest_id in items:
+            if not lid or not rest_id or lid in seen_lids:
+                continue
+            seen_lids.add(lid)
+            cached = (
+                get_cached(f"browse:{self.environment}:{lid}") if get_cached else None
+            )
+            if cached is not None:
+                results[lid] = cached
+                continue
+            if isinstance(attempted_in_refresh, set) and lid in attempted_in_refresh:
+                continue
+            if len(to_fetch) < max_calls:
+                if consume_budget is not None and not consume_budget(browse=True):
+                    break
+                if isinstance(attempted_in_refresh, set):
+                    attempted_in_refresh.add(lid)
+                to_fetch.append((lid, rest_id))
+        if not to_fetch:
+            return results
+
+        semaphore = asyncio.Semaphore(max(1, concurrency))
+
+        async def _fetch_one(
+            lid: str, rest_id: str
+        ) -> tuple[str, dict[str, Any] | None]:
+            async with semaphore:
+                if cache is not None and cache.is_denied(
+                    "browse.get_item",
+                    environment=self.environment,
+                    site_id=self.site_id,
+                ):
+                    return lid, None
+                try:
+                    payload = await self.async_fetch_browse_item_summary(rest_id)
+                    if isinstance(payload, dict) and payload:
+                        if set_cached:
+                            set_cached(f"browse:{self.environment}:{lid}", payload)
+                        return lid, payload
+                    return lid, None
+                except EbayAuthError:
+                    raise
+                except EbayPartialFailure as exc:
+                    status = exc.failure.http_status if exc.failure else None
+                    if status == 403 and cache is not None:
+                        cache.mark_denied(
+                            "browse.get_item",
+                            "http_403",
+                            environment=self.environment,
+                            site_id=self.site_id,
+                        )
+                    return lid, None
+                except aiohttp.ClientError, TimeoutError:
+                    return lid, None
+
+        for lid, payload in await asyncio.gather(
+            *(_fetch_one(lid, rest_id) for lid, rest_id in to_fetch)
+        ):
+            if payload is not None:
+                results[lid] = payload
+        return results

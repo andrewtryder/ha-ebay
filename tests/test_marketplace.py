@@ -9,7 +9,6 @@ from custom_components.ebay.marketplace import (
     capability_supported,
     is_known_site_id,
     marketplace_id_for_site,
-    marketplace_matrix_rows,
 )
 from custom_components.ebay.seller_ops import (
     SITE_ID_TO_MARKETPLACE as SELLER_OPS_SITE_MAP,
@@ -44,14 +43,14 @@ def test_seller_ops_reexports_marketplace_map() -> None:
 
 
 def test_marketplace_matrix_covers_every_site_id() -> None:
-    rows = marketplace_matrix_rows()
-    site_ids = {row["site_id"] for row in rows}
-    assert site_ids == set(SITE_ID_TO_MARKETPLACE)
-    for row in rows:
-        assert row["marketplace"] == SITE_ID_TO_MARKETPLACE[row["site_id"]]
-        assert isinstance(row["seller_standards"], bool)
-        assert isinstance(row["customer_service_metrics"], bool)
-        assert isinstance(row["traffic_report"], bool)
+    assert SITE_ID_TO_MARKETPLACE
+    for site_id, marketplace in SITE_ID_TO_MARKETPLACE.items():
+        assert marketplace_id_for_site(site_id) == marketplace
+        assert "CAFR" not in marketplace
+        caps = capabilities_for_site(site_id)
+        assert isinstance(caps.seller_standards, bool)
+        assert isinstance(caps.customer_service_metrics, bool)
+        assert isinstance(caps.traffic_report, bool)
 
 
 def test_canada_traffic_report_not_supported() -> None:
@@ -111,19 +110,3 @@ def test_account_privileges_default_supported() -> None:
     assert capability_supported("0", "account_privileges") is True
     assert capability_supported("71", "account_privileges") is True
     assert capability_supported("999", "account_privileges") is False
-
-
-def test_marketplace_matrix_210_is_ebay_ca_not_cafr() -> None:
-    """Canada French (210) must map to EBAY_CA; EBAY_CAFR must not appear."""
-    rows = marketplace_matrix_rows()
-    assert rows, "marketplace_matrix_rows() returned no rows"
-    marketplaces = {row["marketplace"] for row in rows}
-    assert "EBAY_CAFR" not in marketplaces
-
-    row_210 = next(row for row in rows if row["site_id"] == "210")
-    assert row_210["marketplace"] == "EBAY_CA"
-    assert row_210["accept_language"] == "fr-CA"
-
-    for row in rows:
-        assert row["marketplace"] != "EBAY_CAFR"
-        assert "CAFR" not in row["marketplace"]

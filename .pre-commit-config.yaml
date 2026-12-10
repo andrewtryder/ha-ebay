@@ -2,16 +2,16 @@
 # Commit hooks: fast lint/format/file hygiene. Push hooks: full pytest with coverage.
 repos:
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.16.0
+    rev: v0.17.6
     hooks:
       - id: ruff-check
         name: ruff check
-        args: [custom_components, tests]
+        args: [custom_components, scripts, tests]
         pass_filenames: false
         always_run: true
       - id: ruff-format
         name: ruff format
-        args: [--diff, custom_components, tests]
+        args: [--diff, custom_components, scripts, tests]
         pass_filenames: false
         always_run: true
 

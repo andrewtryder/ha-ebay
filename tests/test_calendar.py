@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from typing import Any
 from unittest.mock import Mock
 
@@ -13,7 +13,7 @@ from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 from homeassistant.setup import async_setup_component
-from pytest_homeassistant_custom_component.common import (
+from pytest_homeassistant.common import (
     MockConfigEntry,
     MockEntityPlatform,
 )
@@ -45,7 +45,7 @@ def _coordinator(data: dict[str, Any] | None = None, **option_overrides: Any) ->
 
 
 def _calendar_payload() -> dict[str, Any]:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     return {
         "watched": {},
         "bidding": {},
@@ -149,7 +149,7 @@ def test_calendar_setup_creates_three_entities() -> None:
 
 
 def test_watched_calendar_events_and_ordering() -> None:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     data = {
         "watched": {
             "2": {
@@ -186,7 +186,7 @@ def test_watched_calendar_events_and_ordering() -> None:
 
 
 def test_bidding_calendar_includes_winning_metadata() -> None:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     data = {
         "bidding": {
             "b1": {
@@ -210,7 +210,7 @@ def test_bidding_calendar_includes_winning_metadata() -> None:
 
 
 def test_selling_calendar_events() -> None:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     data = {
         "selling": {
             "s1": {
@@ -232,7 +232,7 @@ def test_selling_calendar_events() -> None:
 
 
 def test_date_range_filtering_and_missing_invalid_end_times() -> None:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     data = {
         "watched": {
             "in": {
@@ -262,7 +262,7 @@ def test_date_range_filtering_and_missing_invalid_end_times() -> None:
 
 
 def test_duplicate_item_ids_deduped() -> None:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     # Dict keys already unique; ensure builder still dedupes by item_id.
     data = {
         "watched": {
@@ -284,7 +284,7 @@ def test_duplicate_item_ids_deduped() -> None:
 
 
 def test_disabled_buying_and_selling_sections() -> None:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     data = {
         "watched": {
             "w1": {
@@ -330,7 +330,7 @@ def test_disabled_buying_and_selling_sections() -> None:
 
 
 def test_event_property_returns_next_upcoming() -> None:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     data = {
         "watched": {
             "past": {
@@ -362,7 +362,7 @@ def test_calendar_unavailable_when_coordinator_failed() -> None:
 
 
 def test_calendar_handles_naive_end_time_and_price_without_currency() -> None:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     data = {
         "watched": {
             "w1": {
@@ -389,8 +389,8 @@ def test_calendar_handles_naive_end_time_and_price_without_currency() -> None:
         _coordinator(data), Mock(entry_id="entry-1"), watched
     )
     events = watched_entity._build_events(
-        start_date=datetime(2026, 7, 18, 14, 0, tzinfo=timezone.utc),
-        end_date=datetime(2026, 7, 18, 16, 0, tzinfo=timezone.utc),
+        start_date=datetime(2026, 7, 18, 14, 0, tzinfo=UTC),
+        end_date=datetime(2026, 7, 18, 16, 0, tzinfo=UTC),
         include_past_in_window=True,
     )
     assert len(events) == 1

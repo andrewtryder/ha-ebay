@@ -26,6 +26,7 @@ from custom_components.ebay.clients.resilience import (
     RateLimitTracker,
     parse_retry_after,
 )
+from custom_components.ebay.clients.scopes import CORE_SCOPE
 from custom_components.ebay.coordinator import EbayDataUpdateCoordinator
 from custom_components.ebay.diagnostics import async_get_config_entry_diagnostics
 from custom_components.ebay.events import EbayEventMixin
@@ -35,6 +36,20 @@ from custom_components.ebay.oauth_errors import (
     OAuth2TokenRequestTransientError,
 )
 from custom_components.ebay.parsers.xml import _rate_limit_error
+
+
+def _api_client(session: Any, **kwargs: Any) -> EbayApiClient:
+    """Build a client with the common retry-regression credentials."""
+    return EbayApiClient(
+        session,
+        environment="production",
+        client_id="test_client",
+        client_secret="test_secret",
+        runame="test_runame",
+        refresh_token="test_refresh",
+        site_id="0",
+        **kwargs,
+    )
 
 
 # --- 1. parse_retry_after tests ---
@@ -134,7 +149,7 @@ def test_bounded_retry_policy_transient_classification() -> None:
     assert not policy.is_transient_status(404)
 
     assert policy.is_transient_exception(TimeoutError())
-    assert policy.is_transient_exception(asyncio.TimeoutError())
+    assert policy.is_transient_exception(TimeoutError())
     assert policy.is_transient_exception(aiohttp.ClientConnectorError(Mock(), Mock()))
     assert policy.is_transient_exception(aiohttp.ServerDisconnectedError())
     assert policy.is_transient_exception(aiohttp.ClientPayloadError())
@@ -211,15 +226,7 @@ async def test_rest_fast_fail_during_cooldown() -> None:
     session = Mock()
     session.get = Mock()
 
-    client = EbayApiClient(
-        session,
-        environment="production",
-        client_id="test_client",
-        client_secret="test_secret",
-        runame="test_runame",
-        refresh_token="test_refresh",
-        site_id="0",
-    )
+    client = _api_client(session)
     client.async_get_access_token = AsyncMock(return_value="valid_token")
 
     # Seed cooldown
@@ -244,15 +251,7 @@ async def test_trading_fast_fail_during_cooldown() -> None:
     session = Mock()
     session.post = Mock()
 
-    client = EbayApiClient(
-        session,
-        environment="production",
-        client_id="test_client",
-        client_secret="test_secret",
-        runame="test_runame",
-        refresh_token="test_refresh",
-        site_id="0",
-    )
+    client = _api_client(session)
     client.async_get_access_token = AsyncMock(return_value="valid_token")
 
     # Seed cooldown
@@ -404,7 +403,7 @@ async def test_section_fetch_preserves_item_attributes_on_partial_failure() -> N
         analytics_enabled=True,
         ending_soon_threshold_seconds=3600,
         previous=prior_data,
-        granted_scopes="https://api.ebay.com/oauth/api_scope/sell.analytics.readonly",
+        granted_scopes=f"{CORE_SCOPE} https://api.ebay.com/oauth/api_scope/sell.analytics.readonly",
     )
 
     item = result["selling"]["item-1"]
@@ -600,15 +599,7 @@ async def test_rest_short_cooldown_waits_and_proceeds() -> None:
     resp = _FakeResponse(status=200, json_data={"orders": []})
     session.get = Mock(return_value=_FakeContext(resp))
 
-    client = EbayApiClient(
-        session,
-        environment="production",
-        client_id="test_client",
-        client_secret="test_secret",
-        runame="test_runame",
-        refresh_token="test_refresh",
-        site_id="0",
-    )
+    client = _api_client(session)
     client.async_get_access_token = AsyncMock(return_value="valid_token")
 
     # Record 0.05s short cooldown
@@ -638,15 +629,7 @@ async def test_trading_short_cooldown_waits_and_proceeds() -> None:
     resp.text = AsyncMock(return_value=trading_xml)
     session.post = Mock(return_value=_FakeContext(resp))
 
-    client = EbayApiClient(
-        session,
-        environment="production",
-        client_id="test_client",
-        client_secret="test_secret",
-        runame="test_runame",
-        refresh_token="test_refresh",
-        site_id="0",
-    )
+    client = _api_client(session)
     client.async_get_access_token = AsyncMock(return_value="valid_token")
 
     # Record 0.05s short cooldown
@@ -684,15 +667,7 @@ async def test_bounded_retry_zero_delay() -> None:
 
 def test_rate_limiting_diagnostics_defaults() -> None:
     """RestClientMixin returns non-throttled default diagnostics when idle."""
-    client = EbayApiClient(
-        Mock(),
-        environment="production",
-        client_id="test_client",
-        client_secret="test_secret",
-        runame="test_runame",
-        refresh_token="test_refresh",
-        site_id="0",
-    )
+    client = _api_client(Mock())
     diag = client.get_rate_limiting_diagnostics()
     assert diag == {
         "throttled": False,
@@ -714,16 +689,7 @@ async def test_rest_bounded_retry_500_then_success() -> None:
     session.get = Mock(side_effect=[_FakeContext(resp_500), _FakeContext(resp_200)])
 
     policy = BoundedRetryPolicy(base_delay=0.01, sleep_func=AsyncMock())
-    client = EbayApiClient(
-        session,
-        environment="production",
-        client_id="test_client",
-        client_secret="test_secret",
-        runame="test_runame",
-        refresh_token="test_refresh",
-        site_id="0",
-        retry_policy=policy,
-    )
+    client = _api_client(session, retry_policy=policy)
     client.async_get_access_token = AsyncMock(return_value="valid_token")
 
     data = await client._async_rest_get(
@@ -744,16 +710,7 @@ async def test_rest_bounded_retry_timeout_then_success() -> None:
     session.get = Mock(side_effect=[boom, _FakeContext(resp_200)])
 
     policy = BoundedRetryPolicy(base_delay=0.01, sleep_func=AsyncMock())
-    client = EbayApiClient(
-        session,
-        environment="production",
-        client_id="test_client",
-        client_secret="test_secret",
-        runame="test_runame",
-        refresh_token="test_refresh",
-        site_id="0",
-        retry_policy=policy,
-    )
+    client = _api_client(session, retry_policy=policy)
     client.async_get_access_token = AsyncMock(return_value="valid_token")
 
     data = await client._async_rest_get(
@@ -778,16 +735,7 @@ async def test_rest_bounded_retry_repeated_503_exhausts_and_fails() -> None:
     )
 
     policy = BoundedRetryPolicy(base_delay=0.01, sleep_func=AsyncMock())
-    client = EbayApiClient(
-        session,
-        environment="production",
-        client_id="test_client",
-        client_secret="test_secret",
-        runame="test_runame",
-        refresh_token="test_refresh",
-        site_id="0",
-        retry_policy=policy,
-    )
+    client = _api_client(session, retry_policy=policy)
     client.async_get_access_token = AsyncMock(return_value="valid_token")
 
     with pytest.raises(EbayPartialFailure) as exc_info:
@@ -808,15 +756,7 @@ async def test_rest_401_raises_immediately_without_retrying_in_once() -> None:
     resp_401 = _FakeResponse(status=401, text="Unauthorized")
     session.get = Mock(return_value=_FakeContext(resp_401))
 
-    client = EbayApiClient(
-        session,
-        environment="production",
-        client_id="test_client",
-        client_secret="test_secret",
-        runame="test_runame",
-        refresh_token="test_refresh",
-        site_id="0",
-    )
+    client = _api_client(session)
     client.async_get_access_token = AsyncMock(return_value="expired_token")
 
     with pytest.raises(EbayAuthError):
@@ -835,15 +775,7 @@ async def test_rest_403_permanent_failure_no_retry() -> None:
     resp_403 = _FakeResponse(status=403, json_payload={"error": "forbidden"})
     session.get = Mock(return_value=_FakeContext(resp_403))
 
-    client = EbayApiClient(
-        session,
-        environment="production",
-        client_id="test_client",
-        client_secret="test_secret",
-        runame="test_runame",
-        refresh_token="test_refresh",
-        site_id="0",
-    )
+    client = _api_client(session)
     client.async_get_access_token = AsyncMock(return_value="valid_token")
 
     with pytest.raises(EbayPartialFailure):
@@ -869,16 +801,7 @@ async def test_trading_bounded_retry_502_then_success() -> None:
     session.post = Mock(side_effect=[_FakeContext(resp_502), _FakeContext(resp_200)])
 
     policy = BoundedRetryPolicy(base_delay=0.01, sleep_func=AsyncMock())
-    client = EbayApiClient(
-        session,
-        environment="production",
-        client_id="test_client",
-        client_secret="test_secret",
-        runame="test_runame",
-        refresh_token="test_refresh",
-        site_id="0",
-        retry_policy=policy,
-    )
+    client = _api_client(session, retry_policy=policy)
     client.async_get_access_token = AsyncMock(return_value="valid_token")
 
     root = await client.async_call_trading_api("GetMyeBaySelling", "<xml/>")
@@ -895,16 +818,7 @@ async def test_trading_429_missing_retry_after_records_default_cooldown() -> Non
     session.post = Mock(return_value=_FakeContext(resp_429))
 
     tracker = RateLimitTracker()
-    client = EbayApiClient(
-        session,
-        environment="production",
-        client_id="test_client",
-        client_secret="test_secret",
-        runame="test_runame",
-        refresh_token="test_refresh",
-        site_id="0",
-        rate_limit_tracker=tracker,
-    )
+    client = _api_client(session, rate_limit_tracker=tracker)
     client.async_get_access_token = AsyncMock(return_value="valid_token")
 
     with pytest.raises(EbayApiError, match="HTTP 429"):
@@ -969,15 +883,7 @@ async def test_truncated_pagination_preserves_confirmed_items_and_separates_succ
     from custom_components.ebay.const import SECTION_BUYING
 
     session = Mock()
-    client = EbayApiClient(
-        session,
-        environment="production",
-        client_id="test_client",
-        client_secret="test_secret",
-        runame="test_runame",
-        refresh_token="test_refresh",
-        site_id="0",
-    )
+    client = _api_client(session)
 
     # Cycle 1: Complete fetch with 3 watched items
     full_watched = {
@@ -1070,15 +976,7 @@ async def test_trading_401_refreshes_token_and_succeeds() -> None:
     async def _mock_get_token() -> str:
         return tokens.pop(0) if len(tokens) > 1 else tokens[0]
 
-    client = EbayApiClient(
-        session,
-        environment="production",
-        client_id="test_client",
-        client_secret="test_secret",
-        runame="test_runame",
-        refresh_token="test_refresh",
-        site_id="0",
-    )
+    client = _api_client(session)
     client.async_get_access_token = AsyncMock(side_effect=_mock_get_token)
 
     root = await client.async_call_trading_api("GetMyeBaySelling", "<xml/>")
@@ -1103,15 +1001,7 @@ async def test_trading_401_refresh_fails_bounded_error() -> None:
             raise EbayAuthError("OAuth refresh failed")
         return "expired_token"
 
-    client = EbayApiClient(
-        session,
-        environment="production",
-        client_id="test_client",
-        client_secret="test_secret",
-        runame="test_runame",
-        refresh_token="test_refresh",
-        site_id="0",
-    )
+    client = _api_client(session)
     client.async_get_access_token = AsyncMock(side_effect=_mock_get_token)
 
     with pytest.raises(EbayAuthError, match="OAuth refresh failed"):
@@ -1126,15 +1016,7 @@ async def test_trading_403_fails_immediately_no_refresh_no_retry() -> None:
     resp_403 = _FakeResponse(status=403, text="Forbidden")
     session.post = Mock(return_value=_FakeContext(resp_403))
 
-    client = EbayApiClient(
-        session,
-        environment="production",
-        client_id="test_client",
-        client_secret="test_secret",
-        runame="test_runame",
-        refresh_token="test_refresh",
-        site_id="0",
-    )
+    client = _api_client(session)
     client.async_get_access_token = AsyncMock(return_value="valid_token")
 
     with pytest.raises(EbayApiError) as exc_info:
@@ -1153,15 +1035,7 @@ async def test_trading_400_and_404_fail_immediately() -> None:
     resp_400 = _FakeResponse(status=400, text="Bad Request")
     session.post = Mock(return_value=_FakeContext(resp_400))
 
-    client = EbayApiClient(
-        session,
-        environment="production",
-        client_id="test_client",
-        client_secret="test_secret",
-        runame="test_runame",
-        refresh_token="test_refresh",
-        site_id="0",
-    )
+    client = _api_client(session)
     client.async_get_access_token = AsyncMock(return_value="valid_token")
 
     with pytest.raises(EbayApiError) as exc_400:
@@ -1184,15 +1058,7 @@ async def test_rest_403_fails_immediately_no_refresh_no_retry() -> None:
     resp_403 = _FakeResponse(status=403, json_payload={"error": "forbidden"})
     session.get = Mock(return_value=_FakeContext(resp_403))
 
-    client = EbayApiClient(
-        session,
-        environment="production",
-        client_id="test_client",
-        client_secret="test_secret",
-        runame="test_runame",
-        refresh_token="test_refresh",
-        site_id="0",
-    )
+    client = _api_client(session)
     client.async_get_access_token = AsyncMock(return_value="valid_token")
 
     with pytest.raises(EbayPartialFailure) as exc_info:
@@ -1229,16 +1095,7 @@ async def test_rest_scenario_500_401_200_capped_at_three_attempts() -> None:
         return tokens.pop(0) if len(tokens) > 1 else tokens[0]
 
     policy = BoundedRetryPolicy(base_delay=0.01, sleep_func=AsyncMock())
-    client = EbayApiClient(
-        session,
-        environment="production",
-        client_id="test_client",
-        client_secret="test_secret",
-        runame="test_runame",
-        refresh_token="test_refresh",
-        site_id="0",
-        retry_policy=policy,
-    )
+    client = _api_client(session, retry_policy=policy)
     client.async_get_access_token = AsyncMock(side_effect=_mock_get_token)
 
     data = await client._async_rest_get(
@@ -1266,16 +1123,7 @@ async def test_rest_scenario_500_503_401_no_fourth_attempt() -> None:
     )
 
     policy = BoundedRetryPolicy(base_delay=0.01, sleep_func=AsyncMock())
-    client = EbayApiClient(
-        session,
-        environment="production",
-        client_id="test_client",
-        client_secret="test_secret",
-        runame="test_runame",
-        refresh_token="test_refresh",
-        site_id="0",
-        retry_policy=policy,
-    )
+    client = _api_client(session, retry_policy=policy)
     client.async_get_access_token = AsyncMock(return_value="valid_token")
 
     with pytest.raises(EbayAuthError):
@@ -1296,16 +1144,7 @@ async def test_rest_scenario_budget_expires_before_backoff_no_phantom_retry() ->
 
     # Total timeout 0.1s, base delay 1.0s -> backoff will exceed deadline
     policy = BoundedRetryPolicy(base_delay=1.0, total_timeout=0.1)
-    client = EbayApiClient(
-        session,
-        environment="production",
-        client_id="test_client",
-        client_secret="test_secret",
-        runame="test_runame",
-        refresh_token="test_refresh",
-        site_id="0",
-        retry_policy=policy,
-    )
+    client = _api_client(session, retry_policy=policy)
     client.async_get_access_token = AsyncMock(return_value="valid_token")
 
     with pytest.raises(EbayPartialFailure) as exc_info:
@@ -1330,16 +1169,7 @@ async def test_rest_scenario_cancellation_during_backoff() -> None:
         raise asyncio.CancelledError()
 
     policy = BoundedRetryPolicy(base_delay=0.5, sleep_func=_cancel_sleep)
-    client = EbayApiClient(
-        session,
-        environment="production",
-        client_id="test_client",
-        client_secret="test_secret",
-        runame="test_runame",
-        refresh_token="test_refresh",
-        site_id="0",
-        retry_policy=policy,
-    )
+    client = _api_client(session, retry_policy=policy)
     client.async_get_access_token = AsyncMock(return_value="valid_token")
 
     with pytest.raises(asyncio.CancelledError):
@@ -1356,16 +1186,7 @@ async def test_rest_scenario_budget_exhausted_during_request() -> None:
     """Request timeout when budget is zero raises 504 bounded failure."""
     session = Mock()
     policy = BoundedRetryPolicy(total_timeout=-1.0)
-    client = EbayApiClient(
-        session,
-        environment="production",
-        client_id="test_client",
-        client_secret="test_secret",
-        runame="test_runame",
-        refresh_token="test_refresh",
-        site_id="0",
-        retry_policy=policy,
-    )
+    client = _api_client(session, retry_policy=policy)
 
     with pytest.raises(EbayPartialFailure) as exc_info:
         await client._async_rest_get(
@@ -1396,15 +1217,7 @@ async def test_multiple_concurrent_requests_share_token_refresh() -> None:
 
     refresh_count = 0
 
-    client = EbayApiClient(
-        session,
-        environment="production",
-        client_id="test_client",
-        client_secret="test_secret",
-        runame="test_runame",
-        refresh_token="test_refresh",
-        site_id="0",
-    )
+    client = _api_client(session)
 
     async def _mock_refresh(failed_token: str | None = None) -> str:
         nonlocal refresh_count
@@ -1543,7 +1356,7 @@ async def test_trading_401_valid_by_expiry_forces_refresh_and_replays() -> None:
 
     client._session.post = Mock(side_effect=_mock_post)
 
-    root = await client.async_call_trading_api("GetOrders", "<GetOrdersRequest/>")
+    root = await client.async_call_trading_api("GetUser", "<GetOrdersRequest/>")
     assert root.tag.endswith("GetOrdersResponse")
     assert len(mock_impl.refresh_calls) == 1
     assert mock_impl.refresh_calls[0]["access_token"] == "tok_401"
@@ -1583,7 +1396,7 @@ async def test_trading_auth_ack_failure_forces_refresh_and_replays() -> None:
 
     client._session.post = Mock(side_effect=_mock_post)
 
-    root = await client.async_call_trading_api("GetOrders", "<GetOrdersRequest/>")
+    root = await client.async_call_trading_api("GetUser", "<GetOrdersRequest/>")
     assert root.tag.endswith("GetOrdersResponse")
     assert len(mock_impl.refresh_calls) == 1
     assert mock_impl.refresh_calls[0]["access_token"] == "tok_ack_fail"
@@ -1691,7 +1504,7 @@ async def test_trading_401_reauth_failure_triggers_reauth_and_halts() -> None:
     )
 
     with pytest.raises(EbayAuthError, match="OAuth token refresh failed"):
-        await client.async_call_trading_api("GetOrders", "<GetOrdersRequest/>")
+        await client.async_call_trading_api("GetUser", "<GetOrdersRequest/>")
 
     # Endpoint called only once
     assert client._session.post.call_count == 1
@@ -1720,7 +1533,7 @@ async def test_http_403_never_triggers_refresh_in_rest_or_trading() -> None:
         return_value=_FakeContext(_FakeResponse(status=403, text="Forbidden"))
     )
     with pytest.raises(EbayApiError) as exc_info:
-        await client.async_call_trading_api("GetOrders", "<GetOrdersRequest/>")
+        await client.async_call_trading_api("GetUser", "<GetOrdersRequest/>")
     assert exc_info.value.status == 403
     assert len(mock_impl.refresh_calls) == 0
     assert client._session.post.call_count == 1
@@ -1752,7 +1565,7 @@ async def test_401_on_exhausted_attempt_budget_halts_without_refresh() -> None:
         return_value=_FakeContext(_FakeResponse(status=401, text="Unauthorized"))
     )
     with pytest.raises(EbayAuthError):
-        await client.async_call_trading_api("GetOrders", "<GetOrdersRequest/>")
+        await client.async_call_trading_api("GetUser", "<GetOrdersRequest/>")
     assert len(mock_impl.refresh_calls) == 0
     assert client._session.post.call_count == 1
 
@@ -1777,52 +1590,18 @@ def test_ebay_auth_error_privacy_and_token_attribute() -> None:
 async def test_tracker_lifecycle_first_refresh_failure_cleans_up() -> None:
     """Coordinator first-refresh failure during async_setup_entry releases tracker cleanly."""
     from custom_components.ebay import async_setup_entry
-    from custom_components.ebay.const import (
-        CONF_CLIENT_ID,
-        CONF_CLIENT_SECRET,
-        CONF_ENVIRONMENT,
-        CONF_OAUTH_SCOPES,
-        CONF_REFRESH_TOKEN,
-        CONF_RUNAME,
-        CONF_SITE_ID,
-        DOMAIN,
-    )
+    from custom_components.ebay.const import DOMAIN
     from homeassistant.exceptions import ConfigEntryNotReady
+    from tests.support.lifecycle import (
+        lifecycle_entry,
+        lifecycle_hass,
+        patched_entry_loads,
+    )
 
-    hass = Mock()
-    hass.data = {}
-    entry = Mock()
-    entry.entry_id = "test_entry_fail_1"
-    entry.data = {
-        CONF_CLIENT_ID: "app_id_fail",
-        CONF_CLIENT_SECRET: "secret",
-        CONF_ENVIRONMENT: "production",
-        CONF_RUNAME: "runame",
-        CONF_REFRESH_TOKEN: "refresh",
-        CONF_SITE_ID: "0",
-        CONF_OAUTH_SCOPES: "https://api.ebay.com/oauth/api_scope",
-    }
-    entry.options = {}
+    hass = lifecycle_hass()
+    entry = lifecycle_entry("test_entry_fail_1", "app_id_fail")
 
-    with (
-        patch("homeassistant.helpers.aiohttp_client.async_get_clientsession"),
-        patch(
-            "custom_components.ebay.storage.async_load_repair_streaks",
-            new=AsyncMock(return_value={}),
-        ),
-        patch(
-            "custom_components.ebay.storage.async_load_ending_soon_fired",
-            new=AsyncMock(return_value=set()),
-        ),
-        patch(
-            "custom_components.ebay.storage.async_load_inactive_item_sensors",
-            new=AsyncMock(return_value={}),
-        ),
-        patch(
-            "custom_components.ebay.coordinator.EbayDataUpdateCoordinator.async_config_entry_first_refresh",
-            side_effect=ConfigEntryNotReady("API down"),
-        ),
-    ):
+    with patched_entry_loads(first_refresh_side_effect=ConfigEntryNotReady("API down")):
         with pytest.raises(ConfigEntryNotReady):
             await async_setup_entry(hass, entry)
 
@@ -1834,50 +1613,18 @@ async def test_tracker_lifecycle_first_refresh_failure_cleans_up() -> None:
 async def test_tracker_lifecycle_platform_setup_failure_cleans_up() -> None:
     """Platform forwarding failure during async_setup_entry releases tracker cleanly."""
     from custom_components.ebay import async_setup_entry
-    from custom_components.ebay.const import (
-        CONF_CLIENT_ID,
-        CONF_CLIENT_SECRET,
-        CONF_ENVIRONMENT,
-        CONF_OAUTH_SCOPES,
-        CONF_REFRESH_TOKEN,
-        CONF_RUNAME,
-        CONF_SITE_ID,
-        DOMAIN,
+    from custom_components.ebay.const import DOMAIN
+    from tests.support.lifecycle import (
+        lifecycle_entry,
+        lifecycle_hass,
+        patched_entry_loads,
     )
 
-    hass = Mock()
-    hass.data = {}
-    entry = Mock()
-    entry.entry_id = "test_entry_fail_2"
-    entry.data = {
-        CONF_CLIENT_ID: "app_id_platform_fail",
-        CONF_CLIENT_SECRET: "secret",
-        CONF_ENVIRONMENT: "production",
-        CONF_RUNAME: "runame",
-        CONF_REFRESH_TOKEN: "refresh",
-        CONF_SITE_ID: "0",
-        CONF_OAUTH_SCOPES: "https://api.ebay.com/oauth/api_scope",
-    }
-    entry.options = {}
+    hass = lifecycle_hass()
+    entry = lifecycle_entry("test_entry_fail_2", "app_id_platform_fail")
 
     with (
-        patch("homeassistant.helpers.aiohttp_client.async_get_clientsession"),
-        patch(
-            "custom_components.ebay.storage.async_load_repair_streaks",
-            new=AsyncMock(return_value={}),
-        ),
-        patch(
-            "custom_components.ebay.storage.async_load_ending_soon_fired",
-            new=AsyncMock(return_value=set()),
-        ),
-        patch(
-            "custom_components.ebay.storage.async_load_inactive_item_sensors",
-            new=AsyncMock(return_value={}),
-        ),
-        patch(
-            "custom_components.ebay.coordinator.EbayDataUpdateCoordinator.async_config_entry_first_refresh",
-            new_callable=AsyncMock,
-        ),
+        patched_entry_loads(),
         patch.object(
             hass.config_entries,
             "async_forward_entry_setups",
@@ -1895,62 +1642,21 @@ async def test_tracker_lifecycle_platform_setup_failure_cleans_up() -> None:
 async def test_tracker_lifecycle_two_entries_same_keyset_one_fails_setup() -> None:
     """Entry 1 succeeds while Entry 2 sharing same keyset fails setup; Entry 1 stays active."""
     from custom_components.ebay import async_setup_entry, async_unload_entry
-    from custom_components.ebay.const import (
-        CONF_CLIENT_ID,
-        CONF_CLIENT_SECRET,
-        CONF_ENVIRONMENT,
-        CONF_OAUTH_SCOPES,
-        CONF_REFRESH_TOKEN,
-        CONF_RUNAME,
-        CONF_SITE_ID,
-        DOMAIN,
-    )
+    from custom_components.ebay.const import DOMAIN
     from homeassistant.exceptions import ConfigEntryNotReady
+    from tests.support.lifecycle import (
+        lifecycle_entry,
+        lifecycle_hass,
+        patched_entry_loads,
+        patched_entry_saves,
+    )
 
-    hass = Mock()
-    hass.data = {}
-    hass.config_entries.async_forward_entry_setups = AsyncMock(return_value=True)
-    hass.config_entries.async_unload_platforms = AsyncMock(return_value=True)
-
-    entry1 = Mock()
-    entry1.entry_id = "entry_1_shared"
-    entry1.data = {
-        CONF_CLIENT_ID: "shared_keyset_app",
-        CONF_CLIENT_SECRET: "secret",
-        CONF_ENVIRONMENT: "production",
-        CONF_RUNAME: "runame",
-        CONF_REFRESH_TOKEN: "refresh",
-        CONF_SITE_ID: "0",
-        CONF_OAUTH_SCOPES: "https://api.ebay.com/oauth/api_scope",
-    }
-    entry1.options = {}
-    entry1.add_update_listener = Mock()
-    entry1.async_on_unload = Mock()
-
-    entry2 = Mock()
-    entry2.entry_id = "entry_2_shared"
+    hass = lifecycle_hass(forward_platforms=True)
+    entry1 = lifecycle_entry("entry_1_shared", "shared_keyset_app", listeners=True)
+    entry2 = lifecycle_entry("entry_2_shared", "shared_keyset_app")
     entry2.data = dict(entry1.data)
-    entry2.options = {}
 
-    with (
-        patch("homeassistant.helpers.aiohttp_client.async_get_clientsession"),
-        patch(
-            "custom_components.ebay.storage.async_load_repair_streaks",
-            new=AsyncMock(return_value={}),
-        ),
-        patch(
-            "custom_components.ebay.storage.async_load_ending_soon_fired",
-            new=AsyncMock(return_value=set()),
-        ),
-        patch(
-            "custom_components.ebay.storage.async_load_inactive_item_sensors",
-            new=AsyncMock(return_value={}),
-        ),
-        patch(
-            "custom_components.ebay.coordinator.EbayDataUpdateCoordinator.async_config_entry_first_refresh",
-            new_callable=AsyncMock,
-        ),
-    ):
+    with patched_entry_loads():
         res1 = await async_setup_entry(hass, entry1)
         assert res1 is True
 
@@ -1960,24 +1666,8 @@ async def test_tracker_lifecycle_two_entries_same_keyset_one_fails_setup() -> No
     assert "entry_1_shared" in trackers[key]["entries"]
 
     # Now Entry 2 attempts setup and fails during first_refresh
-    with (
-        patch("homeassistant.helpers.aiohttp_client.async_get_clientsession"),
-        patch(
-            "custom_components.ebay.storage.async_load_repair_streaks",
-            new=AsyncMock(return_value={}),
-        ),
-        patch(
-            "custom_components.ebay.storage.async_load_ending_soon_fired",
-            new=AsyncMock(return_value=set()),
-        ),
-        patch(
-            "custom_components.ebay.storage.async_load_inactive_item_sensors",
-            new=AsyncMock(return_value={}),
-        ),
-        patch(
-            "custom_components.ebay.coordinator.EbayDataUpdateCoordinator.async_config_entry_first_refresh",
-            side_effect=ConfigEntryNotReady("Rate limit"),
-        ),
+    with patched_entry_loads(
+        first_refresh_side_effect=ConfigEntryNotReady("Rate limit")
     ):
         with pytest.raises(ConfigEntryNotReady):
             await async_setup_entry(hass, entry2)
@@ -1988,20 +1678,7 @@ async def test_tracker_lifecycle_two_entries_same_keyset_one_fails_setup() -> No
     assert trackers[key]["entries"] == {"entry_1_shared"}
 
     # Unload entry1
-    with (
-        patch(
-            "custom_components.ebay.storage.async_save_repair_streaks",
-            new=AsyncMock(),
-        ),
-        patch(
-            "custom_components.ebay.storage.async_save_ending_soon_fired",
-            new=AsyncMock(),
-        ),
-        patch(
-            "custom_components.ebay.storage.async_save_inactive_item_sensors",
-            new=AsyncMock(),
-        ),
-    ):
+    with patched_entry_saves():
         unload_res = await async_unload_entry(hass, entry1)
     assert unload_res is True
     assert len(trackers) == 0
@@ -2011,57 +1688,19 @@ async def test_tracker_lifecycle_two_entries_same_keyset_one_fails_setup() -> No
 async def test_tracker_lifecycle_repeated_reloads_no_leaks() -> None:
     """Repeated reload cycles for a config entry preserve exactly 1 tracker ref count."""
     from custom_components.ebay import async_setup_entry, async_unload_entry
-    from custom_components.ebay.const import (
-        CONF_CLIENT_ID,
-        CONF_CLIENT_SECRET,
-        CONF_ENVIRONMENT,
-        CONF_OAUTH_SCOPES,
-        CONF_REFRESH_TOKEN,
-        CONF_RUNAME,
-        CONF_SITE_ID,
-        DOMAIN,
+    from custom_components.ebay.const import DOMAIN
+    from tests.support.lifecycle import (
+        lifecycle_entry,
+        lifecycle_hass,
+        patched_entry_loads,
+        patched_entry_saves,
     )
 
-    hass = Mock()
-    hass.data = {}
-    hass.config_entries.async_forward_entry_setups = AsyncMock(return_value=True)
-    hass.config_entries.async_unload_platforms = AsyncMock(return_value=True)
-
-    entry = Mock()
-    entry.entry_id = "entry_reload_test"
-    entry.data = {
-        CONF_CLIENT_ID: "reload_keyset_app",
-        CONF_CLIENT_SECRET: "secret",
-        CONF_ENVIRONMENT: "production",
-        CONF_RUNAME: "runame",
-        CONF_REFRESH_TOKEN: "refresh",
-        CONF_SITE_ID: "0",
-        CONF_OAUTH_SCOPES: "https://api.ebay.com/oauth/api_scope",
-    }
-    entry.options = {}
-    entry.add_update_listener = Mock()
-    entry.async_on_unload = Mock()
+    hass = lifecycle_hass(forward_platforms=True)
+    entry = lifecycle_entry("entry_reload_test", "reload_keyset_app", listeners=True)
 
     for _ in range(5):
-        with (
-            patch("homeassistant.helpers.aiohttp_client.async_get_clientsession"),
-            patch(
-                "custom_components.ebay.storage.async_load_repair_streaks",
-                new=AsyncMock(return_value={}),
-            ),
-            patch(
-                "custom_components.ebay.storage.async_load_ending_soon_fired",
-                new=AsyncMock(return_value=set()),
-            ),
-            patch(
-                "custom_components.ebay.storage.async_load_inactive_item_sensors",
-                new=AsyncMock(return_value={}),
-            ),
-            patch(
-                "custom_components.ebay.coordinator.EbayDataUpdateCoordinator.async_config_entry_first_refresh",
-                new_callable=AsyncMock,
-            ),
-        ):
+        with patched_entry_loads():
             assert await async_setup_entry(hass, entry) is True
 
         trackers = hass.data[DOMAIN]["rate_limit_trackers"]
@@ -2069,19 +1708,6 @@ async def test_tracker_lifecycle_repeated_reloads_no_leaks() -> None:
         assert trackers[key]["ref_count"] == 1
         assert trackers[key]["entries"] == {"entry_reload_test"}
 
-        with (
-            patch(
-                "custom_components.ebay.storage.async_save_repair_streaks",
-                new=AsyncMock(),
-            ),
-            patch(
-                "custom_components.ebay.storage.async_save_ending_soon_fired",
-                new=AsyncMock(),
-            ),
-            patch(
-                "custom_components.ebay.storage.async_save_inactive_item_sensors",
-                new=AsyncMock(),
-            ),
-        ):
+        with patched_entry_saves():
             assert await async_unload_entry(hass, entry) is True
         assert len(trackers) == 0

@@ -21,10 +21,15 @@ from custom_components.ebay.clients.scopes import (
     missing_scopes_for_options,
     parse_scope_set,
     resolve_granted_scopes,
+    scopes_for_config_authorization,
     scopes_for_options,
 )
 from custom_components.ebay.const import (
+    AUTH_MODE_LEGACY,
     CONF_ACCOUNT_PRIVILEGES_ENABLED,
+    CONF_AUTH_MODE,
+    CONF_BROWSE_ENRICHMENT_ENABLED,
+    DEFAULT_OPTIONS,
     CONF_ANALYTICS_ENABLED,
     CONF_FEEDBACK_ENABLED,
     CONF_FINANCES_ENABLED,
@@ -434,3 +439,24 @@ def test_account_privileges_fetch_when_enabled() -> None:
     assert payload["summary"]["listing_amount_used"] == 900.0
     assert payload["summary"]["listing_amount_currency"] == "USD"
     assert payload["summary"]["listing_quantity_used"] == 180
+
+
+def test_scopes_for_config_authorization_matches_legacy_flow_helper() -> None:
+    """Config-flow scope resolution uses the shared authorization helper."""
+    requested = scopes_for_config_authorization(
+        is_reauth=False,
+        flow_data={
+            CONF_AUTH_MODE: AUTH_MODE_LEGACY,
+            CONF_BROWSE_ENRICHMENT_ENABLED: True,
+        },
+        default_options=DEFAULT_OPTIONS,
+    )
+    assert CORE_SCOPE in requested.split()
+    assert scopes_for_config_authorization(
+        is_reauth=False,
+        flow_data={CONF_AUTH_MODE: AUTH_MODE_LEGACY},
+        default_options=DEFAULT_OPTIONS,
+    ) == scopes_for_options(
+        {**DEFAULT_OPTIONS, CONF_AUTH_MODE: AUTH_MODE_LEGACY},
+        auth_mode=AUTH_MODE_LEGACY,
+    )

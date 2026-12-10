@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 
@@ -11,7 +11,7 @@ from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 from homeassistant.setup import async_setup_component
-from pytest_homeassistant_custom_component.common import (
+from pytest_homeassistant.common import (
     MockConfigEntry,
     MockEntityPlatform,
 )
@@ -47,7 +47,7 @@ def _options() -> dict[str, Any]:
 
 
 def _payload(**overrides: Any) -> dict[str, Any]:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     payload: dict[str, Any] = {
         "selling": {},
         "watched": {},
@@ -119,7 +119,7 @@ async def test_health_entities_remain_available_across_failed_refresh(
     coordinator = EbayDataUpdateCoordinator(hass, entry, api, _options())
     coordinator.update_interval = None
     coordinator.data = first_payload
-    coordinator.last_attempt_at = datetime.now(timezone.utc)
+    coordinator.last_attempt_at = datetime.now(UTC)
     coordinator.last_refresh_result = REFRESH_RESULT_SUCCESS
     coordinator.last_refresh_duration_seconds = 0.1
     entry.runtime_data = coordinator

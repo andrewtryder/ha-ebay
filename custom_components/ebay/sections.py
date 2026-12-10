@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from .clients.scopes import (
@@ -82,7 +83,11 @@ SECTION_SPECS: dict[str, SectionSpec] = {
         retry_minutes=None,
         marketplace_capability=None,
         fetcher_name="_fetch_buying_pages",
-        partial_failure_categories=("buying_truncated",),
+        partial_failure_categories=(
+            "buying_truncated",
+            "buying_missing_scope",
+            "buying_trading_unavailable",
+        ),
         truncation_collections=("watched", "bidding"),
     ),
     SECTION_SELLING: SectionSpec(
@@ -95,6 +100,8 @@ SECTION_SPECS: dict[str, SectionSpec] = {
         fetcher_name="_fetch_selling_pages",
         partial_failure_categories=(
             "selling_truncated",
+            "selling_missing_scope",
+            "selling_trading_unavailable",
             "sold_unsold_truncated",
             "sold_unsold_classification",
             "seller_list_views_truncated",
@@ -278,7 +285,39 @@ def enabled_sections_for_options(options: Mapping[str, Any]) -> set[str]:
     return sections
 
 
-def section_marketplace_capability(section: str) -> str | None:
-    """Return the marketplace capability gate for a section, if any."""
-    spec = SECTION_SPECS.get(section)
-    return None if spec is None else spec.marketplace_capability
+def parse_section_timestamp(value: Any) -> datetime | None:
+    """Parse a section timestamp from a datetime or ISO string."""
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, str):
+        try:
+            return datetime.fromisoformat(value)
+        except ValueError:
+            return None
+    return None
+
+
+def section_timestamps(data: Mapping[str, Any], *keys: str) -> dict[str, datetime]:
+    """Merge section timestamp maps; earlier keys take precedence."""
+    result: dict[str, datetime] = {}
+    for key in keys:
+        raw = data.get(key) or {}
+        if not isinstance(raw, dict):
+            continue
+        for section, value in raw.items():
+            if section in result:
+                continue
+            parsed = parse_section_timestamp(value)
+            if parsed is not None:
+                result[section] = parsed
+    return result
+
+
+def section_has_missing_scope(partial_failures: set[str], section: str) -> bool:
+    """Return whether the section's last failure was a missing-scope condition."""
+    for category in MISSING_SCOPE_PARTIAL_FAILURES:
+        if category not in partial_failures:
+            continue
+        if PARTIAL_FAILURE_SECTION.get(category) == section:
+            return True
+    return False

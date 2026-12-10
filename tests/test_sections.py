@@ -20,6 +20,8 @@ from custom_components.ebay.const import (
     section_interval_minutes,
     section_retry_minutes,
 )
+from datetime import datetime, UTC
+
 from custom_components.ebay.sections import (
     ALL_SECTIONS,
     MESSAGES_POLL_MULTIPLIER,
@@ -31,6 +33,9 @@ from custom_components.ebay.sections import (
     TRUNCATION_COLLECTION_SECTION,
     enabled_sections_for_options,
     module_scopes,
+    parse_section_timestamp,
+    section_has_missing_scope,
+    section_timestamps,
 )
 
 
@@ -139,3 +144,25 @@ def test_partial_failure_and_truncation_maps_derived_from_specs() -> None:
     assert TRUNCATION_COLLECTION_SECTION["orders"] == "fulfillment"
     assert "finances_missing_scope" in MISSING_SCOPE_PARTIAL_FAILURES
     assert "analytics_views" not in MISSING_SCOPE_PARTIAL_FAILURES
+
+
+def test_parse_section_timestamp_and_merge() -> None:
+    when = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
+    assert parse_section_timestamp(when) == when
+    assert parse_section_timestamp("2026-01-02T03:04:05+00:00") == when
+    assert parse_section_timestamp("not-a-date") is None
+    merged = section_timestamps(
+        {
+            "section_last_success": {"buying": when},
+            "section_last_fetched": {"selling": "2026-06-01T00:00:00+00:00"},
+        },
+        "section_last_success",
+        "section_last_fetched",
+    )
+    assert merged["buying"] == when
+    assert merged["selling"].year == 2026
+
+
+def test_section_has_missing_scope() -> None:
+    assert section_has_missing_scope({"finances_missing_scope"}, "finances")
+    assert not section_has_missing_scope({"buying_truncated"}, "buying")

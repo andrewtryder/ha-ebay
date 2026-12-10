@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import xml.etree.ElementTree as ET
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -15,6 +15,7 @@ from custom_components.ebay.api import EbayApiClient
 from custom_components.ebay.clients.errors import (
     EbayApiError,
     EbayAuthError,
+    EbayParseError,
     EbayPartialFailure,
     build_api_failure,
     classify_rest_status,
@@ -95,7 +96,7 @@ def _client(
         site_id="0",
     )
     client._access_token = "token"
-    client._access_token_expires_at = datetime.now(timezone.utc) + timedelta(hours=1)
+    client._access_token_expires_at = datetime.now(UTC) + timedelta(hours=1)
     return client
 
 
@@ -265,7 +266,7 @@ def test_rest_accept_language_header_for_locale_site() -> None:
 
 
 def test_fetch_orders_and_disputes() -> None:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     ship_by = (now + timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
     client = _client(
         [
@@ -309,9 +310,38 @@ def test_fetch_orders_and_disputes() -> None:
     orders, truncated = asyncio.run(client.async_fetch_orders())
     assert truncated is False
     assert orders["awaiting_shipment"] == 1
+    assert orders["by_id"]["o1"]["item_id"] == "1"
     disputes, d_truncated = asyncio.run(client.async_fetch_payment_disputes())
     assert d_truncated is False
     assert disputes["open_count"] == 1
+
+
+def test_fetch_orders_malformed_page_does_not_return_zero_counts() -> None:
+    """A junk order collection fails closed instead of publishing an empty summary."""
+    client = _client([_Response(json_payload={"orders": "not-a-list", "total": 3})])
+    with pytest.raises(EbayParseError):
+        asyncio.run(client.async_fetch_orders())
+
+    nested = _client(
+        [
+            _Response(
+                json_payload={
+                    "orders": {
+                        "orderId": "nested-1",
+                        "orderPaymentStatus": "PAID",
+                        "orderFulfillmentStatus": "NOT_STARTED",
+                        "lineItems": {"legacyItemId": "42", "title": "Nested line"},
+                    },
+                    "total": 1,
+                }
+            ),
+            _Response(json_payload={"orders": [], "total": 0}),
+        ]
+    )
+    orders, truncated = asyncio.run(nested.async_fetch_orders())
+    assert truncated is False
+    assert orders["awaiting_shipment"] == 1
+    assert orders["by_id"]["nested-1"]["listing_ids"] == ["42"]
 
 
 def test_fetch_standards_feedback_messages() -> None:
@@ -742,11 +772,10 @@ def test_merge_partial_failure_details_keeps_active_newest() -> None:
     assert merged[0]["errors"][0]["error_id"] == 2
 
 
-def test_build_and_merge_partial_failure_detail_helpers() -> None:
+def test_failure_serialization_and_merge_helpers() -> None:
     from custom_components.ebay.clients.errors import (
         _error_text_blob,
         _is_unsupported_error,
-        build_partial_failure_detail,
         merge_partial_failure_details,
     )
     from custom_components.ebay.models import ApiFailure
@@ -776,16 +805,8 @@ def test_build_and_merge_partial_failure_detail_helpers() -> None:
         classification="transient",
         mapped_category="orders",
     )
-    assert build_partial_failure_detail(failure=failure)["operation"] == "op"
-    detail = build_partial_failure_detail(
-        mapped_category="orders",
-        request_category="orders",
-        http_status=500,
-        source="rest",
-        reason="timeout",
-    )
-    assert detail["source"] == "rest"
-    assert detail["reason"] == "timeout"
+    assert failure.to_dict()["operation"] == "op"
+    assert failure.to_dict()["mapped_category"] == "orders"
 
     merged = merge_partial_failure_details(
         previous=["skip", {"mapped_category": "orders", "http_status": 500}],
@@ -812,7 +833,7 @@ def test_build_and_merge_partial_failure_detail_helpers() -> None:
     assert parse_ebay_time(None) is None
     assert parse_ebay_time("bad") is None
     assert seconds_until(None) is None
-    assert _parse_optional_datetime(datetime.now(timezone.utc)) is not None
+    assert _parse_optional_datetime(datetime.now(UTC)) is not None
     assert _parse_optional_datetime("bad") is None
     assert _parse_optional_datetime(12) is None
 
@@ -1038,6 +1059,12 @@ def test_fetch_finances_summary_and_last_payout() -> None:
     assert "/sell/finances/v1/seller_funds_summary" in capture[0]["args"][0]
     assert "/sell/finances/v1/payout" in capture[1]["args"][0]
     assert capture[1]["kwargs"].get("params", {}).get("limit") == "1"
+    assert [item["kwargs"]["params"]["filter"] for item in capture[2:5]] == [
+        "payoutStatus:{RETRYABLE_FAILED}",
+        "payoutStatus:{TERMINAL_FAILED}",
+        "payoutStatus:{REVERSED}",
+    ]
+    assert finances["last_failed_payout_date"] == "2026-07-09T00:00:00+00:00"
     assert any("/transaction_summary" in item["args"][0] for item in capture)
     assert any("/payout_summary" in item["args"][0] for item in capture)
 

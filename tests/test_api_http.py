@@ -6,7 +6,7 @@ import asyncio
 import json
 import logging
 import xml.etree.ElementTree as ET
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 from zoneinfo import ZoneInfo
@@ -60,7 +60,7 @@ def _client(session: Any) -> EbayApiClient:
         site_id="0",
     )
     client._access_token = "token"
-    client._access_token_expires_at = datetime.now(timezone.utc) + timedelta(hours=1)
+    client._access_token_expires_at = datetime.now(UTC) + timedelta(hours=1)
     return client
 
 
@@ -268,6 +268,15 @@ def test_optional_failure_debug_log_includes_safe_exception_context(
 
     assert "Optional GetBestOffers failed error=EbayApiError" in caplog.text
     assert "Ack='Failure'" not in caplog.text
+
+
+def test_trading_api_rejects_calls_outside_the_read_allowlist() -> None:
+    session = Mock()
+    client = _client(session)
+    for call_name in ("PlaceOffer", "AddItem", "ReviseItem", "GetOrders", "EndItem"):
+        with pytest.raises(EbayApiError, match="allowlisted read"):
+            asyncio.run(client.async_call_trading_api(call_name, "<xml/>"))
+    session.post.assert_not_called()
 
 
 def test_trading_api_ack_warning_extracts_sanitized_warnings() -> None:
@@ -605,7 +614,7 @@ def test_analytics_http_401_then_successful_retry() -> None:
 
 def test_analytics_date_range_uses_pacific_calendar_days() -> None:
     # 2024-01-02 05:00 UTC is still 2024-01-01 in America/Los_Angeles.
-    now = datetime(2024, 1, 2, 5, 0, tzinfo=timezone.utc)
+    now = datetime(2024, 1, 2, 5, 0, tzinfo=UTC)
     assert analytics_date_range_filter(now=now) == "date_range:[20231202..20240101]"
 
     pacific = ZoneInfo("America/Los_Angeles")
@@ -620,7 +629,7 @@ def test_analytics_request_filter_uses_pacific_date_range() -> None:
     session.get.return_value = _Context(
         _Response(status=200, json_payload={"records": []})
     )
-    now = datetime(2024, 1, 2, 5, 0, tzinfo=timezone.utc)
+    now = datetime(2024, 1, 2, 5, 0, tzinfo=UTC)
     with patch(
         "custom_components.ebay.clients.rest_apis.analytics_date_range_filter",
         return_value=analytics_date_range_filter(now=now),

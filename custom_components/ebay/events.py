@@ -6,7 +6,7 @@ Distinct from the Home Assistant event platform module (event.py).
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from decimal import Decimal
 from typing import Any
 
@@ -64,6 +64,25 @@ def _collection_truncated(
     return False
 
 
+def _provider_transitioned(
+    previous: dict[str, Any], current: dict[str, Any], key: str
+) -> bool:
+    """Return True when a collection switched API providers between snapshots."""
+    prev_map = previous.get("section_providers") or {}
+    curr_map = current.get("section_providers") or {}
+    if not isinstance(prev_map, dict) or not isinstance(curr_map, dict):
+        return False
+    prev_provider = prev_map.get(key)
+    curr_provider = curr_map.get(key)
+    return bool(
+        prev_provider
+        and curr_provider
+        and isinstance(prev_provider, str)
+        and isinstance(curr_provider, str)
+        and prev_provider != curr_provider
+    )
+
+
 def _was_running(item: dict[str, Any]) -> bool:
     """Return whether an item had positive time remaining."""
     seconds_left = item.get("seconds_left")
@@ -89,7 +108,7 @@ def _with_current_seconds_left(item: dict[str, Any], now: datetime) -> dict[str,
 
 def _seconds_until(end_time: datetime, now: datetime) -> int:
     """Return whole seconds from now until end_time."""
-    return max(0, int((end_time - now.astimezone(timezone.utc)).total_seconds()))
+    return max(0, int((end_time - now.astimezone(UTC)).total_seconds()))
 
 
 class EbayEventMixin:
@@ -191,7 +210,7 @@ class EbayEventMixin:
             "seconds_left": item.get("seconds_left"),
             "url": item.get("url"),
             "image": item.get("image"),
-            "detected_at": datetime.now(timezone.utc).isoformat(),
+            "detected_at": datetime.now(UTC).isoformat(),
             **{
                 key: value
                 for key, value in {
@@ -233,6 +252,14 @@ class EbayEventMixin:
             or buying_partial
             or "bidding" in partial_failures
         )
+        selling_transition = _provider_transitioned(previous, current, "selling")
+        sold_unsold_transition = _provider_transitioned(
+            previous, current, "sold_unsold"
+        )
+        watched_transition = _provider_transitioned(previous, current, "watched")
+        bidding_transition = _provider_transitioned(previous, current, "bidding")
+        offers_transition = _provider_transitioned(previous, current, "active_offers")
+
         self._detect_selling_events(
             previous["selling"],
             current["selling"],
@@ -244,18 +271,23 @@ class EbayEventMixin:
             classification_incomplete=_collection_truncated(
                 previous, current, "sold_unsold"
             )
-            or "sold_unsold_classification" in partial_failures,
-            suppress_incomplete=selling_partial,
+            or "sold_unsold_classification" in partial_failures
+            or sold_unsold_transition,
+            suppress_incomplete=selling_partial or selling_transition,
+            suppress_offer_increases=offers_transition,
+            suppress_metric_changes=selling_transition,
         )
         self._detect_watching_events(
             previous["watched"],
             current["watched"],
-            suppress_incomplete=watched_partial,
+            suppress_incomplete=watched_partial or watched_transition,
+            suppress_metric_changes=watched_transition,
         )
         self._detect_bidding_events(
             previous["bidding"],
             current["bidding"],
-            suppress_incomplete=bidding_partial,
+            suppress_incomplete=bidding_partial or bidding_transition,
+            suppress_status_flip=bidding_transition,
         )
         self._detect_seller_ops_events(
             previous.get("seller_ops") or {},
@@ -278,6 +310,8 @@ class EbayEventMixin:
         classification_incomplete: bool = False,
         suppress_incomplete: bool = False,
         suppress_disappearance: bool | None = None,
+        suppress_offer_increases: bool = False,
+        suppress_metric_changes: bool = False,
     ) -> None:
         if suppress_disappearance is None:
             suppress_disappearance = suppress_incomplete
@@ -291,10 +325,15 @@ class EbayEventMixin:
                 if not suppress_incomplete:
                     self._emit("selling", "selling_item_added", item)
                 continue
+            if suppress_metric_changes:
+                continue
             self._emit_if_increased(
                 "selling", "bid_count_increased", old, item, "bid_count"
             )
-            self._emit_if_increased("selling", "offer_received", old, item, "offers")
+            if not suppress_offer_increases:
+                self._emit_if_increased(
+                    "selling", "offer_received", old, item, "offers"
+                )
             self._emit_if_increased(
                 "selling", "question_received", old, item, "questions"
             )
@@ -338,6 +377,7 @@ class EbayEventMixin:
         *,
         suppress_incomplete: bool = False,
         suppress_disappearance: bool | None = None,
+        suppress_metric_changes: bool = False,
     ) -> None:
         if suppress_disappearance is None:
             suppress_disappearance = suppress_incomplete
@@ -346,6 +386,9 @@ class EbayEventMixin:
             if not old:
                 if not suppress_incomplete:
                     self._emit("watching", "watched_item_added", item)
+                self._normalize_price_drop_active_for_item(item)
+                continue
+            if suppress_metric_changes:
                 self._normalize_price_drop_active_for_item(item)
                 continue
             self._detect_watched_price_events(
@@ -370,6 +413,7 @@ class EbayEventMixin:
         *,
         suppress_incomplete: bool = False,
         suppress_disappearance: bool | None = None,
+        suppress_status_flip: bool = False,
     ) -> None:
         if suppress_disappearance is None:
             suppress_disappearance = suppress_incomplete
@@ -379,10 +423,15 @@ class EbayEventMixin:
                 if not suppress_incomplete:
                     self._emit("bidding", "bid_item_added", item)
                 continue
-            if old.get("winning") is True and item.get("winning") is False:
-                self._emit("bidding", "outbid", item, old_value=True, new_value=False)
-            if old.get("winning") is False and item.get("winning") is True:
-                self._emit("bidding", "winning", item, old_value=False, new_value=True)
+            if not suppress_status_flip:
+                if old.get("winning") is True and item.get("winning") is False:
+                    self._emit(
+                        "bidding", "outbid", item, old_value=True, new_value=False
+                    )
+                if old.get("winning") is False and item.get("winning") is True:
+                    self._emit(
+                        "bidding", "winning", item, old_value=False, new_value=True
+                    )
             if _was_running(old) and item.get("seconds_left") == 0:
                 self._emit("bidding", "bid_item_ended", item)
         if suppress_disappearance:

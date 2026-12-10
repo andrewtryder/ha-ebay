@@ -13,6 +13,8 @@ import aiohttp
 from ..const import COMPATIBILITY_LEVEL
 from ..parsers.payload import _dict_by_item_id
 from ..parsers.trading_builders import (
+    BEST_OFFERS_CALL_NAME,
+    GET_USER_CALL_NAME,
     READ_ONLY_CALL_NAME,
     SELLER_LIST_CALL_NAME,
     SELLING_CALL_NAME,
@@ -29,15 +31,19 @@ from ..parsers.trading_items import (
 )
 from ..parsers.xml import (
     MAX_PAGES,
-    _auth_like_error,
     _duration_ms,
     _page_number_from_xml,
-    _rate_limit_error,
     _reported_total_pages,
     _text,
+    classify_trading_xml_error,
     extract_trading_warnings,
 )
-from .errors import EbayApiError, EbayAuthError, EbayParseError
+from .errors import (
+    EbayApiError,
+    EbayAuthError,
+    EbayParseError,
+    EbayTradingOperationUnavailableError,
+)
 from .resilience import (
     BoundedRetryPolicy,
     EndpointFamily,
@@ -46,6 +52,25 @@ from .resilience import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+TRADING_READ_ONLY_CALLS = frozenset(
+    {
+        READ_ONLY_CALL_NAME,
+        SELLING_CALL_NAME,
+        SELLER_LIST_CALL_NAME,
+        BEST_OFFERS_CALL_NAME,
+        GET_USER_CALL_NAME,
+    }
+)
+
+
+def ensure_read_only_trading_call(call_name: str) -> None:
+    """Reject Trading calls that are not explicit read operations."""
+    if call_name not in TRADING_READ_ONLY_CALLS:
+        raise EbayApiError(
+            f"eBay Trading API call {call_name} is not an allowlisted read operation",
+            status=403,
+        )
 
 
 class TradingClientMixin:
@@ -65,6 +90,12 @@ class TradingClientMixin:
 
     async def async_call_trading_api(self, call_name: str, xml_body: str) -> ET.Element:
         """Call a read-only Trading API operation with bounded retries and token refresh."""
+        ensure_read_only_trading_call(call_name)
+        if getattr(self, "_allow_trading_xml", True) is False:
+            raise EbayApiError(
+                f"eBay Trading API call {call_name} blocked by zero-XML runtime policy",
+                status=403,
+            )
         policy = getattr(self, "retry_policy", None) or BoundedRetryPolicy()
         max_attempts = policy.max_retries + 1
         deadline = time.monotonic() + policy.total_timeout
@@ -113,7 +144,7 @@ class TradingClientMixin:
                         await policy.async_wait(delay)
                         continue
                 raise
-            except (asyncio.CancelledError, EbayParseError):
+            except asyncio.CancelledError, EbayParseError:
                 raise
             except Exception as exc:
                 if policy.is_transient_exception(exc):
@@ -139,6 +170,12 @@ class TradingClientMixin:
         self, call_name: str, xml_body: str, deadline: float | None = None
     ) -> ET.Element:
         """Call a Trading API operation once."""
+        ensure_read_only_trading_call(call_name)
+        if getattr(self, "_allow_trading_xml", True) is False:
+            raise EbayApiError(
+                f"eBay Trading API call {call_name} blocked by zero-XML runtime policy",
+                status=403,
+            )
         client_id = getattr(self, "client_id", None)
         tracker = self.rate_limit_tracker
         cooldown = tracker.cooldown_remaining(EndpointFamily.TRADING, client_id)
@@ -172,6 +209,14 @@ class TradingClientMixin:
             "X-EBAY-API-SITEID": self.site_id,
             "X-EBAY-API-IAF-TOKEN": access_token,
         }
+
+        if callable(getattr(tracker, "try_consume_budget", None)):
+            allowed, reason = tracker.try_consume_budget("trading", client_id)
+            if not allowed:
+                raise EbayApiError(
+                    f"eBay Trading API local {reason} for {call_name}",
+                    status=429,
+                )
 
         try:
             async with self._session.post(
@@ -216,6 +261,28 @@ class TradingClientMixin:
                         f"eBay Trading API failed with HTTP {response.status}",
                         status=429,
                     )
+                if response.status == 410:
+                    cache = getattr(self, "capability_cache", None)
+                    if cache is not None:
+                        cache.mark_denied(
+                            f"trading:{call_name}",
+                            "operation_decommissioned",
+                            environment=getattr(self, "environment", ""),
+                            site_id=self.site_id,
+                        )
+                    _LOGGER.debug(
+                        "Trading API operation decommissioned call=%s page=%s status=410 duration_ms=%.1f",
+                        call_name,
+                        page,
+                        _duration_ms(start),
+                    )
+                    raise EbayTradingOperationUnavailableError(
+                        f"eBay Trading API operation {call_name} is decommissioned (HTTP 410)",
+                        status=410,
+                        call_name=call_name,
+                        permanent=True,
+                        reason="operation_decommissioned",
+                    )
                 if response.status >= 400:
                     _LOGGER.debug(
                         "Trading API call failed call=%s page=%s status=%s duration_ms=%.1f",
@@ -229,7 +296,7 @@ class TradingClientMixin:
                         status=response.status,
                     )
                 body = await response.text()
-        except (EbayAuthError, EbayApiError, asyncio.CancelledError):
+        except EbayAuthError, EbayApiError, asyncio.CancelledError:
             raise
         except Exception as exc:
             policy = getattr(self, "retry_policy", None) or BoundedRetryPolicy()
@@ -259,16 +326,51 @@ class TradingClientMixin:
                 ack,
                 _duration_ms(start),
             )
-            if _rate_limit_error(root):
+            err_kind = classify_trading_xml_error(root)
+            if err_kind == "rate_limit":
                 tracker.record_throttled(EndpointFamily.TRADING, 60.0, client_id)
                 raise EbayApiError(
                     f"eBay Trading API returned Ack={ack!r} (rate limited)",
                     status=429,
                 )
-            if _auth_like_error(root):
+            if err_kind == "auth":
                 raise EbayAuthError(
                     f"eBay Trading API returned Ack={ack!r}",
                     failed_token=access_token,
+                )
+            if err_kind == "malformed_request":
+                raise EbayApiError(
+                    f"eBay Trading API malformed request for {call_name} (Ack={ack!r})",
+                    status=400,
+                )
+            if err_kind == "decommissioned":
+                cache = getattr(self, "capability_cache", None)
+                if cache is not None:
+                    cache.mark_denied(
+                        f"trading:{call_name}",
+                        "operation_decommissioned",
+                        environment=getattr(self, "environment", ""),
+                        site_id=self.site_id,
+                    )
+                raise EbayTradingOperationUnavailableError(
+                    f"eBay Trading API operation {call_name} is unavailable or decommissioned",
+                    status=410,
+                    call_name=call_name,
+                    permanent=True,
+                    reason="operation_decommissioned",
+                )
+            if err_kind == "unsupported_operation":
+                raise EbayTradingOperationUnavailableError(
+                    f"eBay Trading API operation {call_name} reported unsupported (Ack={ack!r})",
+                    status=400,
+                    call_name=call_name,
+                    permanent=False,
+                    reason="unsupported_operation",
+                )
+            if err_kind == "transient":
+                raise EbayApiError(
+                    f"eBay Trading API transient error for {call_name} (Ack={ack!r})",
+                    status=503,
                 )
             raise EbayApiError(f"eBay Trading API returned Ack={ack!r}")
         if ack == "Warning":

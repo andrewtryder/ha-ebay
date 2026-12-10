@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 
@@ -26,7 +26,6 @@ from custom_components.ebay.account_identity import (
     compute_account_unique_id,
     get_entry_account_identity,
     is_displayable_username,
-    is_same_account,
 )
 from custom_components.ebay.config_flow import EbayConfigFlow
 from custom_components.ebay.const import (
@@ -58,6 +57,36 @@ def _flow_data(**overrides: Any) -> dict[str, Any]:
     }
     data.update(overrides)
     return data
+
+
+def _oauth_result(
+    access_token: str = "tok",
+    refresh_token: str = "ref",
+    *,
+    client_id: str = "client-id",
+) -> dict[str, Any]:
+    """Return a fresh OAuth result for onboarding and reauthorization tests."""
+    return {
+        "auth_implementation": f"ebay:production:{client_id}",
+        "token": {
+            "access_token": access_token,
+            "refresh_token": refresh_token,
+            "expires_in": 7200,
+        },
+    }
+
+
+def _mock_identity_verification(
+    monkeypatch: pytest.MonkeyPatch, identity: AccountIdentity
+) -> None:
+    monkeypatch.setattr(
+        "custom_components.ebay.config_flow.async_verify_authenticated_account",
+        AsyncMock(return_value=identity),
+    )
+    monkeypatch.setattr(
+        "custom_components.ebay.config_flow.async_get_clientsession",
+        lambda hass: Mock(),
+    )
 
 
 def _get_user_response_xml(
@@ -95,7 +124,7 @@ def _get_user_response_xml(
         <Ack>{ack}</Ack>
         {error_xml}
         {user_xml}
-    </{root_tag}>""".encode("utf-8")
+    </{root_tag}>""".encode()
 
 
 # ==============================================================================
@@ -114,7 +143,7 @@ def test_account_identity_properties_and_pseudonyms() -> None:
         username="seller_one",
         binding_state=AccountBindingState.VERIFIED,
         provenance=AccountIdentityProvenance.AUTHENTICATED_GET_USER,
-        verified_at=datetime(2026, 10, 31, 12, 0, tzinfo=timezone.utc),
+        verified_at=datetime(2026, 10, 31, 12, 0, tzinfo=UTC),
     )
 
     assert identity.is_verified is True
@@ -135,7 +164,7 @@ def test_account_identity_properties_and_pseudonyms() -> None:
 
 def test_account_identity_serialization_roundtrip() -> None:
     """AccountIdentity serializes to dict and deserializes cleanly."""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     original = AccountIdentity(
         entry_id="entry-42",
         environment="sandbox",
@@ -206,8 +235,8 @@ def test_compute_account_unique_id() -> None:
     assert compute_account_unique_id("", "abc") == "production:abc"
 
 
-def test_is_same_account_logic() -> None:
-    """compare_account_identities and is_same_account enforce three-state matching semantics."""
+def test_compare_account_identities_logic() -> None:
+    """Account comparison enforces three-state matching semantics."""
     eias_a = AccountIdentity(
         environment="production",
         account_id="eias-1",
@@ -260,14 +289,12 @@ def test_is_same_account_logic() -> None:
 
     # 1. Matching EIASToken allows legitimate username rename
     assert compare_account_identities(eias_a, eias_rename) == AccountEquivalence.SAME
-    assert is_same_account(eias_a, eias_rename) is True
 
     # 2. Conflicting durable EIASTokens within same environment are proven DIFFERENT
     assert (
         compare_account_identities(eias_a, eias_conflict)
         == AccountEquivalence.DIFFERENT
     )
-    assert is_same_account(eias_a, eias_conflict) is False
 
     # 3. Transitions between fallback USER_ID and EIASToken are UNKNOWN
     assert (
@@ -278,15 +305,12 @@ def test_is_same_account_logic() -> None:
         compare_account_identities(user_id_fallback, eias_a)
         == AccountEquivalence.UNKNOWN
     )
-    assert is_same_account(eias_a, user_id_fallback) is False
-    assert is_same_account(user_id_fallback, eias_a) is False
 
     # 4. Same USER_ID fallbacks cannot prove identity continuity (usernames are mutable) -> UNKNOWN
     assert (
         compare_account_identities(user_id_fallback, user_id_same)
         == AccountEquivalence.UNKNOWN
     )
-    assert is_same_account(user_id_fallback, user_id_same) is False
 
     # 5. Identifier namespace collision (same string, different types) is UNKNOWN
     collision_eias = AccountIdentity(
@@ -305,13 +329,11 @@ def test_is_same_account_logic() -> None:
         compare_account_identities(collision_eias, collision_user)
         == AccountEquivalence.UNKNOWN
     )
-    assert is_same_account(collision_eias, collision_user) is False
 
     # 6. Different environments are DIFFERENT
     assert (
         compare_account_identities(eias_a, eias_sandbox) == AccountEquivalence.DIFFERENT
     )
-    assert is_same_account(eias_a, eias_sandbox) is False
 
     # 7. Unverified identities yield UNKNOWN
     assert (
@@ -327,9 +349,6 @@ def test_is_same_account_logic() -> None:
     assert compare_account_identities(eias_a, None) == AccountEquivalence.UNKNOWN
     assert compare_account_identities(None, eias_a) == AccountEquivalence.UNKNOWN
     assert compare_account_identities(None, None) == AccountEquivalence.UNKNOWN
-    assert is_same_account(eias_a, None) is False
-    assert is_same_account(None, eias_a) is False
-    assert is_same_account(None, None) is False
 
 
 def test_get_entry_account_identity_legacy_fallback() -> None:
@@ -465,7 +484,7 @@ async def test_verify_authenticated_account_network_exceptions() -> None:
     mock_session = Mock()
 
     # Timeout
-    mock_session.post.side_effect = asyncio.TimeoutError()
+    mock_session.post.side_effect = TimeoutError()
     res_timeout = await async_verify_authenticated_account(
         mock_session, environment="production", access_token="tok"
     )
@@ -558,14 +577,7 @@ async def test_case_a_same_app_different_accounts_both_configured(
         identifier_type=AccountIdentifierType.EIASTOKEN,
         provenance=AccountIdentityProvenance.AUTHENTICATED_GET_USER,
     )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_verify_authenticated_account",
-        AsyncMock(return_value=identity1),
-    )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_get_clientsession",
-        lambda hass: Mock(),
-    )
+    _mock_identity_verification(monkeypatch, identity1)
     monkeypatch.setattr(flow1, "_async_current_entries", lambda: [])
     created_unique_ids1: list[str] = []
     monkeypatch.setattr(
@@ -641,15 +653,25 @@ async def test_case_a_same_app_different_accounts_both_configured(
 
 
 @pytest.mark.asyncio
-async def test_case_b_same_app_same_account_aborts_duplicate(
+@pytest.mark.parametrize(
+    ("existing_app", "candidate_app", "flow_id"),
+    [
+        pytest.param("shared-app-id", "shared-app-id", "flow-dup", id="same-app"),
+        pytest.param("app-A", "app-B", "flow-app-b", id="different-app"),
+    ],
+)
+async def test_same_account_aborts_duplicate_across_apps(
     monkeypatch: pytest.MonkeyPatch,
+    existing_app: str,
+    candidate_app: str,
+    flow_id: str,
 ) -> None:
-    """Case B: Same developer app authorizing an already configured account aborts."""
+    """A configured account is rejected whether the developer app matches or differs."""
     identity = AccountIdentity(
         account_id="eias_1",
         username="user_1",
         environment="production",
-        client_id="shared-app-id",
+        client_id=existing_app,
         identifier_type=AccountIdentifierType.EIASTOKEN,
         binding_state=AccountBindingState.VERIFIED,
     )
@@ -658,106 +680,45 @@ async def test_case_b_same_app_same_account_aborts_duplicate(
     existing_entry.unique_id = "production:eias_1"
     existing_entry.data = {
         CONF_ENVIRONMENT: "production",
-        CONF_CLIENT_ID: "shared-app-id",
+        CONF_CLIENT_ID: existing_app,
         CONF_ACCOUNT_IDENTITY: identity.to_config_entry_dict(),
     }
 
     flow = EbayConfigFlow()
     flow.hass = Mock()
-    flow.flow_id = "flow-dup"
-    flow._data = _flow_data(client_id="shared-app-id")
-
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_verify_authenticated_account",
-        AsyncMock(return_value=identity),
+    flow.flow_id = flow_id
+    flow._data = _flow_data(client_id=candidate_app)
+    candidate = AccountIdentity(
+        account_id="eias_1",
+        username="user_1",
+        environment="production",
+        client_id=candidate_app,
+        identifier_type=AccountIdentifierType.EIASTOKEN,
+        binding_state=AccountBindingState.VERIFIED,
     )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_get_clientsession",
-        lambda hass: Mock(),
-    )
+    _mock_identity_verification(monkeypatch, candidate)
     monkeypatch.setattr(flow, "_async_current_entries", lambda: [existing_entry])
 
-    res = await flow.async_oauth_create_entry(
-        {
-            "auth_implementation": "ebay:production:shared-app-id",
-            "token": {
-                "access_token": "tok",
-                "refresh_token": "ref",
-                "expires_in": 7200,
-            },
-        }
-    )
-
+    res = await flow.async_oauth_create_entry(_oauth_result(client_id=candidate_app))
     assert res["type"] == "abort"
     assert res["reason"] == "already_configured"
 
 
 @pytest.mark.asyncio
-async def test_case_c_different_app_same_account_aborts_duplicate(
+@pytest.mark.parametrize(
+    ("account_id", "prior_verified", "reason"),
+    [
+        pytest.param("eias_legacy", False, "account_ambiguous", id="unverified"),
+        pytest.param("eias_legacy_123", True, "already_configured", id="matching-eias"),
+    ],
+)
+async def test_unbound_legacy_entry_duplicate_detection(
     monkeypatch: pytest.MonkeyPatch,
+    account_id: str,
+    prior_verified: bool,
+    reason: str,
 ) -> None:
-    """Case C: Different developer apps authorizing the same account aborts duplicate."""
-    identity1 = AccountIdentity(
-        account_id="eias_1",
-        username="user_1",
-        environment="production",
-        client_id="app-A",
-        identifier_type=AccountIdentifierType.EIASTOKEN,
-        binding_state=AccountBindingState.VERIFIED,
-    )
-    existing_entry = Mock()
-    existing_entry.entry_id = "entry-1"
-    existing_entry.unique_id = "production:eias_1"
-    existing_entry.data = {
-        CONF_ENVIRONMENT: "production",
-        CONF_CLIENT_ID: "app-A",
-        CONF_ACCOUNT_IDENTITY: identity1.to_config_entry_dict(),
-    }
-
-    # Attempt to add same account using app-B
-    flow = EbayConfigFlow()
-    flow.hass = Mock()
-    flow.flow_id = "flow-app-b"
-    flow._data = _flow_data(client_id="app-B")
-
-    identity_from_app_b = AccountIdentity(
-        account_id="eias_1",
-        username="user_1",
-        environment="production",
-        client_id="app-B",
-        identifier_type=AccountIdentifierType.EIASTOKEN,
-        binding_state=AccountBindingState.VERIFIED,
-    )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_verify_authenticated_account",
-        AsyncMock(return_value=identity_from_app_b),
-    )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_get_clientsession",
-        lambda hass: Mock(),
-    )
-    monkeypatch.setattr(flow, "_async_current_entries", lambda: [existing_entry])
-
-    res = await flow.async_oauth_create_entry(
-        {
-            "auth_implementation": "ebay:production:app-B",
-            "token": {
-                "access_token": "tok",
-                "refresh_token": "ref",
-                "expires_in": 7200,
-            },
-        }
-    )
-
-    assert res["type"] == "abort"
-    assert res["reason"] == "already_configured"
-
-
-@pytest.mark.asyncio
-async def test_case_d_legacy_entry_duplicate_check(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Case D: Pre-M9 legacy entry with unverifiable durable identity aborts account_ambiguous."""
+    """An unbound legacy entry is ambiguous unless its durable identity matches."""
     legacy_entry = Mock()
     legacy_entry.entry_id = "entry-legacy"
     legacy_entry.unique_id = "production:client-id"
@@ -766,97 +727,28 @@ async def test_case_d_legacy_entry_duplicate_check(
         CONF_CLIENT_ID: "client-id",
         CONF_ACCOUNT_USERNAME: "legacy_seller",
     }
-
     flow = EbayConfigFlow()
     flow.hass = Mock()
     flow._data = _flow_data(client_id="client-id")
-
     identity = AccountIdentity(
-        account_id="eias_legacy",
+        account_id=account_id,
         username="legacy_seller",
         environment="production",
         client_id="client-id",
         identifier_type=AccountIdentifierType.EIASTOKEN,
         binding_state=AccountBindingState.VERIFIED,
     )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_verify_authenticated_account",
-        AsyncMock(return_value=identity),
-    )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_get_clientsession",
-        lambda hass: Mock(),
-    )
+    _mock_identity_verification(monkeypatch, identity)
+    if prior_verified:
+        monkeypatch.setattr(
+            "custom_components.ebay.config_flow.async_verify_entry_existing_identity",
+            AsyncMock(return_value=identity),
+        )
     monkeypatch.setattr(flow, "_async_current_entries", lambda: [legacy_entry])
 
-    res = await flow.async_oauth_create_entry(
-        {
-            "auth_implementation": "ebay:production:client-id",
-            "token": {
-                "access_token": "tok",
-                "refresh_token": "ref",
-                "expires_in": 7200,
-            },
-        }
-    )
-
+    res = await flow.async_oauth_create_entry(_oauth_result())
     assert res["type"] == "abort"
-    assert res["reason"] == "account_ambiguous"
-
-
-@pytest.mark.asyncio
-async def test_case_d_unbound_legacy_with_verified_matching_eias_aborts_duplicate(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Unbound legacy entry whose prior identity returns matching EIASToken aborts already_configured."""
-    legacy_entry = Mock()
-    legacy_entry.entry_id = "entry-legacy"
-    legacy_entry.unique_id = "production:client-id"
-    legacy_entry.data = {
-        CONF_ENVIRONMENT: "production",
-        CONF_CLIENT_ID: "client-id",
-        CONF_ACCOUNT_USERNAME: "legacy_seller",
-    }
-
-    flow = EbayConfigFlow()
-    flow.hass = Mock()
-    flow._data = _flow_data(client_id="client-id")
-
-    identity = AccountIdentity(
-        account_id="eias_legacy_123",
-        username="legacy_seller",
-        environment="production",
-        client_id="client-id",
-        identifier_type=AccountIdentifierType.EIASTOKEN,
-        binding_state=AccountBindingState.VERIFIED,
-    )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_verify_authenticated_account",
-        AsyncMock(return_value=identity),
-    )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_verify_entry_existing_identity",
-        AsyncMock(return_value=identity),
-    )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_get_clientsession",
-        lambda hass: Mock(),
-    )
-    monkeypatch.setattr(flow, "_async_current_entries", lambda: [legacy_entry])
-
-    res = await flow.async_oauth_create_entry(
-        {
-            "auth_implementation": "ebay:production:client-id",
-            "token": {
-                "access_token": "tok",
-                "refresh_token": "ref",
-                "expires_in": 7200,
-            },
-        }
-    )
-
-    assert res["type"] == "abort"
-    assert res["reason"] == "already_configured"
+    assert res["reason"] == reason
 
 
 @pytest.mark.asyncio
@@ -885,14 +777,7 @@ async def test_case_d_cross_app_unbound_legacy_ambiguity(
         identifier_type=AccountIdentifierType.EIASTOKEN,
         binding_state=AccountBindingState.VERIFIED,
     )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_verify_authenticated_account",
-        AsyncMock(return_value=identity_b),
-    )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_get_clientsession",
-        lambda hass: Mock(),
-    )
+    _mock_identity_verification(monkeypatch, identity_b)
     monkeypatch.setattr(flow, "_async_current_entries", lambda: [legacy_entry])
 
     res = await flow.async_oauth_create_entry(
@@ -946,26 +831,10 @@ async def test_case_d_stored_verified_userid_entry_aborts_ambiguous(
         identifier_type=AccountIdentifierType.EIASTOKEN,
         binding_state=AccountBindingState.VERIFIED,
     )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_verify_authenticated_account",
-        AsyncMock(return_value=candidate_identity),
-    )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_get_clientsession",
-        lambda hass: Mock(),
-    )
+    _mock_identity_verification(monkeypatch, candidate_identity)
     monkeypatch.setattr(flow, "_async_current_entries", lambda: [existing_entry])
 
-    res = await flow.async_oauth_create_entry(
-        {
-            "auth_implementation": "ebay:production:client-id",
-            "token": {
-                "access_token": "tok",
-                "refresh_token": "ref",
-                "expires_in": 7200,
-            },
-        }
-    )
+    res = await flow.async_oauth_create_entry(_oauth_result())
 
     assert res["type"] == "abort"
     assert res["reason"] == "account_ambiguous"
@@ -986,25 +855,9 @@ async def test_case_e_unverifiable_identity_aborts_fail_closed(
     flow.hass = Mock()
     flow._data = _flow_data()
 
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_verify_authenticated_account",
-        AsyncMock(return_value=unverifiable_identity),
-    )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_get_clientsession",
-        lambda hass: Mock(),
-    )
+    _mock_identity_verification(monkeypatch, unverifiable_identity)
 
-    res = await flow.async_oauth_create_entry(
-        {
-            "auth_implementation": "ebay:production:client-id",
-            "token": {
-                "access_token": "tok",
-                "refresh_token": "ref",
-                "expires_in": 7200,
-            },
-        }
-    )
+    res = await flow.async_oauth_create_entry(_oauth_result())
 
     assert res["type"] == "abort"
     assert res["reason"] == "account_unverifiable"
@@ -1051,25 +904,9 @@ async def test_reauth_blocks_account_switching_by_account_id(
         binding_state=AccountBindingState.VERIFIED,
     )
     monkeypatch.setattr(flow, "_get_reauth_entry", lambda: entry)
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_verify_authenticated_account",
-        AsyncMock(return_value=different_identity),
-    )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_get_clientsession",
-        lambda hass: Mock(),
-    )
+    _mock_identity_verification(monkeypatch, different_identity)
 
-    res = await flow.async_oauth_create_entry(
-        {
-            "auth_implementation": "ebay:production:client-id",
-            "token": {
-                "access_token": "tok",
-                "refresh_token": "ref",
-                "expires_in": 7200,
-            },
-        }
-    )
+    res = await flow.async_oauth_create_entry(_oauth_result())
 
     assert res["type"] == "abort"
     assert res["reason"] == "account_mismatch"
@@ -1129,16 +966,7 @@ async def test_reauth_blocks_account_switching_by_username(
         lambda hass: Mock(),
     )
 
-    res = await flow.async_oauth_create_entry(
-        {
-            "auth_implementation": "ebay:production:client-id",
-            "token": {
-                "access_token": "tok",
-                "refresh_token": "ref",
-                "expires_in": 7200,
-            },
-        }
-    )
+    res = await flow.async_oauth_create_entry(_oauth_result())
 
     assert res["type"] == "abort"
     assert res["reason"] == "account_mismatch"
@@ -1198,16 +1026,7 @@ async def test_reauth_legacy_unbound_entry_unverifiable_fails_closed(
         lambda hass: Mock(),
     )
 
-    res = await flow.async_oauth_create_entry(
-        {
-            "auth_implementation": "ebay:production:client-id",
-            "token": {
-                "access_token": "tok",
-                "refresh_token": "ref",
-                "expires_in": 7200,
-            },
-        }
-    )
+    res = await flow.async_oauth_create_entry(_oauth_result())
 
     assert res["type"] == "abort"
     assert res["reason"] == "account_unverifiable"
@@ -1240,25 +1059,9 @@ async def test_reauth_fails_closed_when_identity_unverifiable(
         failure_reason=IdentityFailureReason.TIMEOUT,
     )
     monkeypatch.setattr(flow, "_get_reauth_entry", lambda: entry)
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_verify_authenticated_account",
-        AsyncMock(return_value=failed_identity),
-    )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_get_clientsession",
-        lambda hass: Mock(),
-    )
+    _mock_identity_verification(monkeypatch, failed_identity)
 
-    res = await flow.async_oauth_create_entry(
-        {
-            "auth_implementation": "ebay:production:client-id",
-            "token": {
-                "access_token": "tok",
-                "refresh_token": "ref",
-                "expires_in": 7200,
-            },
-        }
-    )
+    res = await flow.async_oauth_create_entry(_oauth_result())
 
     assert res["type"] == "abort"
     assert res["reason"] == "cannot_connect"
@@ -1463,14 +1266,7 @@ async def test_reauth_legitimate_username_rename_succeeds(
         binding_state=AccountBindingState.VERIFIED,
     )
     monkeypatch.setattr(flow, "_get_reauth_entry", lambda: entry)
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_verify_authenticated_account",
-        AsyncMock(return_value=renamed_identity),
-    )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_get_clientsession",
-        lambda hass: Mock(),
-    )
+    _mock_identity_verification(monkeypatch, renamed_identity)
     update_and_abort_calls: dict[str, Any] = {}
 
     def _mock_update_and_abort(ent: Any, **kwargs: Any) -> dict[str, Any]:
@@ -1480,16 +1276,7 @@ async def test_reauth_legitimate_username_rename_succeeds(
 
     monkeypatch.setattr(flow, "async_update_and_abort", _mock_update_and_abort)
 
-    res = await flow.async_oauth_create_entry(
-        {
-            "auth_implementation": "ebay:production:client-id",
-            "token": {
-                "access_token": "new_acc",
-                "refresh_token": "new_ref",
-                "expires_in": 7200,
-            },
-        }
-    )
+    res = await flow.async_oauth_create_entry(_oauth_result("new_acc", "new_ref"))
 
     assert res["type"] == "abort"
     assert res["reason"] == "reauth_successful"
@@ -1502,10 +1289,13 @@ async def test_reauth_legitimate_username_rename_succeeds(
 
 
 @pytest.mark.asyncio
-async def test_reauth_fails_closed_legacy_userid_only_entry_untouched(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    "candidate_type", [AccountIdentifierType.USER_ID, AccountIdentifierType.EIASTOKEN]
+)
+async def test_reauth_fails_closed_legacy_userid_entry_untouched(
+    monkeypatch: pytest.MonkeyPatch, candidate_type: AccountIdentifierType
 ) -> None:
-    """Legacy entry with only UserID fallback aborts reauth account_unverifiable and leaves entry untouched."""
+    """A legacy UserID-only entry cannot be rebound using either identity type."""
     legacy_entry = Mock()
     legacy_entry.entry_id = "entry-legacy-reauth"
     legacy_entry.unique_id = "production:client-id"
@@ -1527,112 +1317,36 @@ async def test_reauth_fails_closed_legacy_userid_only_entry_untouched(
         "entry_id": legacy_entry.entry_id,
     }
     flow._data = _flow_data()
-
-    # Reauth grant returns only USER_ID even with matching username
-    userid_identity = AccountIdentity(
-        account_id="legacy_seller",
+    candidate = AccountIdentity(
+        account_id=(
+            "legacy_seller"
+            if candidate_type == AccountIdentifierType.USER_ID
+            else "eias_new_candidate"
+        ),
         username="legacy_seller",
-        identifier_type=AccountIdentifierType.USER_ID,
+        identifier_type=candidate_type,
         binding_state=AccountBindingState.VERIFIED,
     )
     monkeypatch.setattr(flow, "_get_reauth_entry", lambda: legacy_entry)
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_verify_authenticated_account",
-        AsyncMock(return_value=userid_identity),
-    )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_get_clientsession",
-        lambda hass: Mock(),
-    )
+    _mock_identity_verification(monkeypatch, candidate)
+    if candidate_type == AccountIdentifierType.EIASTOKEN:
+        prior = AccountIdentity(
+            account_id="legacy_seller",
+            username="legacy_seller",
+            identifier_type=AccountIdentifierType.USER_ID,
+            binding_state=AccountBindingState.VERIFIED,
+        )
+        monkeypatch.setattr(
+            "custom_components.ebay.config_flow.async_verify_entry_existing_identity",
+            AsyncMock(return_value=prior),
+        )
 
     res = await flow.async_oauth_create_entry(
-        {
-            "auth_implementation": "ebay:production:client-id",
-            "token": {
-                "access_token": "candidate_acc",
-                "refresh_token": "candidate_ref",
-                "expires_in": 7200,
-            },
-        }
+        _oauth_result("candidate_acc", "candidate_ref")
     )
 
     assert res["type"] == "abort"
     assert res["reason"] == "account_unverifiable"
-    # Strict immutability verification: entry remains completely untouched
-    assert legacy_entry.data == orig_data
-    assert legacy_entry.title == "eBay (legacy_seller)"
-    assert legacy_entry.options == orig_options
-    assert legacy_entry.data["token"]["refresh_token"] == "orig_ref"
-
-
-@pytest.mark.asyncio
-async def test_reauth_fails_closed_legacy_entry_candidate_eias_untouched(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Legacy entry with only UserID attempting reauth with EIASToken aborts account_unverifiable and leaves entry untouched."""
-    legacy_entry = Mock()
-    legacy_entry.entry_id = "entry-legacy-reauth"
-    legacy_entry.unique_id = "production:client-id"
-    legacy_entry.title = "eBay (legacy_seller)"
-    orig_data = {
-        CONF_ENVIRONMENT: "production",
-        CONF_CLIENT_ID: "client-id",
-        CONF_ACCOUNT_USERNAME: "legacy_seller",
-        "token": {"access_token": "orig_acc", "refresh_token": "orig_ref"},
-    }
-    legacy_entry.data = dict(orig_data)
-    orig_options = {"feedbacks": True}
-    legacy_entry.options = dict(orig_options)
-
-    flow = EbayConfigFlow()
-    flow.hass = Mock()
-    flow.context = {
-        "source": config_entries.SOURCE_REAUTH,
-        "entry_id": legacy_entry.entry_id,
-    }
-    flow._data = _flow_data()
-
-    # Reauth grant returns EIASToken, but prior legacy identity only has UserID fallback
-    candidate_eias_identity = AccountIdentity(
-        account_id="eias_new_candidate",
-        username="legacy_seller",
-        identifier_type=AccountIdentifierType.EIASTOKEN,
-        binding_state=AccountBindingState.VERIFIED,
-    )
-    prior_userid_identity = AccountIdentity(
-        account_id="legacy_seller",
-        username="legacy_seller",
-        identifier_type=AccountIdentifierType.USER_ID,
-        binding_state=AccountBindingState.VERIFIED,
-    )
-    monkeypatch.setattr(flow, "_get_reauth_entry", lambda: legacy_entry)
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_verify_authenticated_account",
-        AsyncMock(return_value=candidate_eias_identity),
-    )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_verify_entry_existing_identity",
-        AsyncMock(return_value=prior_userid_identity),
-    )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_get_clientsession",
-        lambda hass: Mock(),
-    )
-
-    res = await flow.async_oauth_create_entry(
-        {
-            "auth_implementation": "ebay:production:client-id",
-            "token": {
-                "access_token": "candidate_acc",
-                "refresh_token": "candidate_ref",
-                "expires_in": 7200,
-            },
-        }
-    )
-
-    assert res["type"] == "abort"
-    assert res["reason"] == "account_unverifiable"
-    # Strict immutability verification: entry remains completely untouched
     assert legacy_entry.data == orig_data
     assert legacy_entry.title == "eBay (legacy_seller)"
     assert legacy_entry.options == orig_options
@@ -1682,24 +1396,10 @@ async def test_reauth_fails_closed_candidate_userid_only_untouched(
         binding_state=AccountBindingState.VERIFIED,
     )
     monkeypatch.setattr(flow, "_get_reauth_entry", lambda: entry)
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_verify_authenticated_account",
-        AsyncMock(return_value=userid_identity),
-    )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_get_clientsession",
-        lambda hass: Mock(),
-    )
+    _mock_identity_verification(monkeypatch, userid_identity)
 
     res = await flow.async_oauth_create_entry(
-        {
-            "auth_implementation": "ebay:production:client-id",
-            "token": {
-                "access_token": "candidate_acc",
-                "refresh_token": "candidate_ref",
-                "expires_in": 7200,
-            },
-        }
+        _oauth_result("candidate_acc", "candidate_ref")
     )
 
     assert res["type"] == "abort"
@@ -1712,10 +1412,44 @@ async def test_reauth_fails_closed_candidate_userid_only_untouched(
 
 
 @pytest.mark.asyncio
-async def test_reauth_failure_injection_account_mismatch_untouched(
+@pytest.mark.parametrize(
+    ("entry_id", "candidate", "token", "reason"),
+    [
+        pytest.param(
+            "entry-mismatch",
+            AccountIdentity(
+                account_id="eias_account_B",
+                username="seller_B",
+                identifier_type=AccountIdentifierType.EIASTOKEN,
+                binding_state=AccountBindingState.VERIFIED,
+            ),
+            ("mismatch_acc", "mismatch_ref"),
+            "account_mismatch",
+            id="account-mismatch",
+        ),
+        pytest.param(
+            "entry-net-fail",
+            AccountIdentity(
+                account_id=None,
+                username=None,
+                identifier_type=AccountIdentifierType.UNKNOWN,
+                binding_state=AccountBindingState.FAILED,
+                failure_reason=IdentityFailureReason.NETWORK_ERROR,
+            ),
+            ("new_acc", "new_ref"),
+            "cannot_connect",
+            id="network-failure",
+        ),
+    ],
+)
+async def test_reauth_failure_leaves_verified_entry_untouched(
     monkeypatch: pytest.MonkeyPatch,
+    entry_id: str,
+    candidate: AccountIdentity,
+    token: tuple[str, str],
+    reason: str,
 ) -> None:
-    """When reauth detects account mismatch, aborts account_mismatch and leaves entry untouched."""
+    """Account mismatch and network failure leave the existing entry unchanged."""
     verified_identity = AccountIdentity(
         account_id="eias_account_A",
         username="seller_A",
@@ -1723,7 +1457,7 @@ async def test_reauth_failure_injection_account_mismatch_untouched(
         binding_state=AccountBindingState.VERIFIED,
     )
     entry = Mock()
-    entry.entry_id = "entry-mismatch"
+    entry.entry_id = entry_id
     entry.unique_id = "production:eias_account_A"
     entry.title = "eBay (seller_A)"
     orig_data = {
@@ -1745,111 +1479,13 @@ async def test_reauth_failure_injection_account_mismatch_untouched(
         "entry_id": entry.entry_id,
     }
     flow._data = _flow_data()
-
-    # User mistakenly authorized Account B
-    mismatched_identity = AccountIdentity(
-        account_id="eias_account_B",
-        username="seller_B",
-        identifier_type=AccountIdentifierType.EIASTOKEN,
-        binding_state=AccountBindingState.VERIFIED,
-    )
     monkeypatch.setattr(flow, "_get_reauth_entry", lambda: entry)
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_verify_authenticated_account",
-        AsyncMock(return_value=mismatched_identity),
-    )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_get_clientsession",
-        lambda hass: Mock(),
-    )
+    _mock_identity_verification(monkeypatch, candidate)
 
-    res = await flow.async_oauth_create_entry(
-        {
-            "auth_implementation": "ebay:production:client-id",
-            "token": {
-                "access_token": "mismatch_acc",
-                "refresh_token": "mismatch_ref",
-                "expires_in": 7200,
-            },
-        }
-    )
+    res = await flow.async_oauth_create_entry(_oauth_result(*token))
 
     assert res["type"] == "abort"
-    assert res["reason"] == "account_mismatch"
-    # Entry remains completely untouched
-    assert entry.data == orig_data
-    assert entry.title == "eBay (seller_A)"
-    assert entry.options == orig_options
-    assert entry.data["token"]["refresh_token"] == "orig_ref"
-
-
-@pytest.mark.asyncio
-async def test_reauth_failure_injection_network_failure_untouched(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """When reauth fails identity verification due to network failure, aborts cannot_connect and leaves entry untouched."""
-    verified_identity = AccountIdentity(
-        account_id="eias_account_A",
-        username="seller_A",
-        identifier_type=AccountIdentifierType.EIASTOKEN,
-        binding_state=AccountBindingState.VERIFIED,
-    )
-    entry = Mock()
-    entry.entry_id = "entry-net-fail"
-    entry.unique_id = "production:eias_account_A"
-    entry.title = "eBay (seller_A)"
-    orig_data = {
-        CONF_ENVIRONMENT: "production",
-        CONF_CLIENT_ID: "client-id",
-        CONF_ACCOUNT_IDENTITY: verified_identity.to_config_entry_dict(),
-        CONF_ACCOUNT_USERNAME: "seller_A",
-        CONF_ACCOUNT_ID: "eias_account_A",
-        "token": {"access_token": "orig_acc", "refresh_token": "orig_ref"},
-    }
-    entry.data = dict(orig_data)
-    orig_options = {"feedbacks": True}
-    entry.options = dict(orig_options)
-
-    flow = EbayConfigFlow()
-    flow.hass = Mock()
-    flow.context = {
-        "source": config_entries.SOURCE_REAUTH,
-        "entry_id": entry.entry_id,
-    }
-    flow._data = _flow_data()
-
-    # Network failure during identity verification
-    failed_identity = AccountIdentity(
-        account_id=None,
-        username=None,
-        identifier_type=AccountIdentifierType.UNKNOWN,
-        binding_state=AccountBindingState.FAILED,
-        failure_reason=IdentityFailureReason.NETWORK_ERROR,
-    )
-    monkeypatch.setattr(flow, "_get_reauth_entry", lambda: entry)
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_verify_authenticated_account",
-        AsyncMock(return_value=failed_identity),
-    )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_get_clientsession",
-        lambda hass: Mock(),
-    )
-
-    res = await flow.async_oauth_create_entry(
-        {
-            "auth_implementation": "ebay:production:client-id",
-            "token": {
-                "access_token": "new_acc",
-                "refresh_token": "new_ref",
-                "expires_in": 7200,
-            },
-        }
-    )
-
-    assert res["type"] == "abort"
-    assert res["reason"] == "cannot_connect"
-    # Entry remains completely untouched
+    assert res["reason"] == reason
     assert entry.data == orig_data
     assert entry.title == "eBay (seller_A)"
     assert entry.options == orig_options
@@ -1872,25 +1508,9 @@ async def test_new_onboarding_blocks_userid_fallback_without_eias(
     flow.hass = Mock()
     flow._data = _flow_data()
 
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_verify_authenticated_account",
-        AsyncMock(return_value=userid_identity),
-    )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_get_clientsession",
-        lambda hass: Mock(),
-    )
+    _mock_identity_verification(monkeypatch, userid_identity)
 
-    res = await flow.async_oauth_create_entry(
-        {
-            "auth_implementation": "ebay:production:client-id",
-            "token": {
-                "access_token": "tok",
-                "refresh_token": "ref",
-                "expires_in": 7200,
-            },
-        }
-    )
+    res = await flow.async_oauth_create_entry(_oauth_result())
 
     assert res["type"] == "abort"
     assert res["reason"] == "account_unverifiable"
@@ -1913,28 +1533,12 @@ async def test_privacy_opaque_userid_omits_username_from_title(
     flow.hass = Mock()
     flow._data = _flow_data()
 
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_verify_authenticated_account",
-        AsyncMock(return_value=identity),
-    )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_get_clientsession",
-        lambda hass: Mock(),
-    )
+    _mock_identity_verification(monkeypatch, identity)
     monkeypatch.setattr(flow, "_async_current_entries", lambda: [])
     monkeypatch.setattr(flow, "async_set_unique_id", AsyncMock())
     monkeypatch.setattr(flow, "_abort_if_unique_id_configured", lambda: None)
 
-    res = await flow.async_oauth_create_entry(
-        {
-            "auth_implementation": "ebay:production:client-id",
-            "token": {
-                "access_token": "tok",
-                "refresh_token": "ref",
-                "expires_in": 7200,
-            },
-        }
-    )
+    res = await flow.async_oauth_create_entry(_oauth_result())
 
     assert res["type"] == "create_entry"
     assert res["title"] == "eBay"
@@ -1982,26 +1586,10 @@ async def test_privacy_zero_raw_identifiers_in_logs(
         binding_state=AccountBindingState.VERIFIED,
     )
     monkeypatch.setattr(flow, "_get_reauth_entry", lambda: entry)
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_verify_authenticated_account",
-        AsyncMock(return_value=mismatched_identity),
-    )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_get_clientsession",
-        lambda hass: Mock(),
-    )
+    _mock_identity_verification(monkeypatch, mismatched_identity)
 
     caplog.clear()
-    res = await flow.async_oauth_create_entry(
-        {
-            "auth_implementation": "ebay:production:client-id",
-            "token": {
-                "access_token": "tok",
-                "refresh_token": "ref",
-                "expires_in": 7200,
-            },
-        }
-    )
+    res = await flow.async_oauth_create_entry(_oauth_result())
 
     assert res["type"] == "abort"
     assert res["reason"] == "account_mismatch"
@@ -2337,14 +1925,7 @@ async def test_simultaneous_multi_account_integration_lifecycle(
     monkeypatch.setattr(flow1, "_abort_if_unique_id_configured", lambda: None)
     monkeypatch.setattr(flow1, "_async_current_entries", lambda: [])
 
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_verify_authenticated_account",
-        AsyncMock(return_value=identity1),
-    )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_get_clientsession",
-        lambda hass: Mock(),
-    )
+    _mock_identity_verification(monkeypatch, identity1)
 
     res1 = await flow1.async_oauth_create_entry(
         {

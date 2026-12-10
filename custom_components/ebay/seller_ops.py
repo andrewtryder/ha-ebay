@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from typing import Any
 from urllib.parse import quote
 
@@ -15,7 +15,8 @@ from .marketplace import (
 from .marketplace import (
     marketplace_id_for_site as marketplace_id_for_site,  # noqa: PLC0414
 )
-from .parsers.xml import parse_ebay_time
+from .parsers.xml import parse_ebay_time as _parse_ebay_datetime
+from .parsers.xml import rest_money_amount as _parse_money_amount
 
 SHIPMENT_DUE_SOON_HOURS = 24
 ORDERS_LOOKBACK_DAYS = 30
@@ -25,7 +26,6 @@ DISPUTES_PAGE_LIMIT = 50
 DISPUTES_MAX_PAGES = 5
 CONVERSATIONS_PAGE_LIMIT = 25
 CONVERSATIONS_MAX_PAGES = 5
-FEEDBACK_RECENT_LOOKBACK_DAYS = 30
 FEEDBACK_ITEMS_PAGE_LIMIT = 50
 FEEDBACK_ITEMS_MAX_PAGES = 4
 FEEDBACK_RECENT_IDS_MAX = 200
@@ -113,14 +113,8 @@ def empty_seller_ops() -> dict[str, Any]:
     }
 
 
-def _parse_ebay_datetime(value: Any) -> datetime | None:
-    return parse_ebay_time(value)
-
-
 def _date_only_utc(value: datetime) -> datetime:
-    return value.astimezone(timezone.utc).replace(
-        hour=0, minute=0, second=0, microsecond=0
-    )
+    return value.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
 
 
 def encode_fulfillment_status_filter(statuses: list[str]) -> str:
@@ -136,16 +130,180 @@ def encode_creation_date_filter(start: datetime, end: datetime) -> str:
     return f"creationdate:[{start_text}..{end_text}]"
 
 
+_ORDER_RECORD_KEYS = frozenset(
+    {
+        "orderId",
+        "legacyOrderId",
+        "orderPaymentStatus",
+        "orderFulfillmentStatus",
+        "lineItems",
+        "creationDate",
+        "cancelStatus",
+        "shippingFulfillments",
+        "fulfillmentStartInstructions",
+    }
+)
+_LINE_ITEM_RECORD_KEYS = frozenset(
+    {
+        "legacyItemId",
+        "listingId",
+        "lineItemId",
+        "sku",
+        "title",
+        "lineItemFulfillmentInstructions",
+        "shipmentTrackingNumber",
+    }
+)
+_FULFILLMENT_RECORD_KEYS = frozenset(
+    {
+        "shipmentTrackingNumber",
+        "shippingCarrierCode",
+        "fulfillmentId",
+        "shippedDate",
+        "shippingStep",
+        "lineItems",
+    }
+)
+
+
+def _has_record_keys(record: dict[str, Any], keys: frozenset[str]) -> bool:
+    return any(key in record for key in keys)
+
+
+def _unwrap_records(value: Any, keys: frozenset[str]) -> list[dict[str, Any]]:
+    """Return dict records from a list, one object, or a single nested wrapper."""
+    if isinstance(value, list):
+        records: list[dict[str, Any]] = []
+        for item in value:
+            if isinstance(item, dict):
+                if _has_record_keys(item, keys):
+                    records.append(item)
+                else:
+                    records.extend(_unwrap_records(item, keys))
+        return records
+    if isinstance(value, dict):
+        if _has_record_keys(value, keys):
+            return [value]
+        nested: list[dict[str, Any]] = []
+        for child in value.values():
+            if isinstance(child, dict | list):
+                nested.extend(_unwrap_records(child, keys))
+        return nested
+    return []
+
+
+def _collection_records(
+    value: Any, keys: frozenset[str]
+) -> tuple[list[dict[str, Any]], bool]:
+    """Return records and whether a present collection could not be read."""
+    if value is None or value in ("", {}, []):
+        return [], False
+    if isinstance(value, dict | list):
+        records = _unwrap_records(value, keys)
+        if not records:
+            return [], True
+        return records, False
+    return [], True
+
+
+def order_page_records(payload: Any) -> tuple[list[dict[str, Any]], bool]:
+    """Return order dicts from one Fulfillment page.
+
+    The second value is True when the page is incomplete or malformed. Callers
+    must keep the last good order summary instead of publishing an empty one.
+    """
+    if not isinstance(payload, dict) or "orders" not in payload:
+        return [], True
+    orders = payload.get("orders")
+    if orders is None:
+        if payload.get("total") in (0, "0"):
+            return [], False
+        return [], True
+    if isinstance(orders, list):
+        if not orders:
+            return [], False
+        records: list[dict[str, Any]] = []
+        for item in orders:
+            if not isinstance(item, dict):
+                return [], True
+            found = _unwrap_records(item, _ORDER_RECORD_KEYS)
+            if not found:
+                return [], True
+            records.extend(found)
+        return records, False
+    records, unreadable = _collection_records(orders, _ORDER_RECORD_KEYS)
+    if unreadable:
+        return [], True
+    return records, False
+
+
+def _listing_id_from_line(line: dict[str, Any]) -> str:
+    return str(line.get("legacyItemId") or line.get("listingId") or "").strip()
+
+
+def _append_listing_id(
+    listing_ids: list[str], seen: set[str], line: dict[str, Any]
+) -> None:
+    lid = _listing_id_from_line(line)
+    if lid and lid not in seen:
+        seen.add(lid)
+        listing_ids.append(lid)
+
+
+def _tracking_on_fulfillment(fulfillment: dict[str, Any]) -> bool:
+    if fulfillment.get("shipmentTrackingNumber"):
+        return True
+    step = fulfillment.get("shippingStep")
+    if isinstance(step, dict) and step.get("shipmentTrackingNumber"):
+        return True
+    nested, _unreadable = _collection_records(
+        fulfillment.get("lineItems"), _LINE_ITEM_RECORD_KEYS
+    )
+    return any(line.get("shipmentTrackingNumber") for line in nested)
+
+
 def normalize_order(
     raw: dict[str, Any], *, now: datetime | None = None
 ) -> dict[str, Any]:
     """Normalize one Fulfillment API order into a safe summary record."""
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
+    if not isinstance(raw, dict):
+        blank = _empty_normalized_order()
+        blank["_line_items_unreadable"] = True
+        return blank
     order_id = str(raw.get("orderId") or "")
     payment_status = str(raw.get("orderPaymentStatus") or "")
     fulfillment_status = str(raw.get("orderFulfillmentStatus") or "")
-    line_items = raw.get("lineItems") or []
+    raw_cancel = raw.get("cancelStatus")
+    cancel_state = (
+        str(raw_cancel.get("cancelState") or "").strip().upper()
+        if isinstance(raw_cancel, dict)
+        else ""
+    )
+    cancel_status = cancel_state or None
+    primary_lines, primary_unreadable = _collection_records(
+        raw.get("lineItems"), _LINE_ITEM_RECORD_KEYS
+    )
+    fulfillments, fulfillment_unreadable = _collection_records(
+        raw.get("shippingFulfillments"), _FULFILLMENT_RECORD_KEYS
+    )
+    start_instructions, start_unreadable = _collection_records(
+        raw.get("fulfillmentStartInstructions"), _FULFILLMENT_RECORD_KEYS
+    )
+    extra_lines: list[dict[str, Any]] = []
+    extra_unreadable = False
+    for fulfillment in (*fulfillments, *start_instructions):
+        nested, nested_unreadable = _collection_records(
+            fulfillment.get("lineItems"), _LINE_ITEM_RECORD_KEYS
+        )
+        extra_lines.extend(nested)
+        extra_unreadable = extra_unreadable or nested_unreadable
+    line_items = primary_lines or extra_lines
     first_item = line_items[0] if line_items else {}
+    listing_ids: list[str] = []
+    seen_listing_ids: set[str] = set()
+    for line in (*primary_lines, *extra_lines):
+        _append_listing_id(listing_ids, seen_listing_ids, line)
     listing_id = str(
         first_item.get("legacyItemId")
         or first_item.get("listingId")
@@ -159,21 +317,22 @@ def normalize_order(
     ship_by: datetime | None = None
     for line in line_items:
         instructions = line.get("lineItemFulfillmentInstructions") or {}
+        if not isinstance(instructions, dict):
+            continue
         candidate = _parse_ebay_datetime(instructions.get("shipByDate"))
         if candidate and (ship_by is None or candidate < ship_by):
             ship_by = candidate
 
-    has_tracking = False
-    for fulfillment in raw.get("shippingFulfillments") or []:
-        if fulfillment.get("shipmentTrackingNumber"):
-            has_tracking = True
-            break
-        for line in fulfillment.get("lineItems") or []:
-            if line.get("shipmentTrackingNumber"):
-                has_tracking = True
-                break
-        if has_tracking:
-            break
+    has_tracking = any(
+        _tracking_on_fulfillment(fulfillment)
+        for fulfillment in (*fulfillments, *start_instructions)
+    )
+    line_items_unreadable = not listing_ids and (
+        primary_unreadable
+        or fulfillment_unreadable
+        or start_unreadable
+        or extra_unreadable
+    )
 
     shipped = fulfillment_status == "FULFILLED"
     partial = fulfillment_status == "IN_PROGRESS"
@@ -197,9 +356,11 @@ def normalize_order(
         "order_id": order_id,
         "item_id": listing_id or None,
         "listing_id": listing_id or None,
+        "listing_ids": listing_ids,
         "title": title,
         "payment_status": payment_status,
         "fulfillment_status": fulfillment_status,
+        "cancel_status": cancel_status,
         "creation_date": _parse_ebay_datetime(raw.get("creationDate")),
         "ship_by": ship_by,
         "has_tracking": has_tracking,
@@ -210,12 +371,43 @@ def normalize_order(
         "partially_fulfilled": partial,
         "shipped": shipped,
         "paid": payment_status == "PAID",
+        "_line_items_unreadable": line_items_unreadable,
+    }
+
+
+def _empty_normalized_order() -> dict[str, Any]:
+    """Return an order record that callers drop because it has no id."""
+    return {
+        "order_id": "",
+        "item_id": None,
+        "listing_id": None,
+        "listing_ids": [],
+        "title": None,
+        "payment_status": "",
+        "fulfillment_status": "",
+        "cancel_status": None,
+        "creation_date": None,
+        "ship_by": None,
+        "has_tracking": False,
+        "awaiting_shipment": False,
+        "shipping_today": False,
+        "overdue": False,
+        "due_soon": False,
+        "partially_fulfilled": False,
+        "shipped": False,
+        "paid": False,
+        "_line_items_unreadable": False,
     }
 
 
 def summarize_orders(orders: list[dict[str, Any]]) -> dict[str, Any]:
     """Aggregate normalized orders into counts and an id map."""
-    by_id = {order["order_id"]: order for order in orders if order.get("order_id")}
+    cleaned: list[dict[str, Any]] = []
+    for order in orders:
+        item = dict(order)
+        item.pop("_line_items_unreadable", None)
+        cleaned.append(item)
+    by_id = {order["order_id"]: order for order in cleaned if order.get("order_id")}
     return {
         "awaiting_shipment": sum(
             1 for o in by_id.values() if o.get("awaiting_shipment")
@@ -269,7 +461,7 @@ def _metric_value(metrics: list[dict[str, Any]], key: str) -> float | None:
             return None
         try:
             return float(raw)
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             return None
     return None
 
@@ -418,7 +610,7 @@ def _coerce_int(value: Any) -> int | None:
         if value is None or value == "":
             return None
         return int(float(value))
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return None
 
 
@@ -427,7 +619,7 @@ def _coerce_float(value: Any) -> float | None:
         if value is None or value == "":
             return None
         return float(value)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return None
 
 
@@ -577,7 +769,7 @@ def parse_feedback_summary(payload: dict[str, Any]) -> dict[str, Any]:
                         or recent_negative
                         or 0
                     )
-                except (TypeError, ValueError):
+                except TypeError, ValueError:
                     continue
 
     seller_metrics = payload.get("sellerMetrics") or {}
@@ -663,7 +855,7 @@ def parse_awaiting_feedback_count(payload: dict[str, Any]) -> int:
     if total is not None:
         try:
             return int(total)
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             pass
     return len(items)
 
@@ -722,7 +914,7 @@ def summarize_messages(
     conversations: list[dict[str, Any]], *, now: datetime | None = None
 ) -> dict[str, Any]:
     """Aggregate conversation metadata into counts."""
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     by_id = {
         convo["conversation_id"]: convo
         for convo in conversations
@@ -752,27 +944,10 @@ def summarize_messages(
     }
 
 
-def orders_for_summary_attrs(orders_section: dict[str, Any]) -> dict[str, Any]:
-    """Return order counts plus sorted IDs for diagnostics-safe attributes."""
-    return {
-        **{k: v for k, v in orders_section.items() if k != "by_id"},
-        "order_ids": sorted(orders_section.get("by_id") or {}),
-    }
-
-
 # Near-limit when remaining capacity is low, or when used/(used+remaining) ≥ 90%.
 NEAR_LIMIT_QUANTITY_REMAINING = 10
 NEAR_LIMIT_AMOUNT_REMAINING = 100.0
 NEAR_LIMIT_USED_RATIO = 0.9
-
-
-def _parse_money_amount(value: Any) -> tuple[float | None, str | None]:
-    """Extract (amount, currency) from an eBay Amount object or scalar."""
-    if isinstance(value, dict):
-        return _coerce_float(value.get("value")), (
-            str(value["currency"]) if value.get("currency") else None
-        )
-    return _coerce_float(value), None
 
 
 def _used_ratio_near_limit(used: float | None, remaining: float | None) -> bool:
@@ -913,10 +1088,6 @@ def parse_last_payout(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-_FAILED_PAYOUT_STATUSES = frozenset({"RETRYABLE_FAILED", "TERMINAL_FAILED"})
-_RETURNED_PAYOUT_STATUSES = frozenset({"REVERSED"})
-
-
 def parse_payout_status_page(
     payload: dict[str, Any], *, status_kind: str
 ) -> dict[str, Any]:
@@ -959,42 +1130,6 @@ def parse_payout_status_page(
     return {
         "failed_payout_count": count,
         "returned_payout_count": 0,
-        "last_failed_payout_date": last_failed.isoformat() if last_failed else None,
-    }
-
-
-def parse_failed_payouts(payload: dict[str, Any]) -> dict[str, Any]:
-    """Count failed/returned payouts from an unfiltered payout page."""
-    payouts = payload.get("payouts") or payload.get("payout") or []
-    if isinstance(payouts, dict):
-        payouts = [payouts]
-    if not isinstance(payouts, list):
-        payouts = []
-
-    failed = 0
-    returned = 0
-    last_failed: datetime | None = None
-    for raw in payouts:
-        if not isinstance(raw, dict):
-            continue
-        status = str(raw.get("payoutStatus") or raw.get("status") or "").upper()
-        stamp = _parse_ebay_datetime(
-            raw.get("lastAttemptedPayoutDate")
-            or raw.get("payoutDate")
-            or raw.get("creationDate")
-        )
-        if status in _FAILED_PAYOUT_STATUSES:
-            failed += 1
-        elif status in _RETURNED_PAYOUT_STATUSES:
-            returned += 1
-        else:
-            continue
-        if stamp is not None and (last_failed is None or stamp > last_failed):
-            last_failed = stamp
-
-    return {
-        "failed_payout_count": failed,
-        "returned_payout_count": returned,
         "last_failed_payout_date": last_failed.isoformat() if last_failed else None,
     }
 
@@ -1064,14 +1199,14 @@ def parse_payout_summary(payload: dict[str, Any]) -> dict[str, Any]:
 
 def finances_date_range_filter(field: str, start: datetime, end: datetime) -> str:
     """Build a Finances OpenAPI date-range filter value."""
-    start_s = start.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
-    end_s = end.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    start_s = start.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    end_s = end.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.000Z")
     return f"{field}:[{start_s}..{end_s}]"
 
 
 def utc_day_bounds(now: datetime | None = None) -> tuple[datetime, datetime]:
     """Return UTC start/end for the calendar day containing ``now``."""
-    stamp = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    stamp = (now or datetime.now(UTC)).astimezone(UTC)
     start = stamp.replace(hour=0, minute=0, second=0, microsecond=0)
     end = start + timedelta(days=1) - timedelta(milliseconds=1)
     return start, end
@@ -1079,7 +1214,7 @@ def utc_day_bounds(now: datetime | None = None) -> tuple[datetime, datetime]:
 
 def utc_month_bounds(now: datetime | None = None) -> tuple[datetime, datetime]:
     """Return UTC start/end for the calendar month containing ``now``."""
-    stamp = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    stamp = (now or datetime.now(UTC)).astimezone(UTC)
     start = stamp.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     if start.month == 12:
         next_month = start.replace(year=start.year + 1, month=1)
@@ -1093,6 +1228,6 @@ def utc_rolling_days_bounds(
     days: int, now: datetime | None = None
 ) -> tuple[datetime, datetime]:
     """Return UTC start/end for a rolling window ending at ``now``."""
-    end = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    end = (now or datetime.now(UTC)).astimezone(UTC)
     start = end - timedelta(days=days)
     return start, end

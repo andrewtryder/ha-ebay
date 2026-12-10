@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock
@@ -123,13 +123,13 @@ def test_item_sensors_are_added_after_late_coordinator_data() -> None:
             "123": {
                 "item_id": "123",
                 "bid_count": 1,
-                "end_time": datetime.now(timezone.utc) + timedelta(minutes=30),
+                "end_time": datetime.now(UTC) + timedelta(minutes=30),
                 "seconds_left": 1800,
             }
         },
         "watched": {},
         "bidding": {},
-        "last_successful_update": datetime.now(timezone.utc),
+        "last_successful_update": datetime.now(UTC),
     }
 
     listener()
@@ -159,7 +159,7 @@ def test_item_sensor_availability_follows_current_cap_selection() -> None:
                 "001": {"item_id": "001", "current_price": 10},
             },
             "bidding": {},
-            "last_successful_update": datetime.now(timezone.utc),
+            "last_successful_update": datetime.now(UTC),
         },
     )
     entry = Mock(entry_id="entry-1")
@@ -185,7 +185,7 @@ def test_item_sensor_availability_follows_current_cap_selection() -> None:
 
 def test_item_sensor_uses_title_name_monetary_and_end_time() -> None:
     """Per-item sensors expose title names, monetary units, and end_time timestamps."""
-    end_time = datetime.now(timezone.utc) + timedelta(hours=1)
+    end_time = datetime.now(UTC) + timedelta(hours=1)
     coordinator = _SelectionCoordinator(
         options={
             **DEFAULT_OPTIONS,
@@ -206,7 +206,7 @@ def test_item_sensor_uses_title_name_monetary_and_end_time() -> None:
                 },
             },
             "bidding": {},
-            "last_successful_update": datetime.now(timezone.utc),
+            "last_successful_update": datetime.now(UTC),
         },
     )
     entry = Mock(entry_id="entry-1")
@@ -321,7 +321,7 @@ def test_setup_retains_stale_registered_item_sensors_during_grace(
                     "001": {"item_id": "001", "current_price": 10},
                 },
                 "bidding": {},
-                "last_successful_update": datetime.now(timezone.utc),
+                "last_successful_update": datetime.now(UTC),
             },
         ),
     )
@@ -380,11 +380,11 @@ def test_setup_removes_stale_registered_item_sensors_past_grace(
                 "001": {"item_id": "001", "current_price": 10},
             },
             "bidding": {},
-            "last_successful_update": datetime.now(timezone.utc),
+            "last_successful_update": datetime.now(UTC),
         },
     )
     coordinator.inactive_item_sensors["entry-1_watched_999_price"] = datetime.now(
-        timezone.utc
+        UTC
     ) - timedelta(days=8)
     entry = Mock(entry_id="entry-1", runtime_data=coordinator)
     added: list[list[Any]] = []
@@ -838,13 +838,13 @@ def test_sold_unsold_window_days_attribute() -> None:
 
 
 def test_should_fetch_sold_unsold_on_disappearance_or_stale() -> None:
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timedelta
 
     from custom_components.ebay.parsers.trading_builders import (
         _should_fetch_sold_unsold,
     )
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     assert _should_fetch_sold_unsold({"a": {}}, {}, None, now=now) is True
     assert (
         _should_fetch_sold_unsold(
@@ -871,7 +871,7 @@ def test_summary_sensor_items_attribute_formatting_and_capping() -> None:
         _format_summary_items,
     )
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     # 1. Selling items with extra metrics
     selling_data = {
         f"item_{i}": {

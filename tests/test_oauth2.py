@@ -79,6 +79,21 @@ EXPECTED_AUTH_CODE_SCOPES = {
 }
 
 
+def _verified_account_identity() -> dict[str, Any]:
+    """Return the verified legacy identity shared by manual reauth cases."""
+    return {
+        "entry_id": "entry-1",
+        "environment": "production",
+        "client_id": "client-id",
+        "account_id": "test_user_id",
+        "identifier_type": "eias_token",
+        "username": "test_user",
+        "binding_state": "verified",
+        "provenance": "authenticated_get_user",
+        "reauth_generation": 0,
+    }
+
+
 def _flow_data(**overrides: str) -> dict[str, str]:
     data = {
         CONF_ENVIRONMENT: "production",
@@ -482,9 +497,7 @@ def test_oauth_errors_compat_classes_when_ha_import_fails(
     import importlib
     import sys
 
-    monkeypatch.setitem(
-        sys.modules, "homeassistant.helpers.config_entry_oauth2_flow", None
-    )
+    monkeypatch.setitem(sys.modules, "homeassistant.exceptions", None)
     sys.modules.pop("custom_components.ebay.oauth_errors", None)
     mod = importlib.import_module("custom_components.ebay.oauth_errors")
     err = mod.OAuth2TokenRequestError("boom")
@@ -832,7 +845,11 @@ def test_reauth_bypasses_introductory_guidance_and_preserves_keys(
     result_confirm = asyncio.run(flow.async_step_reauth_confirm())
     assert result_confirm["type"] == "menu"
     assert result_confirm["step_id"] == "reauth_confirm"
-    assert result_confirm["menu_options"] == ["credentials"]
+    assert result_confirm["menu_options"] == [
+        "reauth_reuse_credentials",
+        "adjust_capabilities",
+        "credentials",
+    ]
 
     # Confirming reauth leads directly to credentials without showing user or redirect_guidance
     result_creds = asyncio.run(flow.async_step_reauth_confirm({}))
@@ -1124,17 +1141,7 @@ def test_manual_reauth_updates_existing_entry(
             "title": "eBay (test_user)",
             "data": {
                 **_flow_data(),
-                CONF_ACCOUNT_IDENTITY: {
-                    "entry_id": "entry-1",
-                    "environment": "production",
-                    "client_id": "client-id",
-                    "account_id": "test_user_id",
-                    "identifier_type": "eias_token",
-                    "username": "test_user",
-                    "binding_state": "verified",
-                    "provenance": "authenticated_get_user",
-                    "reauth_generation": 0,
-                },
+                CONF_ACCOUNT_IDENTITY: _verified_account_identity(),
             },
         },
     )()
@@ -1226,17 +1233,7 @@ def test_reauth_updates_existing_entry(monkeypatch: pytest.MonkeyPatch) -> None:
             "title": "eBay (test_user)",
             "data": {
                 **_flow_data(),
-                CONF_ACCOUNT_IDENTITY: {
-                    "entry_id": "entry-1",
-                    "environment": "production",
-                    "client_id": "client-id",
-                    "account_id": "test_user_id",
-                    "identifier_type": "eias_token",
-                    "username": "test_user",
-                    "binding_state": "verified",
-                    "provenance": "authenticated_get_user",
-                    "reauth_generation": 0,
-                },
+                CONF_ACCOUNT_IDENTITY: _verified_account_identity(),
             },
         },
     )()
@@ -1366,7 +1363,11 @@ def test_reauth_confirm_credentials_form_serializes_and_validates(
     confirm = asyncio.run(flow.async_step_reauth(entry.data))
     assert confirm["type"] == "menu"
     assert confirm["step_id"] == "reauth_confirm"
-    assert confirm["menu_options"] == ["credentials"]
+    assert confirm["menu_options"] == [
+        "reauth_reuse_credentials",
+        "adjust_capabilities",
+        "credentials",
+    ]
 
     credentials = asyncio.run(flow.async_step_reauth_confirm({}))
     assert credentials["type"] == "form"
@@ -1791,17 +1792,7 @@ def test_reauth_success_commits_pending_options(
                 **_flow_data(),
                 CONF_OAUTH_SCOPES: CORE_SCOPE,
                 CONF_PENDING_OPTIONS: pending,
-                CONF_ACCOUNT_IDENTITY: {
-                    "entry_id": "entry-1",
-                    "environment": "production",
-                    "client_id": "client-id",
-                    "account_id": "test_user_id",
-                    "identifier_type": "eias_token",
-                    "username": "test_user",
-                    "binding_state": "verified",
-                    "provenance": "authenticated_get_user",
-                    "reauth_generation": 0,
-                },
+                CONF_ACCOUNT_IDENTITY: _verified_account_identity(),
             },
             "options": {"feedback_enabled": False},
             "title": "eBay",

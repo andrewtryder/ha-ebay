@@ -59,6 +59,50 @@ class EbayApiError(EbayError):
         self.status = status
 
 
+class EbayTradingOperationUnavailableError(EbayApiError):
+    """A Trading XML operation was decommissioned or reported unsupported."""
+
+    def __init__(
+        self,
+        message: str = "eBay Trading API operation is unavailable or decommissioned",
+        *,
+        status: int | None = 410,
+        call_name: str | None = None,
+        permanent: bool = True,
+        reason: str = "operation_decommissioned",
+    ) -> None:
+        super().__init__(message, status=status)
+        self.call_name = call_name
+        self.permanent = permanent
+        self.reason = reason
+
+
+class EbayGraphQLPermissionError(EbayApiError):
+    """Permanent GraphQL permission, scope, or entitlement denial (HTTP 403 / FORBIDDEN)."""
+
+    def __init__(
+        self,
+        message: str = "eBay GraphQL operation forbidden",
+        *,
+        error_code: str | None = None,
+    ) -> None:
+        super().__init__(message, status=403)
+        self.error_code = error_code
+
+
+class EbayGraphQLRateLimitError(EbayApiError):
+    """GraphQL operation throttled (HTTP 429 or GraphQL RATE_LIMITED)."""
+
+    def __init__(
+        self,
+        message: str = "eBay GraphQL operation rate limited",
+        *,
+        retry_after: float = 60.0,
+    ) -> None:
+        super().__init__(message, status=429)
+        self.retry_after = retry_after
+
+
 class EbayPartialFailure(EbayError):
     """Optional eBay API section failed."""
 
@@ -223,32 +267,6 @@ def build_api_failure(
         classification=classification,
         mapped_category=mapped_category,
     )
-
-
-def build_partial_failure_detail(
-    *,
-    mapped_category: str | None = None,
-    request_category: str | None = None,
-    http_status: int | None = None,
-    errors: list[dict[str, Any]] | None = None,
-    source: str | None = None,
-    reason: str | None = None,
-    failure: ApiFailure | None = None,
-) -> dict[str, Any]:
-    """Build a diagnostics-safe soft-failure detail record."""
-    if failure is not None:
-        return failure.to_dict()
-    detail: dict[str, Any] = {
-        "mapped_category": mapped_category,
-        "request_category": request_category,
-        "http_status": http_status,
-        "errors": list(errors or []),
-    }
-    if source:
-        detail["source"] = source
-    if reason:
-        detail["reason"] = reason
-    return detail
 
 
 def merge_partial_failure_details(

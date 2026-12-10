@@ -7,7 +7,7 @@ import base64
 import json
 import logging
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from typing import Any, NoReturn
 
 import aiohttp
@@ -35,11 +35,13 @@ from .errors import (
     classify_rest_status,
     map_rest_failure_category,
 )
+from .scopes import parse_scope_set
 from .resilience import (
     BoundedRetryPolicy,
     EndpointFamily,
     RateLimitTracker,
     parse_retry_after,
+    rest_budget_bucket,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -161,19 +163,19 @@ class RestClientMixin:
         """Return whether the cached access token is close to expiry."""
         if self._access_token_expires_at is None:
             return True
-        return (
-            datetime.now(timezone.utc) + TOKEN_REFRESH_MARGIN
-            >= self._access_token_expires_at
-        )
+        return datetime.now(UTC) + TOKEN_REFRESH_MARGIN >= self._access_token_expires_at
 
     def _store_access_token(self, payload: dict[str, Any]) -> None:
-        """Cache an access token and its expiry."""
+        """Cache an access token, its expiry, and any token-response scopes."""
         self._access_token = payload["access_token"]
+        returned_scope = payload.get("scope")
+        if isinstance(returned_scope, str) and returned_scope.strip():
+            self._token_response_scopes = parse_scope_set(returned_scope)
         expires_in = _to_int(payload.get("expires_in"))
         if expires_in is None:
-            self._access_token_expires_at = datetime.now(timezone.utc)
+            self._access_token_expires_at = datetime.now(UTC)
             return
-        self._access_token_expires_at = datetime.now(timezone.utc) + timedelta(
+        self._access_token_expires_at = datetime.now(UTC) + timedelta(
             seconds=expires_in
         )
 
@@ -214,12 +216,19 @@ class RestClientMixin:
         trading_remaining = tracker.cooldown_remaining(
             EndpointFamily.TRADING, getattr(self, "client_id", None)
         )
-        return {
+        diag: dict[str, Any] = {
             "throttled": (rest_remaining > 0.0 or trading_remaining > 0.0),
             "rest_cooldown_remaining_seconds": round(rest_remaining, 1),
             "trading_cooldown_remaining_seconds": round(trading_remaining, 1),
             "last_retry_count": getattr(self, "_last_retry_count", 0),
         }
+        if callable(getattr(tracker, "budget_usage_snapshot", None)):
+            budget_usage = tracker.budget_usage_snapshot(
+                getattr(self, "client_id", None)
+            )
+            if budget_usage:
+                diag["budget_usage"] = budget_usage
+        return diag
 
     async def async_refresh_access_token(
         self, *, failed_token: str | None = None
@@ -372,6 +381,7 @@ class RestClientMixin:
         allow_404: bool = False,
         operation: str | None = None,
         accept_language: str | None = None,
+        extra_headers: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         """GET a JSON REST resource with auth retry and bounded retries."""
         op = operation or f"{partial_category}.get"
@@ -405,6 +415,7 @@ class RestClientMixin:
                     allow_404=allow_404,
                     operation=operation,
                     accept_language=accept_language,
+                    extra_headers=extra_headers,
                     deadline=deadline,
                 )
             except EbayAuthError as exc:
@@ -442,7 +453,7 @@ class RestClientMixin:
                         await policy.async_wait(delay)
                         continue
                 raise
-            except (asyncio.CancelledError, EbayParseError):
+            except asyncio.CancelledError, EbayParseError:
                 raise
             except Exception as exc:
                 if policy.is_transient_exception(exc):
@@ -491,6 +502,7 @@ class RestClientMixin:
         allow_404: bool = False,
         operation: str | None = None,
         accept_language: str | None = None,
+        extra_headers: dict[str, str] | None = None,
         deadline: float | None = None,
     ) -> dict[str, Any]:
         """GET a JSON REST resource once without retrying."""
@@ -549,6 +561,22 @@ class RestClientMixin:
         }
         if language:
             headers["Accept-Language"] = language
+        if extra_headers:
+            headers.update(extra_headers)
+
+        if callable(getattr(tracker, "try_consume_budget", None)):
+            bucket = rest_budget_bucket(op, partial_category)
+            allowed, reason = tracker.try_consume_budget(bucket, client_id)
+            if not allowed:
+                failure = build_api_failure(
+                    op,
+                    url,
+                    429,
+                    {"error": reason or "local_budget_exceeded"},
+                    partial_category,
+                    "transient",
+                )
+                self._raise_partial_failure(partial_category, failure=failure)
 
         try:
             async with self._session.get(
@@ -584,7 +612,7 @@ class RestClientMixin:
                         error_payload = _safe_ebay_error_payload(
                             await response.json(content_type=None)
                         )
-                    except (aiohttp.ContentTypeError, json.JSONDecodeError):
+                    except aiohttp.ContentTypeError, json.JSONDecodeError:
                         error_payload = None
 
                     classification = classify_rest_status(
@@ -619,7 +647,7 @@ class RestClientMixin:
                         error_payload = _safe_ebay_error_payload(
                             await response.json(content_type=None)
                         )
-                    except (aiohttp.ContentTypeError, json.JSONDecodeError):
+                    except aiohttp.ContentTypeError, json.JSONDecodeError:
                         error_payload = None
 
                     classification = classify_rest_status(

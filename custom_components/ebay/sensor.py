@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from typing import Any
 
 from homeassistant.components.sensor import (
@@ -85,472 +85,182 @@ class EbayDiagnosticSensorDescription(SensorEntityDescription):
     attrs_fn: Callable[[EbayDataUpdateCoordinator], dict[str, Any]] | None = None
 
 
+def _summary(
+    key: str,
+    feature: str | None = None,
+    /,
+    **kwargs: Any,
+) -> EbaySummarySensorDescription:
+    """Describe a summary sensor whose translation key matches its entity key."""
+    value_key = kwargs.pop("value_key", key)
+    return EbaySummarySensorDescription(
+        key=key,
+        translation_key=key,
+        value_key=value_key,
+        feature=feature,
+        **kwargs,
+    )
+
+
+def _count(key: str, feature: str, **kwargs: Any) -> EbaySummarySensorDescription:
+    """Describe an enabled measurement summary sensor."""
+    return _summary(key, feature, state_class=SensorStateClass.MEASUREMENT, **kwargs)
+
+
+def _hidden_count(
+    key: str, feature: str, **kwargs: Any
+) -> EbaySummarySensorDescription:
+    """Describe a disabled-by-default measurement summary sensor."""
+    return _count(key, feature, entity_registry_enabled_default=False, **kwargs)
+
+
+def _diagnostic_count(
+    key: str, feature: str, **kwargs: Any
+) -> EbaySummarySensorDescription:
+    """Describe a disabled diagnostic measurement summary sensor."""
+    return _hidden_count(
+        key, feature, entity_category=EntityCategory.DIAGNOSTIC, **kwargs
+    )
+
+
+def _enum_sensor(
+    key: str,
+    feature: str,
+    options: list[str],
+    **kwargs: Any,
+) -> EbaySummarySensorDescription:
+    """Describe an enum summary sensor."""
+    return _summary(
+        key,
+        feature,
+        device_class=SensorDeviceClass.ENUM,
+        options=options,
+        **kwargs,
+    )
+
+
+def _timestamp_sensor(
+    key: str,
+    feature: str | None = None,
+    /,
+    **kwargs: Any,
+) -> EbaySummarySensorDescription:
+    """Describe a timestamp summary sensor."""
+    return _summary(key, feature, device_class=SensorDeviceClass.TIMESTAMP, **kwargs)
+
+
 SUMMARY_SENSORS = [
-    EbaySummarySensorDescription(
-        key="active_selling_items",
-        translation_key="active_selling_items",
-        value_key="active_selling_items",
-        feature=CONF_SELLING_ENABLED,
-        state_class=SensorStateClass.MEASUREMENT,
-    ),
-    EbaySummarySensorDescription(
-        key="watched_items",
-        translation_key="watched_items",
-        value_key="watched_items",
-        feature=CONF_BUYING_ENABLED,
-        state_class=SensorStateClass.MEASUREMENT,
-    ),
-    EbaySummarySensorDescription(
-        key="bidding_items",
-        translation_key="bidding_items",
-        value_key="bidding_items",
-        feature=CONF_BUYING_ENABLED,
-        state_class=SensorStateClass.MEASUREMENT,
-    ),
-    EbaySummarySensorDescription(
-        key="selling_total_bids",
-        translation_key="selling_total_bids",
-        value_key="selling_total_bids",
-        feature=CONF_SELLING_ENABLED,
-        state_class=SensorStateClass.MEASUREMENT,
-    ),
-    EbaySummarySensorDescription(
-        key="selling_total_offers",
-        translation_key="selling_total_offers",
-        value_key="selling_total_offers",
-        feature=CONF_SELLING_ENABLED,
-        state_class=SensorStateClass.MEASUREMENT,
-    ),
-    EbaySummarySensorDescription(
-        key="active_listings_quantity_sold",
-        translation_key="active_listings_quantity_sold",
-        value_key="active_listings_quantity_sold",
-        feature=CONF_SELLING_ENABLED,
-        state_class=SensorStateClass.MEASUREMENT,
-    ),
-    EbaySummarySensorDescription(
-        key="sold_items_count",
-        translation_key="sold_items_count",
-        value_key="sold_items_count",
-        feature=CONF_SELLING_ENABLED,
-        state_class=SensorStateClass.MEASUREMENT,
-    ),
-    EbaySummarySensorDescription(
-        key="unsold_items_count",
-        translation_key="unsold_items_count",
-        value_key="unsold_items_count",
-        feature=CONF_SELLING_ENABLED,
-        state_class=SensorStateClass.MEASUREMENT,
-    ),
-    EbaySummarySensorDescription(
-        key="selling_total_watchers",
-        translation_key="selling_total_watchers",
-        value_key="selling_total_watchers",
-        feature=CONF_SELLING_ENABLED,
-        state_class=SensorStateClass.MEASUREMENT,
-    ),
-    EbaySummarySensorDescription(
-        key="selling_total_views",
-        translation_key="selling_total_views",
-        value_key="selling_total_views",
-        feature=CONF_SELLING_ENABLED,
-        state_class=SensorStateClass.MEASUREMENT,
-    ),
-    EbaySummarySensorDescription(
-        key="watched_ending_soon",
-        translation_key="watched_ending_soon",
-        value_key="watched_ending_soon",
-        feature=CONF_BUYING_ENABLED,
-        state_class=SensorStateClass.MEASUREMENT,
-    ),
-    EbaySummarySensorDescription(
-        key="selling_ending_soon",
-        translation_key="selling_ending_soon",
-        value_key="selling_ending_soon",
-        feature=CONF_SELLING_ENABLED,
-        state_class=SensorStateClass.MEASUREMENT,
-    ),
-    EbaySummarySensorDescription(
-        key="orders_awaiting_shipment",
-        translation_key="orders_awaiting_shipment",
-        value_key="orders_awaiting_shipment",
-        feature=CONF_FULFILLMENT_ENABLED,
-        state_class=SensorStateClass.MEASUREMENT,
-        entity_registry_enabled_default=False,
-    ),
-    EbaySummarySensorDescription(
-        key="orders_shipping_today",
-        translation_key="orders_shipping_today",
-        value_key="orders_shipping_today",
-        feature=CONF_FULFILLMENT_ENABLED,
-        state_class=SensorStateClass.MEASUREMENT,
-        entity_registry_enabled_default=False,
-    ),
-    EbaySummarySensorDescription(
-        key="orders_overdue",
-        translation_key="orders_overdue",
-        value_key="orders_overdue",
-        feature=CONF_FULFILLMENT_ENABLED,
-        state_class=SensorStateClass.MEASUREMENT,
-    ),
-    EbaySummarySensorDescription(
-        key="orders_shipped",
-        translation_key="orders_shipped",
-        value_key="orders_shipped",
-        feature=CONF_FULFILLMENT_ENABLED,
-        state_class=SensorStateClass.MEASUREMENT,
-        entity_registry_enabled_default=False,
-    ),
-    EbaySummarySensorDescription(
-        key="orders_partially_fulfilled",
-        translation_key="orders_partially_fulfilled",
-        value_key="orders_partially_fulfilled",
-        feature=CONF_FULFILLMENT_ENABLED,
-        state_class=SensorStateClass.MEASUREMENT,
-        entity_registry_enabled_default=False,
-    ),
-    EbaySummarySensorDescription(
-        key="open_payment_disputes",
-        translation_key="open_payment_disputes",
-        value_key="open_payment_disputes",
-        feature=CONF_FULFILLMENT_ENABLED,
-        state_class=SensorStateClass.MEASUREMENT,
-    ),
-    EbaySummarySensorDescription(
-        key="seller_level",
-        translation_key="seller_level",
-        value_key="seller_level",
-        feature=CONF_SELLER_STANDARDS_ENABLED,
-        device_class=SensorDeviceClass.ENUM,
-        options=SELLER_LEVEL_OPTIONS,
-    ),
-    EbaySummarySensorDescription(
-        key="transaction_defect_rate",
-        translation_key="transaction_defect_rate",
-        value_key="transaction_defect_rate",
-        feature=CONF_SELLER_STANDARDS_ENABLED,
-        entity_category=EntityCategory.DIAGNOSTIC,
-        entity_registry_enabled_default=False,
+    _count("active_selling_items", CONF_SELLING_ENABLED),
+    _count("watched_items", CONF_BUYING_ENABLED),
+    _count("bidding_items", CONF_BUYING_ENABLED),
+    _count("selling_total_bids", CONF_SELLING_ENABLED),
+    _count("selling_total_offers", CONF_SELLING_ENABLED),
+    _count("active_listings_quantity_sold", CONF_SELLING_ENABLED),
+    _count("sold_items_count", CONF_SELLING_ENABLED),
+    _count("unsold_items_count", CONF_SELLING_ENABLED),
+    _count("selling_total_watchers", CONF_SELLING_ENABLED),
+    _count("selling_total_views", CONF_SELLING_ENABLED),
+    _count("watched_ending_soon", CONF_BUYING_ENABLED),
+    _count("selling_ending_soon", CONF_SELLING_ENABLED),
+    _hidden_count("orders_awaiting_shipment", CONF_FULFILLMENT_ENABLED),
+    _hidden_count("orders_shipping_today", CONF_FULFILLMENT_ENABLED),
+    _count("orders_overdue", CONF_FULFILLMENT_ENABLED),
+    _hidden_count("orders_shipped", CONF_FULFILLMENT_ENABLED),
+    _hidden_count("orders_partially_fulfilled", CONF_FULFILLMENT_ENABLED),
+    _count("open_payment_disputes", CONF_FULFILLMENT_ENABLED),
+    _enum_sensor("seller_level", CONF_SELLER_STANDARDS_ENABLED, SELLER_LEVEL_OPTIONS),
+    _diagnostic_count(
+        "transaction_defect_rate",
+        CONF_SELLER_STANDARDS_ENABLED,
         native_unit_of_measurement=PERCENTAGE,
-        state_class=SensorStateClass.MEASUREMENT,
     ),
-    EbaySummarySensorDescription(
-        key="late_shipment_rate",
-        translation_key="late_shipment_rate",
-        value_key="late_shipment_rate",
-        feature=CONF_SELLER_STANDARDS_ENABLED,
-        entity_category=EntityCategory.DIAGNOSTIC,
-        entity_registry_enabled_default=False,
+    _diagnostic_count(
+        "late_shipment_rate",
+        CONF_SELLER_STANDARDS_ENABLED,
         native_unit_of_measurement=PERCENTAGE,
-        state_class=SensorStateClass.MEASUREMENT,
     ),
-    EbaySummarySensorDescription(
-        key="cases_closed_without_seller_resolution",
-        translation_key="cases_closed_without_seller_resolution",
-        value_key="cases_closed_without_seller_resolution",
-        feature=CONF_SELLER_STANDARDS_ENABLED,
+    _diagnostic_count(
+        "cases_closed_without_seller_resolution",
+        CONF_SELLER_STANDARDS_ENABLED,
+    ),
+    _enum_sensor(
+        "item_not_received_metric",
+        CONF_SELLER_STANDARDS_ENABLED,
+        CUSTOMER_SERVICE_RATING_OPTIONS,
         entity_category=EntityCategory.DIAGNOSTIC,
         entity_registry_enabled_default=False,
-        state_class=SensorStateClass.MEASUREMENT,
     ),
-    EbaySummarySensorDescription(
-        key="item_not_received_metric",
-        translation_key="item_not_received_metric",
-        value_key="item_not_received_metric",
-        feature=CONF_SELLER_STANDARDS_ENABLED,
+    _enum_sensor(
+        "item_not_as_described_metric",
+        CONF_SELLER_STANDARDS_ENABLED,
+        CUSTOMER_SERVICE_RATING_OPTIONS,
         entity_category=EntityCategory.DIAGNOSTIC,
         entity_registry_enabled_default=False,
-        device_class=SensorDeviceClass.ENUM,
-        options=CUSTOMER_SERVICE_RATING_OPTIONS,
     ),
-    EbaySummarySensorDescription(
-        key="item_not_as_described_metric",
-        translation_key="item_not_as_described_metric",
-        value_key="item_not_as_described_metric",
-        feature=CONF_SELLER_STANDARDS_ENABLED,
+    _timestamp_sensor(
+        "seller_next_evaluation_date",
+        CONF_SELLER_STANDARDS_ENABLED,
         entity_category=EntityCategory.DIAGNOSTIC,
         entity_registry_enabled_default=False,
-        device_class=SensorDeviceClass.ENUM,
-        options=CUSTOMER_SERVICE_RATING_OPTIONS,
     ),
-    EbaySummarySensorDescription(
-        key="seller_next_evaluation_date",
-        translation_key="seller_next_evaluation_date",
-        value_key="seller_next_evaluation_date",
-        feature=CONF_SELLER_STANDARDS_ENABLED,
-        entity_category=EntityCategory.DIAGNOSTIC,
-        entity_registry_enabled_default=False,
-        device_class=SensorDeviceClass.TIMESTAMP,
-    ),
-    EbaySummarySensorDescription(
-        key="feedback_score",
-        translation_key="feedback_score",
-        value_key="feedback_score",
-        feature=CONF_FEEDBACK_ENABLED,
-        state_class=SensorStateClass.MEASUREMENT,
-    ),
-    EbaySummarySensorDescription(
-        key="positive_feedback_percent",
-        translation_key="positive_feedback_percent",
-        value_key="positive_feedback_percent",
-        feature=CONF_FEEDBACK_ENABLED,
+    _count("feedback_score", CONF_FEEDBACK_ENABLED),
+    _count(
+        "positive_feedback_percent",
+        CONF_FEEDBACK_ENABLED,
         native_unit_of_measurement=PERCENTAGE,
-        state_class=SensorStateClass.MEASUREMENT,
     ),
-    EbaySummarySensorDescription(
-        key="recent_positive_feedback",
-        translation_key="recent_positive_feedback",
-        value_key="recent_positive_feedback",
-        feature=CONF_FEEDBACK_ENABLED,
-        state_class=SensorStateClass.MEASUREMENT,
-        entity_registry_enabled_default=False,
-    ),
-    EbaySummarySensorDescription(
-        key="recent_neutral_feedback",
-        translation_key="recent_neutral_feedback",
-        value_key="recent_neutral_feedback",
-        feature=CONF_FEEDBACK_ENABLED,
-        state_class=SensorStateClass.MEASUREMENT,
-        entity_registry_enabled_default=False,
-    ),
-    EbaySummarySensorDescription(
-        key="recent_negative_feedback",
-        translation_key="recent_negative_feedback",
-        value_key="recent_negative_feedback",
-        feature=CONF_FEEDBACK_ENABLED,
-        state_class=SensorStateClass.MEASUREMENT,
-        entity_registry_enabled_default=False,
-    ),
-    EbaySummarySensorDescription(
-        key="items_awaiting_feedback",
-        translation_key="items_awaiting_feedback",
-        value_key="items_awaiting_feedback",
-        feature=CONF_FEEDBACK_ENABLED,
-        state_class=SensorStateClass.MEASUREMENT,
-        entity_registry_enabled_default=False,
-    ),
-    EbaySummarySensorDescription(
-        key="unread_conversations",
-        translation_key="unread_conversations",
-        value_key="unread_conversations",
-        feature=CONF_MESSAGES_ENABLED,
-        state_class=SensorStateClass.MEASUREMENT,
-    ),
-    EbaySummarySensorDescription(
-        key="buyer_question_conversations",
-        translation_key="buyer_question_conversations",
-        value_key="buyer_question_conversations",
-        feature=CONF_MESSAGES_ENABLED,
-        state_class=SensorStateClass.MEASUREMENT,
-        entity_registry_enabled_default=False,
-    ),
-    EbaySummarySensorDescription(
-        key="oldest_unanswered_message_hours",
-        translation_key="oldest_unanswered_message_hours",
-        value_key="oldest_unanswered_message_hours",
-        feature=CONF_MESSAGES_ENABLED,
+    _hidden_count("recent_positive_feedback", CONF_FEEDBACK_ENABLED),
+    _hidden_count("recent_neutral_feedback", CONF_FEEDBACK_ENABLED),
+    _hidden_count("recent_negative_feedback", CONF_FEEDBACK_ENABLED),
+    _hidden_count("items_awaiting_feedback", CONF_FEEDBACK_ENABLED),
+    _count("unread_conversations", CONF_MESSAGES_ENABLED),
+    _hidden_count("buyer_question_conversations", CONF_MESSAGES_ENABLED),
+    _hidden_count(
+        "oldest_unanswered_message_hours",
+        CONF_MESSAGES_ENABLED,
         native_unit_of_measurement=UnitOfTime.HOURS,
-        state_class=SensorStateClass.MEASUREMENT,
+    ),
+    _hidden_count("listing_amount_remaining", CONF_ACCOUNT_PRIVILEGES_ENABLED),
+    _hidden_count("listing_amount_used", CONF_ACCOUNT_PRIVILEGES_ENABLED),
+    _hidden_count("listing_quantity_remaining", CONF_ACCOUNT_PRIVILEGES_ENABLED),
+    _hidden_count("listing_quantity_used", CONF_ACCOUNT_PRIVILEGES_ENABLED),
+    _hidden_count("available_funds", CONF_FINANCES_ENABLED),
+    _hidden_count("pending_funds", CONF_FINANCES_ENABLED),
+    _hidden_count("held_funds", CONF_FINANCES_ENABLED),
+    _hidden_count("last_payout_amount", CONF_FINANCES_ENABLED),
+    _summary(
+        "last_payout_status",
+        CONF_FINANCES_ENABLED,
         entity_registry_enabled_default=False,
     ),
-    EbaySummarySensorDescription(
-        key="listing_amount_remaining",
-        translation_key="listing_amount_remaining",
-        value_key="listing_amount_remaining",
-        feature=CONF_ACCOUNT_PRIVILEGES_ENABLED,
-        state_class=SensorStateClass.MEASUREMENT,
+    _timestamp_sensor(
+        "last_payout_date",
+        CONF_FINANCES_ENABLED,
         entity_registry_enabled_default=False,
     ),
-    EbaySummarySensorDescription(
-        key="listing_amount_used",
-        translation_key="listing_amount_used",
-        value_key="listing_amount_used",
-        feature=CONF_ACCOUNT_PRIVILEGES_ENABLED,
-        state_class=SensorStateClass.MEASUREMENT,
+    _hidden_count("failed_payout_count", CONF_FINANCES_ENABLED),
+    _hidden_count("returned_payout_count", CONF_FINANCES_ENABLED),
+    _timestamp_sensor(
+        "last_failed_payout_date",
+        CONF_FINANCES_ENABLED,
         entity_registry_enabled_default=False,
     ),
-    EbaySummarySensorDescription(
-        key="listing_quantity_remaining",
-        translation_key="listing_quantity_remaining",
-        value_key="listing_quantity_remaining",
-        feature=CONF_ACCOUNT_PRIVILEGES_ENABLED,
-        state_class=SensorStateClass.MEASUREMENT,
-        entity_registry_enabled_default=False,
-    ),
-    EbaySummarySensorDescription(
-        key="listing_quantity_used",
-        translation_key="listing_quantity_used",
-        value_key="listing_quantity_used",
-        feature=CONF_ACCOUNT_PRIVILEGES_ENABLED,
-        state_class=SensorStateClass.MEASUREMENT,
-        entity_registry_enabled_default=False,
-    ),
-    EbaySummarySensorDescription(
-        key="available_funds",
-        translation_key="available_funds",
-        value_key="available_funds",
-        feature=CONF_FINANCES_ENABLED,
-        state_class=SensorStateClass.MEASUREMENT,
-        entity_registry_enabled_default=False,
-    ),
-    EbaySummarySensorDescription(
-        key="pending_funds",
-        translation_key="pending_funds",
-        value_key="pending_funds",
-        feature=CONF_FINANCES_ENABLED,
-        state_class=SensorStateClass.MEASUREMENT,
-        entity_registry_enabled_default=False,
-    ),
-    EbaySummarySensorDescription(
-        key="held_funds",
-        translation_key="held_funds",
-        value_key="held_funds",
-        feature=CONF_FINANCES_ENABLED,
-        state_class=SensorStateClass.MEASUREMENT,
-        entity_registry_enabled_default=False,
-    ),
-    EbaySummarySensorDescription(
-        key="last_payout_amount",
-        translation_key="last_payout_amount",
-        value_key="last_payout_amount",
-        feature=CONF_FINANCES_ENABLED,
-        state_class=SensorStateClass.MEASUREMENT,
-        entity_registry_enabled_default=False,
-    ),
-    EbaySummarySensorDescription(
-        key="last_payout_status",
-        translation_key="last_payout_status",
-        value_key="last_payout_status",
-        feature=CONF_FINANCES_ENABLED,
-        entity_registry_enabled_default=False,
-    ),
-    EbaySummarySensorDescription(
-        key="last_payout_date",
-        translation_key="last_payout_date",
-        value_key="last_payout_date",
-        feature=CONF_FINANCES_ENABLED,
-        device_class=SensorDeviceClass.TIMESTAMP,
-        entity_registry_enabled_default=False,
-    ),
-    EbaySummarySensorDescription(
-        key="failed_payout_count",
-        translation_key="failed_payout_count",
-        value_key="failed_payout_count",
-        feature=CONF_FINANCES_ENABLED,
-        state_class=SensorStateClass.MEASUREMENT,
-        entity_registry_enabled_default=False,
-    ),
-    EbaySummarySensorDescription(
-        key="returned_payout_count",
-        translation_key="returned_payout_count",
-        value_key="returned_payout_count",
-        feature=CONF_FINANCES_ENABLED,
-        state_class=SensorStateClass.MEASUREMENT,
-        entity_registry_enabled_default=False,
-    ),
-    EbaySummarySensorDescription(
-        key="last_failed_payout_date",
-        translation_key="last_failed_payout_date",
-        value_key="last_failed_payout_date",
-        feature=CONF_FINANCES_ENABLED,
-        device_class=SensorDeviceClass.TIMESTAMP,
-        entity_registry_enabled_default=False,
-    ),
-    EbaySummarySensorDescription(
-        key="recent_fees",
-        translation_key="recent_fees",
-        value_key="recent_fees",
-        feature=CONF_FINANCES_ENABLED,
-        state_class=SensorStateClass.MEASUREMENT,
-        entity_registry_enabled_default=False,
-    ),
-    EbaySummarySensorDescription(
-        key="recent_refunds",
-        translation_key="recent_refunds",
-        value_key="recent_refunds",
-        feature=CONF_FINANCES_ENABLED,
-        state_class=SensorStateClass.MEASUREMENT,
-        entity_registry_enabled_default=False,
-    ),
-    EbaySummarySensorDescription(
-        key="recent_net",
-        translation_key="recent_net",
-        value_key="recent_net",
-        feature=CONF_FINANCES_ENABLED,
-        state_class=SensorStateClass.MEASUREMENT,
-        entity_registry_enabled_default=False,
-    ),
-    EbaySummarySensorDescription(
-        key="daily_fees",
-        translation_key="daily_fees",
-        value_key="daily_fees",
-        feature=CONF_FINANCES_ENABLED,
-        state_class=SensorStateClass.MEASUREMENT,
-        entity_registry_enabled_default=False,
-    ),
-    EbaySummarySensorDescription(
-        key="daily_refunds",
-        translation_key="daily_refunds",
-        value_key="daily_refunds",
-        feature=CONF_FINANCES_ENABLED,
-        state_class=SensorStateClass.MEASUREMENT,
-        entity_registry_enabled_default=False,
-    ),
-    EbaySummarySensorDescription(
-        key="daily_net",
-        translation_key="daily_net",
-        value_key="daily_net",
-        feature=CONF_FINANCES_ENABLED,
-        state_class=SensorStateClass.MEASUREMENT,
-        entity_registry_enabled_default=False,
-    ),
-    EbaySummarySensorDescription(
-        key="daily_payout_total",
-        translation_key="daily_payout_total",
-        value_key="daily_payout_total",
-        feature=CONF_FINANCES_ENABLED,
-        state_class=SensorStateClass.MEASUREMENT,
-        entity_registry_enabled_default=False,
-    ),
-    EbaySummarySensorDescription(
-        key="monthly_fees",
-        translation_key="monthly_fees",
-        value_key="monthly_fees",
-        feature=CONF_FINANCES_ENABLED,
-        state_class=SensorStateClass.MEASUREMENT,
-        entity_registry_enabled_default=False,
-    ),
-    EbaySummarySensorDescription(
-        key="monthly_refunds",
-        translation_key="monthly_refunds",
-        value_key="monthly_refunds",
-        feature=CONF_FINANCES_ENABLED,
-        state_class=SensorStateClass.MEASUREMENT,
-        entity_registry_enabled_default=False,
-    ),
-    EbaySummarySensorDescription(
-        key="monthly_net",
-        translation_key="monthly_net",
-        value_key="monthly_net",
-        feature=CONF_FINANCES_ENABLED,
-        state_class=SensorStateClass.MEASUREMENT,
-        entity_registry_enabled_default=False,
-    ),
-    EbaySummarySensorDescription(
-        key="monthly_payout_total",
-        translation_key="monthly_payout_total",
-        value_key="monthly_payout_total",
-        feature=CONF_FINANCES_ENABLED,
-        state_class=SensorStateClass.MEASUREMENT,
-        entity_registry_enabled_default=False,
-    ),
-    EbaySummarySensorDescription(
-        key="refresh_context",
-        translation_key="refresh_context",
+    _hidden_count("recent_fees", CONF_FINANCES_ENABLED),
+    _hidden_count("recent_refunds", CONF_FINANCES_ENABLED),
+    _hidden_count("recent_net", CONF_FINANCES_ENABLED),
+    _hidden_count("daily_fees", CONF_FINANCES_ENABLED),
+    _hidden_count("daily_refunds", CONF_FINANCES_ENABLED),
+    _hidden_count("daily_net", CONF_FINANCES_ENABLED),
+    _hidden_count("daily_payout_total", CONF_FINANCES_ENABLED),
+    _hidden_count("monthly_fees", CONF_FINANCES_ENABLED),
+    _hidden_count("monthly_refunds", CONF_FINANCES_ENABLED),
+    _hidden_count("monthly_net", CONF_FINANCES_ENABLED),
+    _hidden_count("monthly_payout_total", CONF_FINANCES_ENABLED),
+    _timestamp_sensor(
+        "refresh_context",
         value_key="last_successful_update",
         entity_category=EntityCategory.DIAGNOSTIC,
         entity_registry_enabled_default=False,
-        device_class=SensorDeviceClass.TIMESTAMP,
     ),
 ]
 
@@ -598,97 +308,90 @@ def _api_warnings_for_attrs(coordinator: EbayDataUpdateCoordinator) -> list[Any]
     return _api_warnings_all(coordinator)[:API_WARNINGS_STATE_ATTR_MAX]
 
 
-def _parse_successful_update(coordinator: EbayDataUpdateCoordinator) -> datetime | None:
-    raw = (coordinator.data or {}).get("summary", {}).get("last_successful_update")
-    if isinstance(raw, datetime):
-        return raw
-    if isinstance(raw, str):
+def _coerce_optional_datetime(value: Any) -> datetime | None:
+    """Return a datetime from a datetime or ISO string, otherwise None."""
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, str):
         try:
-            return datetime.fromisoformat(raw)
+            return datetime.fromisoformat(value)
         except ValueError:
             return None
     return None
 
 
+def _parse_successful_update(coordinator: EbayDataUpdateCoordinator) -> datetime | None:
+    raw = (coordinator.data or {}).get("summary", {}).get("last_successful_update")
+    return _coerce_optional_datetime(raw)
+
+
+def _diagnostic(
+    key: str,
+    value_fn: Callable[[EbayDataUpdateCoordinator], StateType | datetime],
+    /,
+    **kwargs: Any,
+) -> EbayDiagnosticSensorDescription:
+    """Describe a disabled-by-default diagnostic sensor."""
+    return EbayDiagnosticSensorDescription(
+        key=key,
+        translation_key=key,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        value_fn=value_fn,
+        **kwargs,
+    )
+
+
 DIAGNOSTIC_SENSORS = [
-    EbayDiagnosticSensorDescription(
-        key="last_successful_update",
-        translation_key="last_successful_update",
+    _diagnostic(
+        "last_successful_update",
+        _parse_successful_update,
         device_class=SensorDeviceClass.TIMESTAMP,
-        entity_category=EntityCategory.DIAGNOSTIC,
-        entity_registry_enabled_default=False,
-        value_fn=_parse_successful_update,
     ),
-    EbayDiagnosticSensorDescription(
-        key="partial_failure_count",
-        translation_key="partial_failure_count",
+    _diagnostic(
+        "partial_failure_count",
+        lambda coordinator: len(_partial_failure_categories(coordinator)),
         state_class=SensorStateClass.MEASUREMENT,
-        entity_category=EntityCategory.DIAGNOSTIC,
-        entity_registry_enabled_default=False,
-        value_fn=lambda coordinator: len(_partial_failure_categories(coordinator)),
         attrs_fn=lambda coordinator: {
             "partial_failure_categories": _partial_failure_categories(coordinator)
         },
     ),
-    EbayDiagnosticSensorDescription(
-        key="truncated_collection_count",
-        translation_key="truncated_collection_count",
+    _diagnostic(
+        "truncated_collection_count",
+        lambda coordinator: len(_truncated_collection_names(coordinator)),
         state_class=SensorStateClass.MEASUREMENT,
-        entity_category=EntityCategory.DIAGNOSTIC,
-        entity_registry_enabled_default=False,
-        value_fn=lambda coordinator: len(_truncated_collection_names(coordinator)),
         attrs_fn=lambda coordinator: {
             "truncated_collections": _truncated_collection_names(coordinator)
         },
     ),
-    EbayDiagnosticSensorDescription(
-        key="api_warning_count",
-        translation_key="api_warning_count",
+    _diagnostic(
+        "api_warning_count",
+        lambda coordinator: len(_api_warnings_all(coordinator)),
         state_class=SensorStateClass.MEASUREMENT,
-        entity_category=EntityCategory.DIAGNOSTIC,
-        entity_registry_enabled_default=False,
-        value_fn=lambda coordinator: len(_api_warnings_all(coordinator)),
         attrs_fn=lambda coordinator: {
             "api_warnings": _api_warnings_for_attrs(coordinator)
         },
     ),
-    EbayDiagnosticSensorDescription(
-        key="last_refresh_duration",
-        translation_key="last_refresh_duration",
+    _diagnostic(
+        "last_refresh_duration",
+        lambda coordinator: coordinator.last_refresh_duration_seconds,
         device_class=SensorDeviceClass.DURATION,
         native_unit_of_measurement=UnitOfTime.SECONDS,
         state_class=SensorStateClass.MEASUREMENT,
-        entity_category=EntityCategory.DIAGNOSTIC,
-        entity_registry_enabled_default=False,
-        value_fn=lambda coordinator: coordinator.last_refresh_duration_seconds,
     ),
-    EbayDiagnosticSensorDescription(
-        key="last_refresh_result",
-        translation_key="last_refresh_result",
+    _diagnostic(
+        "last_refresh_result",
+        lambda coordinator: coordinator.last_refresh_result or REFRESH_RESULT_UNKNOWN,
         device_class=SensorDeviceClass.ENUM,
-        options=[
-            "unknown",
-            "success",
-            "partial",
-            "error",
-            "auth_error",
-        ],
-        entity_category=EntityCategory.DIAGNOSTIC,
-        entity_registry_enabled_default=False,
-        value_fn=lambda coordinator: (
-            coordinator.last_refresh_result or REFRESH_RESULT_UNKNOWN
-        ),
+        options=["unknown", "success", "partial", "error", "auth_error"],
         attrs_fn=lambda coordinator: {
             "error_category": coordinator.last_error_category
         },
     ),
-    EbayDiagnosticSensorDescription(
-        key="scheduled_ending_soon_timer_count",
-        translation_key="scheduled_ending_soon_timer_count",
+    _diagnostic(
+        "scheduled_ending_soon_timer_count",
+        lambda coordinator: coordinator.scheduled_ending_soon_count,
         state_class=SensorStateClass.MEASUREMENT,
-        entity_category=EntityCategory.DIAGNOSTIC,
-        entity_registry_enabled_default=False,
-        value_fn=lambda coordinator: coordinator.scheduled_ending_soon_count,
     ),
 ]
 
@@ -722,6 +425,71 @@ ITEM_SENSOR_FIELDS: dict[str, list[tuple[str, str, str | None]]] = {
 
 _MONETARY_ITEM_FIELDS = frozenset({"current_price", "max_bid"})
 MAX_SUMMARY_ITEMS_ATTRIBUTE = 25
+_SUMMARY_ITEM_COLLECTIONS = {
+    "active_selling_items": "selling",
+    "watched_items": "watched",
+    "bidding_items": "bidding",
+}
+_SOLD_UNSOLD_COUNT_KEYS = frozenset({"sold_items_count", "unsold_items_count"})
+_LISTING_AMOUNT_KEYS = frozenset({"listing_amount_remaining", "listing_amount_used"})
+_FUNDS_CURRENCY_KEYS = frozenset(
+    {
+        "available_funds",
+        "pending_funds",
+        "held_funds",
+        "last_payout_amount",
+        "recent_fees",
+        "recent_refunds",
+        "recent_net",
+        "daily_fees",
+        "daily_refunds",
+        "daily_net",
+        "daily_payout_total",
+        "monthly_fees",
+        "monthly_refunds",
+        "monthly_net",
+        "monthly_payout_total",
+    }
+)
+_KIND_SUMMARY_FIELDS = {
+    "selling": (
+        "watchers",
+        "views",
+        "offers",
+        "quantity_available",
+        "quantity_sold",
+    ),
+    "bidding": ("max_bid", "winning"),
+}
+
+
+def _copy_present(
+    entry: dict[str, Any], item: dict[str, Any], fields: tuple[str, ...]
+) -> None:
+    """Copy item fields that have a value into a summary attribute."""
+    for field in fields:
+        value = item.get(field)
+        if value is not None:
+            entry[field] = value
+
+
+def _assign_currency(
+    attrs: dict[str, Any], summary: dict[str, Any], source: str
+) -> None:
+    """Attach a currency attribute when the summary provides one."""
+    currency = summary.get(source)
+    if currency is not None:
+        attrs["currency"] = currency
+
+
+def _entry_device_info(entry_id: str) -> dict[str, Any]:
+    """Return the stable eBay device identity shared by sensors for one entry."""
+    return {"identifiers": {(DOMAIN, entry_id)}, "name": "eBay"}
+
+
+def _item_sensor_unique_id(entry_id: str, kind: str, item_id: str, suffix: str) -> str:
+    """Return the registry unique ID for one per-item sensor."""
+    return f"{entry_id}_{kind}_{item_id}_{suffix}"
 
 
 def _format_summary_items(
@@ -737,7 +505,7 @@ def _format_summary_items(
         end_time = item.get("end_time")
         if isinstance(end_time, datetime):
             return (0, end_time)
-        return (1, datetime.max.replace(tzinfo=timezone.utc))
+        return (1, datetime.max.replace(tzinfo=UTC))
 
     sorted_items = sorted(items_dict.values(), key=_sort_key)[:max_items]
     formatted: list[dict[str, Any]] = []
@@ -761,26 +529,10 @@ def _format_summary_items(
             ),
             "item_url": item_url,
         }
-        bid_count = item.get("bid_count")
-        if bid_count is not None:
-            entry["bid_count"] = bid_count
-
-        if kind == "selling":
-            if item.get("watchers") is not None:
-                entry["watchers"] = item["watchers"]
-            if item.get("views") is not None:
-                entry["views"] = item["views"]
-            if item.get("offers") is not None:
-                entry["offers"] = item["offers"]
-            if item.get("quantity_available") is not None:
-                entry["quantity_available"] = item["quantity_available"]
-            if item.get("quantity_sold") is not None:
-                entry["quantity_sold"] = item["quantity_sold"]
-        elif kind == "bidding":
-            if item.get("max_bid") is not None:
-                entry["max_bid"] = item["max_bid"]
-            if item.get("winning") is not None:
-                entry["winning"] = item["winning"]
+        _copy_present(entry, item, ("bid_count",))
+        kind_fields = _KIND_SUMMARY_FIELDS.get(kind)
+        if kind_fields is not None:
+            _copy_present(entry, item, kind_fields)
 
         formatted.append(entry)
     return formatted
@@ -803,7 +555,7 @@ async def async_setup_entry(
         )
         try:
             days = int(raw)
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             days = DEFAULT_ITEM_ENTITY_GRACE_DAYS
         return timedelta(days=max(days, 0))
 
@@ -830,7 +582,7 @@ async def async_setup_entry(
         selected_ids: set[str], *, force: bool = False
     ) -> int:
         """Remove inactive item sensors past grace, or all inactive when force."""
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         grace = _grace_period()
         registered = (
             _registered_item_sensor_unique_ids(registry, entry.entry_id)
@@ -869,7 +621,9 @@ async def async_setup_entry(
         sensors: list[EbayItemSensor] = []
         for kind, item_id in selected:
             for suffix, field, unit in ITEM_SENSOR_FIELDS[kind]:
-                unique_id = f"{entry.entry_id}_{kind}_{item_id}_{suffix}"
+                unique_id = _item_sensor_unique_id(
+                    entry.entry_id, kind, item_id, suffix
+                )
                 if unique_id in known_item_ids:
                     continue
                 known_item_ids.add(unique_id)
@@ -884,7 +638,7 @@ async def async_setup_entry(
         """Re-create inactive registry sensors still within the grace period."""
         if registry is None:
             return []
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         grace = _grace_period()
         sensors: list[EbayItemSensor] = []
         for unique_id, inactive_since in list(
@@ -984,7 +738,7 @@ def _entity_registry(hass: HomeAssistant) -> er.EntityRegistry | None:
     """Return the entity registry when a real Home Assistant object is available."""
     try:
         return er.async_get(hass)
-    except (AttributeError, TypeError):
+    except AttributeError, TypeError:
         return None
 
 
@@ -998,7 +752,7 @@ def _item_sensor_unique_ids(entry_id: str, selected: set[SelectedItemKey]) -> se
     unique_ids: set[str] = set()
     for kind, item_id in selected:
         for suffix, _, _ in ITEM_SENSOR_FIELDS[kind]:
-            unique_ids.add(f"{entry_id}_{kind}_{item_id}_{suffix}")
+            unique_ids.add(_item_sensor_unique_id(entry_id, kind, item_id, suffix))
     return unique_ids
 
 
@@ -1056,39 +810,43 @@ class EbaySummarySensor(CoordinatorEntity[EbayDataUpdateCoordinator], SensorEnti
         super().__init__(coordinator)
         self.entity_description = description
         self._attr_unique_id = f"{entry.entry_id}_{description.key}"
-        self._attr_device_info = {
-            "identifiers": {(DOMAIN, entry.entry_id)},
-            "name": "eBay",
-        }
+        self._attr_device_info = _entry_device_info(entry.entry_id)
+
+    def _unlisted_enum_value(self) -> str | None:
+        """Return an enum raw value that is outside the published options."""
+        description = self.entity_description
+        if description.device_class != SensorDeviceClass.ENUM:
+            return None
+        raw = self.coordinator.data["summary"].get(description.value_key)
+        if raw is None:
+            return None
+        text = str(raw)
+        options = description.options or []
+        if options and text not in options:
+            return text
+        return None
 
     @property
     def native_value(self) -> StateType | datetime:
         """Return the summary value."""
-        value = self.coordinator.data["summary"].get(self.entity_description.value_key)
-        if (
-            self.entity_description.device_class == SensorDeviceClass.TIMESTAMP
-            and isinstance(value, str)
+        description = self.entity_description
+        value = self.coordinator.data["summary"].get(description.value_key)
+        if description.device_class == SensorDeviceClass.TIMESTAMP and isinstance(
+            value, str
         ):
-            try:
-                return datetime.fromisoformat(value)
-            except ValueError:
-                return None
-        if (
-            self.entity_description.device_class == SensorDeviceClass.ENUM
-            and value is not None
-        ):
-            text = str(value)
-            options = self.entity_description.options or []
-            if options and text not in options:
-                return ENUM_UNKNOWN
-            return text
+            return _coerce_optional_datetime(value)
+        if description.device_class == SensorDeviceClass.ENUM and value is not None:
+            return (
+                ENUM_UNKNOWN if self._unlisted_enum_value() is not None else str(value)
+            )
         return value
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """Return attributes relevant to this sensor."""
         summary = self.coordinator.data["summary"]
-        if self.entity_description.key == "refresh_context":
+        key = self.entity_description.key
+        if key == "refresh_context":
             return {
                 "items_ending_soon": summary.get("items_ending_soon"),
                 "items_with_offers": summary.get("items_with_offers"),
@@ -1102,56 +860,22 @@ class EbaySummarySensor(CoordinatorEntity[EbayDataUpdateCoordinator], SensorEnti
                 "truncated_collections": summary.get("truncated_collections"),
                 "api_warnings": summary.get("api_warnings"),
             }
-        attrs: dict[str, Any] = {
-            "last_update": summary.get("last_update"),
-        }
-        if self.entity_description.key == "active_selling_items":
-            selling_dict = (self.coordinator.data or {}).get("selling") or {}
-            attrs["items"] = _format_summary_items(selling_dict, "selling")
-        elif self.entity_description.key == "watched_items":
-            watched_dict = (self.coordinator.data or {}).get("watched") or {}
-            attrs["items"] = _format_summary_items(watched_dict, "watched")
-        elif self.entity_description.key == "bidding_items":
-            bidding_dict = (self.coordinator.data or {}).get("bidding") or {}
-            attrs["items"] = _format_summary_items(bidding_dict, "bidding")
-        elif self.entity_description.key in {"sold_items_count", "unsold_items_count"}:
+        attrs: dict[str, Any] = {"last_update": summary.get("last_update")}
+        collection = _SUMMARY_ITEM_COLLECTIONS.get(key)
+        if collection is not None:
+            items = (self.coordinator.data or {}).get(collection) or {}
+            attrs["items"] = _format_summary_items(items, collection)
+        if key in _SOLD_UNSOLD_COUNT_KEYS:
             attrs["window_days"] = summary.get(
                 "sold_unsold_window_days", SOLD_UNSOLD_DURATION_DAYS
             )
-        if self.entity_description.key in {
-            "listing_amount_remaining",
-            "listing_amount_used",
-        }:
-            currency = summary.get("listing_amount_currency")
-            if currency is not None:
-                attrs["currency"] = currency
-        if self.entity_description.key in {
-            "available_funds",
-            "pending_funds",
-            "held_funds",
-            "last_payout_amount",
-            "recent_fees",
-            "recent_refunds",
-            "recent_net",
-            "daily_fees",
-            "daily_refunds",
-            "daily_net",
-            "daily_payout_total",
-            "monthly_fees",
-            "monthly_refunds",
-            "monthly_net",
-            "monthly_payout_total",
-        }:
-            currency = summary.get("funds_currency")
-            if currency is not None:
-                attrs["currency"] = currency
-        if self.entity_description.device_class == SensorDeviceClass.ENUM:
-            raw = summary.get(self.entity_description.value_key)
-            if raw is not None:
-                text = str(raw)
-                options = self.entity_description.options or []
-                if options and text not in options:
-                    attrs["raw_value"] = text
+        if key in _LISTING_AMOUNT_KEYS:
+            _assign_currency(attrs, summary, "listing_amount_currency")
+        if key in _FUNDS_CURRENCY_KEYS:
+            _assign_currency(attrs, summary, "funds_currency")
+        unlisted = self._unlisted_enum_value()
+        if unlisted is not None:
+            attrs["raw_value"] = unlisted
         return attrs
 
 
@@ -1170,10 +894,7 @@ class EbayDiagnosticSensor(CoordinatorEntity[EbayDataUpdateCoordinator], SensorE
         super().__init__(coordinator)
         self.entity_description = description
         self._attr_unique_id = f"{entry.entry_id}_{description.key}"
-        self._attr_device_info = {
-            "identifiers": {(DOMAIN, entry.entry_id)},
-            "name": "eBay",
-        }
+        self._attr_device_info = _entry_device_info(entry.entry_id)
 
     async def async_added_to_hass(self) -> None:
         """Subscribe to coordinator updates and optional timer-count changes."""
@@ -1229,7 +950,9 @@ class EbayItemSensor(CoordinatorEntity[EbayDataUpdateCoordinator], SensorEntity)
         self.suffix = suffix
         self.field = field
         self._static_unit = unit
-        self._attr_unique_id = f"{entry.entry_id}_{kind}_{item_id}_{suffix}"
+        self._attr_unique_id = _item_sensor_unique_id(
+            entry.entry_id, kind, item_id, suffix
+        )
         # Disable per-item sensors by default to prevent entity registry bloat.
         # User-pinned items remain enabled by default (except redundant seconds_left).
         pinned = getattr(coordinator, "pinned_item_ids", None)
@@ -1241,10 +964,7 @@ class EbayItemSensor(CoordinatorEntity[EbayDataUpdateCoordinator], SensorEntity)
         self._attr_entity_registry_enabled_default = (
             is_pinned and suffix != "seconds_left"
         )
-        self._attr_device_info = {
-            "identifiers": {(DOMAIN, entry.entry_id)},
-            "name": "eBay",
-        }
+        self._attr_device_info = _entry_device_info(entry.entry_id)
 
     @property
     def _item(self) -> dict[str, Any] | None:
@@ -1303,14 +1023,7 @@ class EbayItemSensor(CoordinatorEntity[EbayDataUpdateCoordinator], SensorEntity)
             return None
         value = item.get(self.field)
         if self.field == "end_time":
-            if isinstance(value, datetime):
-                return value
-            if isinstance(value, str):
-                try:
-                    return datetime.fromisoformat(value)
-                except ValueError:
-                    return None
-            return None
+            return _coerce_optional_datetime(value)
         return value
 
     @property

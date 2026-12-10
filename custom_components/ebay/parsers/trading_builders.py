@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import xml.etree.ElementTree as ET
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from typing import Any
 
 from ..const import COMPATIBILITY_LEVEL, EBAY_XML_NS, NS
-from .xml import _text, ebay_time
+from .xml import ebay_time
 
 READ_ONLY_CALL_NAME = "GetMyeBayBuying"
 SELLING_CALL_NAME = "GetMyeBaySelling"
@@ -83,7 +83,7 @@ def _should_fetch_sold_unsold(
         return True
     if last_fetched is None:
         return True
-    stamp = now or datetime.now(timezone.utc)
+    stamp = now or datetime.now(UTC)
     return stamp - last_fetched >= timedelta(hours=SOLD_UNSOLD_REFRESH_HOURS)
 
 
@@ -126,65 +126,29 @@ def build_get_my_ebay_selling_list_xml(
 """
 
 
-def build_get_my_ebay_selling_classification_xml(
-    entries_per_page: int = 100,
-    page: int = 1,
-    *,
-    duration_in_days: int = SOLD_UNSOLD_DURATION_DAYS,
-) -> str:
-    """Build a combined sold/unsold lookup request (single page of each list)."""
-    return f"""<?xml version="1.0" encoding="utf-8"?>
-<GetMyeBaySellingRequest xmlns="{EBAY_XML_NS}">
-  <DetailLevel>ReturnAll</DetailLevel>
-  <ActiveList><Include>false</Include></ActiveList>
-  <ScheduledList><Include>false</Include></ScheduledList>
-  <SoldList>
-    <Include>true</Include>
-    <DurationInDays>{duration_in_days}</DurationInDays>
-    <Pagination><EntriesPerPage>{entries_per_page}</EntriesPerPage><PageNumber>{page}</PageNumber></Pagination>
-  </SoldList>
-  <UnsoldList>
-    <Include>true</Include>
-    <DurationInDays>{duration_in_days}</DurationInDays>
-    <Pagination><EntriesPerPage>{entries_per_page}</EntriesPerPage><PageNumber>{page}</PageNumber></Pagination>
-  </UnsoldList>
-</GetMyeBaySellingRequest>
-"""
-
-
-def parse_sold_unsold_classification(root: ET.Element) -> dict[str, str]:
-    """Parse sold/unsold ItemIDs from a GetMyeBaySelling response.
-
-    Unsold is applied first, then sold, so SoldList wins if an ItemID appears in both.
-    """
-    classified: dict[str, str] = {}
-    for container_name, status in (("UnsoldList", "unsold"), ("SoldList", "sold")):
-        container = root.find(f"e:{container_name}", namespaces=NS)
-        if container is None:
-            continue
-        for item in container.findall("e:ItemArray/e:Item", namespaces=NS):
-            item_id = _text(item, "e:ItemID")
-            if item_id:
-                classified[item_id] = status
-    return classified
-
-
 def parse_selling_list_item_ids(root: ET.Element, list_name: str) -> list[str]:
-    """Return ItemIDs from one SoldList or UnsoldList container."""
+    """Return deduplicated ItemIDs from one SoldList or UnsoldList container."""
     container = root.find(f"e:{list_name}", namespaces=NS)
     if container is None:
         return []
     item_ids: list[str] = []
-    for item in container.findall("e:ItemArray/e:Item", namespaces=NS):
-        item_id = _text(item, "e:ItemID")
-        if item_id:
-            item_ids.append(item_id)
+    seen: set[str] = set()
+    for path in (
+        "e:ItemArray/e:Item/e:ItemID",
+        "e:OrderTransactionArray/e:OrderTransaction/e:Transaction/e:Item/e:ItemID",
+        "e:OrderTransactionArray/e:OrderTransaction/e:Order/e:TransactionArray/e:Transaction/e:Item/e:ItemID",
+    ):
+        for node in container.findall(path, namespaces=NS):
+            item_id = node.text.strip() if node.text else ""
+            if item_id and item_id not in seen:
+                seen.add(item_id)
+                item_ids.append(item_id)
     return item_ids
 
 
 def build_get_seller_list_xml(entries_per_page: int = 200, page: int = 1) -> str:
     """Build GetSellerList XML for active listings."""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     end = now + timedelta(days=120)
     return f"""<?xml version="1.0" encoding="utf-8"?>
 <GetSellerListRequest xmlns="{EBAY_XML_NS}">

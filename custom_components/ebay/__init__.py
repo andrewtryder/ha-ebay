@@ -10,12 +10,15 @@ from typing import TYPE_CHECKING, Any
 from homeassistant.exceptions import ConfigEntryAuthFailed
 
 from .const import (
+    AUTH_MODE_MODERN_ONLY,
     CONF_ACCOUNT_ID,
     CONF_ACCOUNT_IDENTITY,
     CONF_ACCOUNT_USERNAME,
+    CONF_AUTH_MODE,
     CONF_CLIENT_ID,
     CONF_CLIENT_SECRET,
     CONF_ENVIRONMENT,
+    CONF_MODERN_API_ENABLED,
     CONF_OAUTH_SCOPES,
     CONF_PENDING_OPTIONS,
     CONF_REAUTH_GENERATION,
@@ -113,7 +116,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
     from .api import EbayApiClient
-    from .clients.scopes import has_core_scope
+    from .clients.scopes import (
+        has_any_supported_core_scope,
+        has_core_scope,
+        has_modern_core_scopes,
+        resolve_effective_granted_scopes,
+    )
     from .coordinator import EbayDataUpdateCoordinator
     from .storage import (
         async_load_ending_soon_fired,
@@ -121,12 +129,30 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         async_load_repair_streaks,
     )
 
-    if not has_core_scope(entry.data.get(CONF_OAUTH_SCOPES)):
+    granted_scopes = resolve_effective_granted_scopes(
+        entry.data.get(CONF_OAUTH_SCOPES),
+        entry.data.get("token"),
+    )
+    options = {**DEFAULT_OPTIONS, **entry.options}
+    effective_auth_mode = options.get(CONF_AUTH_MODE) or entry.data.get(CONF_AUTH_MODE)
+    if effective_auth_mode == AUTH_MODE_MODERN_ONLY:
+        if granted_scopes is not None and not has_modern_core_scopes(granted_scopes):
+            raise ConfigEntryAuthFailed(
+                "eBay modern-only mode requires modern identity and read scopes; reauthorize to continue"
+            )
+        options[CONF_MODERN_API_ENABLED] = True
+        options[CONF_AUTH_MODE] = AUTH_MODE_MODERN_ONLY
+    elif not has_any_supported_core_scope(granted_scopes):
         raise ConfigEntryAuthFailed(
             "eBay OAuth is missing the core API scope; reauthorize to continue"
         )
-
-    options = {**DEFAULT_OPTIONS, **entry.options}
+    elif (
+        granted_scopes is not None
+        and not has_core_scope(granted_scopes)
+        and has_modern_core_scopes(granted_scopes)
+    ):
+        options[CONF_MODERN_API_ENABLED] = True
+        options.setdefault(CONF_AUTH_MODE, AUTH_MODE_MODERN_ONLY)
     oauth_session = None
     if "token" in entry.data:
         implementation = EbayOAuth2Implementation(hass, entry.data)
@@ -154,6 +180,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             site_id=entry.data[CONF_SITE_ID],
             oauth_session=oauth_session,
             rate_limit_tracker=tracker,
+            allow_trading_xml=(options.get(CONF_AUTH_MODE) != AUTH_MODE_MODERN_ONLY),
         )
         coordinator = EbayDataUpdateCoordinator(hass, entry, client, options)
         coordinator._loaded_config = _loaded_config_snapshot(entry, options)

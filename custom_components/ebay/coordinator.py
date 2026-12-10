@@ -7,7 +7,7 @@ import logging
 import time
 from collections import deque
 from collections.abc import Awaitable, Callable
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -22,11 +22,20 @@ from .api import (
     EbayError,
 )
 from .clients.errors import API_WARNINGS_STATE_ATTR_MAX
+from .clients.scopes import resolve_effective_granted_scopes
 from .parsers.xml import _duration_ms
-from .sections import enabled_sections_for_options
+from .sections import (
+    enabled_sections_for_options,
+    section_has_missing_scope,
+    section_timestamps,
+)
 from .const import (
+    AUTH_MODE_MODERN_ONLY,
+    AUTH_MODES,
     CONF_ACCOUNT_PRIVILEGES_ENABLED,
     CONF_ANALYTICS_ENABLED,
+    CONF_AUTH_MODE,
+    CONF_BROWSE_ENRICHMENT_ENABLED,
     CONF_BUYING_ENABLED,
     CONF_ENDING_SOON_THRESHOLD,
     CONF_ENTITY_MODE,
@@ -34,6 +43,8 @@ from .const import (
     CONF_FINANCES_ENABLED,
     CONF_FULFILLMENT_ENABLED,
     CONF_MESSAGES_ENABLED,
+    CONF_MODERN_API_ENABLED,
+    CONF_MODERN_CAPABILITIES,
     CONF_OAUTH_SCOPES,
     CONF_PER_ITEM_CAP,
     CONF_PINNED_ITEM_IDS,
@@ -59,7 +70,6 @@ from .events import (
     _with_current_seconds_left,
 )
 from .options_parse import pinned_ids
-from .sections import MISSING_SCOPE_PARTIAL_FAILURES, PARTIAL_FAILURE_SECTION
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -75,44 +85,6 @@ COLLECTION_BY_EVENT_KIND = {
 
 _BASELINE_COLLECTIONS = ("watched", "bidding", "selling")
 _BASELINE_ID_LISTS = ("sold_item_ids", "unsold_item_ids")
-
-
-def _parse_section_timestamp(value: Any) -> datetime | None:
-    """Parse a section timestamp from a datetime or ISO string."""
-    if isinstance(value, datetime):
-        return value
-    if isinstance(value, str):
-        try:
-            return datetime.fromisoformat(value)
-        except ValueError:
-            return None
-    return None
-
-
-def _section_timestamps(data: dict[str, Any], *keys: str) -> dict[str, datetime]:
-    """Merge section timestamp maps; earlier keys take precedence."""
-    result: dict[str, datetime] = {}
-    for key in keys:
-        raw = data.get(key) or {}
-        if not isinstance(raw, dict):
-            continue
-        for section, value in raw.items():
-            if section in result:
-                continue
-            parsed = _parse_section_timestamp(value)
-            if parsed is not None:
-                result[section] = parsed
-    return result
-
-
-def _section_has_missing_scope(partial_failures: set[str], section: str) -> bool:
-    """Return whether the section's last failure was a missing-scope condition."""
-    for category in MISSING_SCOPE_PARTIAL_FAILURES:
-        if category not in partial_failures:
-            continue
-        if PARTIAL_FAILURE_SECTION.get(category) == section:
-            return True
-    return False
 
 
 class EbayDataUpdateCoordinator(EbayEventMixin, DataUpdateCoordinator[dict[str, Any]]):
@@ -298,12 +270,12 @@ class EbayDataUpdateCoordinator(EbayEventMixin, DataUpdateCoordinator[dict[str, 
         enabled = self._enabled_sections()
         if force or not self.data:
             return enabled
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         poll_interval = int(self.options[CONF_POLL_INTERVAL])
-        last_success = _section_timestamps(
+        last_success = section_timestamps(
             self.data, "section_last_success", "section_last_fetched"
         )
-        last_attempt = _section_timestamps(self.data, "section_last_attempt")
+        last_attempt = section_timestamps(self.data, "section_last_attempt")
         partial_failures = set(self.data.get("partial_failures") or [])
         due: set[str] = set()
         for section in enabled:
@@ -325,7 +297,7 @@ class EbayDataUpdateCoordinator(EbayEventMixin, DataUpdateCoordinator[dict[str, 
                 continue
             if success is not None and attempt <= success:
                 continue
-            if _section_has_missing_scope(partial_failures, section):
+            if section_has_missing_scope(partial_failures, section):
                 continue
             retry = timedelta(minutes=section_retry_minutes(section, poll_interval))
             if now - attempt >= retry:
@@ -340,7 +312,7 @@ class EbayDataUpdateCoordinator(EbayEventMixin, DataUpdateCoordinator[dict[str, 
         error_category: str | None = None,
     ) -> None:
         """Store safe refresh health metadata for diagnostic entities."""
-        self.last_attempt_at = datetime.now(timezone.utc)
+        self.last_attempt_at = datetime.now(UTC)
         self.last_refresh_duration_seconds = max(0.0, time.monotonic() - start)
         self.last_refresh_result = result
         self.last_error_category = error_category
@@ -394,21 +366,43 @@ class EbayDataUpdateCoordinator(EbayEventMixin, DataUpdateCoordinator[dict[str, 
             # No section attempts this tick — do not advance repair streaks.
             return self.data
         try:
-            payload = await self.api.async_fetch_data(
-                buying_enabled=buying_enabled,
-                selling_enabled=selling_enabled,
-                analytics_enabled=analytics_enabled,
-                fulfillment_enabled=fulfillment_enabled,
-                seller_standards_enabled=seller_standards_enabled,
-                feedback_enabled=feedback_enabled,
-                messages_enabled=messages_enabled,
-                account_privileges_enabled=account_privileges_enabled,
-                finances_enabled=finances_enabled,
-                ending_soon_threshold_seconds=self.ending_soon_threshold_seconds,
-                granted_scopes=self.entry.data.get(CONF_OAUTH_SCOPES),
-                sections=due_sections,
-                previous=self.data,
-            )
+            fetch_kwargs: dict[str, Any] = {
+                "buying_enabled": buying_enabled,
+                "selling_enabled": selling_enabled,
+                "analytics_enabled": analytics_enabled,
+                "fulfillment_enabled": fulfillment_enabled,
+                "seller_standards_enabled": seller_standards_enabled,
+                "feedback_enabled": feedback_enabled,
+                "messages_enabled": messages_enabled,
+                "account_privileges_enabled": account_privileges_enabled,
+                "finances_enabled": finances_enabled,
+                "ending_soon_threshold_seconds": self.ending_soon_threshold_seconds,
+                "granted_scopes": resolve_effective_granted_scopes(
+                    self.entry.data.get(CONF_OAUTH_SCOPES),
+                    self.entry.data.get("token"),
+                ),
+                "sections": due_sections,
+                "previous": self.data,
+            }
+            if self.options.get(CONF_MODERN_API_ENABLED, False):
+                fetch_kwargs["modern_api_enabled"] = True
+            if CONF_MODERN_CAPABILITIES in self.options:
+                fetch_kwargs["modern_capabilities"] = self.options[
+                    CONF_MODERN_CAPABILITIES
+                ]
+            effective_auth_mode = self.options.get(
+                CONF_AUTH_MODE
+            ) or self.entry.data.get(CONF_AUTH_MODE)
+            if effective_auth_mode in AUTH_MODES:
+                fetch_kwargs["auth_mode"] = effective_auth_mode
+                if effective_auth_mode == AUTH_MODE_MODERN_ONLY:
+                    fetch_kwargs["modern_api_enabled"] = True
+                    fetch_kwargs["allow_trading_xml"] = False
+            if CONF_BROWSE_ENRICHMENT_ENABLED in self.options:
+                fetch_kwargs["browse_enrichment_enabled"] = bool(
+                    self.options[CONF_BROWSE_ENRICHMENT_ENABLED]
+                )
+            payload = await self.api.async_fetch_data(**fetch_kwargs)
         except EbayAuthError as exc:
             self._record_refresh_attempt(
                 start=start,
@@ -584,7 +578,7 @@ class EbayDataUpdateCoordinator(EbayEventMixin, DataUpdateCoordinator[dict[str, 
         wanted: set[EndingSoonKey] = set()
         previous_keys = set(self._scheduled)
         threshold = self.ending_soon_threshold_seconds
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         self._prune_fired_ending_soon(now)
         for kind, collection, event_type in (
             ("watching", payload["watched"], "watched_item_ending_soon"),
@@ -762,7 +756,7 @@ class EbayDataUpdateCoordinator(EbayEventMixin, DataUpdateCoordinator[dict[str, 
             task.cancel()
             try:
                 await task
-            except (asyncio.CancelledError, Exception):
+            except asyncio.CancelledError, Exception:
                 pass
             self._ending_soon_fired_save_task = None
         if hasattr(super(), "async_shutdown") and hasattr(self, "_debounced_refresh"):
@@ -779,6 +773,8 @@ def _baseline_payload(
     the current values so change events are not repeated on the next poll.
     """
     baseline = dict(current)
+    if "section_providers" in current:
+        baseline["section_providers"] = dict(current.get("section_providers") or {})
     if previous is None:
         return baseline
     truncated = current.get("truncated_collections") or {}
@@ -836,4 +832,4 @@ def _select_item_entities(
 
 def _normalized_end_time(end_time: datetime) -> str:
     """Return a stable UTC identity for an eBay end time."""
-    return end_time.astimezone(timezone.utc).isoformat()
+    return end_time.astimezone(UTC).isoformat()

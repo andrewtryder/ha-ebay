@@ -1,7 +1,7 @@
 # Development environment
 
 This repository includes a devcontainer and two Home Assistant test modes.
-The integration targets Home Assistant `2026.10.0+`.
+The integration targets Home Assistant `2026.11.0+` (primary development baseline `2026.12.1`).
 
 ## Open the devcontainer
 
@@ -15,13 +15,13 @@ The devcontainer includes:
 - GitHub CLI
 - pytest
 - ruff
-- pytest-homeassistant-custom-component
+- pytest-homeassistant
 - Pillow for generating brand assets
 
 ## Local Python 3.14 environment with uv
 
 The repository targets Python 3.14, matching CI, the devcontainer, and Home
-Assistant `2026.10.0+` (requires Python `>=3.14.2`).
+Assistant `2026.11.0+` (requires Python `>=3.14.2`).
 
 Install and synchronize dependencies using `uv`:
 
@@ -62,9 +62,9 @@ exercise config-flow, OAuth, pagination, partial-failure, and transition-event
 branches. The pre-push hook fails the push if coverage drops below the floor.
 
 CI runs `pre-commit run --all-files` plus `ruff check`, `ruff format --check`,
-`compileall`, and `pytest` with branch coverage on Python 3.14 against a single
-pinned Home Assistant `2026.10.0` environment using `astral-sh/setup-uv` and
-the committed `uv.lock`. The HACS minimum is `2026.10.0` for runtime/docker.
+`compileall`, and `pytest` with branch coverage on Python 3.14 against the
+pinned primary Home Assistant `2026.12.1` environment (`uv.lock`), plus a
+minimum-version test job against Home Assistant `2026.11.0` (`hacs.json`).
 
 ### Conventional commits and Release Please
 
@@ -127,7 +127,7 @@ full callback URL when available so OAuth state validation is exercised.
 
 This starts Home Assistant without mounting the local integration, installs HACS into the dev config volume, and lets you test the user-facing HACS install path.
 
-The dev Home Assistant image is pinned to `2026.10.0` to match the integration baseline in `hacs.json`.
+The dev Home Assistant image is pinned to `2026.12.1` to match the primary development baseline in `pyproject.toml` (`hacs.json` minimum is `2026.11.0`).
 
 ```bash
 .devcontainer/start-ha-hacs.sh
@@ -207,3 +207,13 @@ Before cutting a major or minor release, perform this minimal smoke test on a li
 5. **Diagnostics & Privacy Audit**:
    - Download the integration diagnostics JSON from Home Assistant.
    - Verify that all OAuth client secrets, refresh tokens, auth codes, and buyer postal addresses are fully redacted.
+
+## Opt-in live parity validation
+
+To compare Trading XML and modern GraphQL/REST payloads in memory against an authorized developer test account (never executed in pytest or CI):
+
+```bash
+uv run --locked python scripts/validate_modern_parity.py --dry-run
+```
+
+See the [live verification runbook](modern-api-live-verification.md) for credentials, commands, and parity gates.

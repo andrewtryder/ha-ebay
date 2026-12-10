@@ -114,20 +114,26 @@ async def async_setup_entry(
     async_add_entities(entities)
 
 
-class EbayRefreshButton(CoordinatorEntity[EbayDataUpdateCoordinator], ButtonEntity):
-    """Button that requests a rate-limited coordinator refresh."""
+class _EbayActionButton(CoordinatorEntity[EbayDataUpdateCoordinator], ButtonEntity):
+    """Shared coordinator identity and availability for manual actions."""
 
     _attr_has_entity_name = True
-    entity_description = REFRESH_BUTTON
+    entity_description: ButtonEntityDescription
 
     def __init__(
-        self, coordinator: EbayDataUpdateCoordinator, entry: ConfigEntry
+        self,
+        coordinator: EbayDataUpdateCoordinator,
+        entry: ConfigEntry,
+        description: ButtonEntityDescription | None = None,
     ) -> None:
         super().__init__(coordinator)
-        self._attr_unique_id = f"{entry.entry_id}_{REFRESH_BUTTON.key}"
-        self._attr_translation_key = REFRESH_BUTTON.translation_key
-        self._attr_icon = REFRESH_BUTTON.icon
-        self._attr_entity_category = REFRESH_BUTTON.entity_category
+        if description is not None:
+            self.entity_description = description
+        description = self.entity_description
+        self._attr_unique_id = f"{entry.entry_id}_{description.key}"
+        self._attr_translation_key = description.translation_key
+        self._attr_icon = description.icon
+        self._attr_entity_category = description.entity_category
         self._attr_device_info = {
             "identifiers": {(DOMAIN, entry.entry_id)},
             "name": "eBay",
@@ -135,11 +141,17 @@ class EbayRefreshButton(CoordinatorEntity[EbayDataUpdateCoordinator], ButtonEnti
 
     @property
     def available(self) -> bool:
-        """Keep the refresh button usable after a failed coordinator update."""
+        """Keep manual actions available after a failed coordinator update."""
         return (
             self.coordinator.last_attempt_at is not None
             or self.coordinator.data is not None
         )
+
+
+class EbayRefreshButton(_EbayActionButton):
+    """Button that requests a rate-limited coordinator refresh."""
+
+    entity_description = REFRESH_BUTTON
 
     async def async_press(self) -> None:
         """Request a manual refresh, raising on cooldown or failure."""
@@ -155,38 +167,10 @@ class EbayRefreshButton(CoordinatorEntity[EbayDataUpdateCoordinator], ButtonEnti
             )
 
 
-class EbaySectionRefreshButton(
-    CoordinatorEntity[EbayDataUpdateCoordinator], ButtonEntity
-):
+class EbaySectionRefreshButton(_EbayActionButton):
     """Button that forces refresh of a targeted set of sections."""
 
-    _attr_has_entity_name = True
     entity_description: EbaySectionRefreshButtonDescription
-
-    def __init__(
-        self,
-        coordinator: EbayDataUpdateCoordinator,
-        entry: ConfigEntry,
-        description: EbaySectionRefreshButtonDescription,
-    ) -> None:
-        super().__init__(coordinator)
-        self.entity_description = description
-        self._attr_unique_id = f"{entry.entry_id}_{description.key}"
-        self._attr_translation_key = description.translation_key
-        self._attr_icon = description.icon
-        self._attr_entity_category = description.entity_category
-        self._attr_device_info = {
-            "identifiers": {(DOMAIN, entry.entry_id)},
-            "name": "eBay",
-        }
-
-    @property
-    def available(self) -> bool:
-        """Keep section refresh usable after a failed coordinator update."""
-        return (
-            self.coordinator.last_attempt_at is not None
-            or self.coordinator.data is not None
-        )
 
     async def async_press(self) -> None:
         """Request a targeted section refresh, raising on cooldown or failure."""
@@ -204,40 +188,10 @@ class EbaySectionRefreshButton(
             )
 
 
-class EbayCleanupInactiveItemEntitiesButton(
-    CoordinatorEntity[EbayDataUpdateCoordinator], ButtonEntity
-):
+class EbayCleanupInactiveItemEntitiesButton(_EbayActionButton):
     """Button that permanently removes inactive per-item sensors."""
 
-    _attr_has_entity_name = True
     entity_description = CLEANUP_INACTIVE_ITEM_ENTITIES_BUTTON
-
-    def __init__(
-        self, coordinator: EbayDataUpdateCoordinator, entry: ConfigEntry
-    ) -> None:
-        super().__init__(coordinator)
-        self._attr_unique_id = (
-            f"{entry.entry_id}_{CLEANUP_INACTIVE_ITEM_ENTITIES_BUTTON.key}"
-        )
-        self._attr_translation_key = (
-            CLEANUP_INACTIVE_ITEM_ENTITIES_BUTTON.translation_key
-        )
-        self._attr_icon = CLEANUP_INACTIVE_ITEM_ENTITIES_BUTTON.icon
-        self._attr_entity_category = (
-            CLEANUP_INACTIVE_ITEM_ENTITIES_BUTTON.entity_category
-        )
-        self._attr_device_info = {
-            "identifiers": {(DOMAIN, entry.entry_id)},
-            "name": "eBay",
-        }
-
-    @property
-    def available(self) -> bool:
-        """Keep cleanup available whenever the coordinator has run or has data."""
-        return (
-            self.coordinator.last_attempt_at is not None
-            or self.coordinator.data is not None
-        )
 
     async def async_press(self) -> None:
         """Permanently remove inactive item sensors, raising HomeAssistantError on failure."""

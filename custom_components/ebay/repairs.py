@@ -14,10 +14,13 @@ from homeassistant.helpers import issue_registry as ir
 from .const import (
     CONF_ACCOUNT_PRIVILEGES_ENABLED,
     CONF_ANALYTICS_ENABLED,
+    CONF_AUTH_MODE,
+    CONF_BROWSE_ENRICHMENT_ENABLED,
     CONF_FEEDBACK_ENABLED,
     CONF_FINANCES_ENABLED,
     CONF_FULFILLMENT_ENABLED,
     CONF_MESSAGES_ENABLED,
+    CONF_MODERN_API_ENABLED,
     CONF_SELLER_STANDARDS_ENABLED,
     CONF_SITE_ID,
     DOMAIN,
@@ -38,6 +41,9 @@ FEATURE_LABELS = {
     CONF_MESSAGES_ENABLED: "buyer messages",
     CONF_ACCOUNT_PRIVILEGES_ENABLED: "account privileges",
     CONF_FINANCES_ENABLED: "finances",
+    CONF_MODERN_API_ENABLED: "modern GraphQL/Identity APIs",
+    CONF_AUTH_MODE: "eBay core API authorization",
+    CONF_BROWSE_ENRICHMENT_ENABLED: "Browse item titles and images",
 }
 
 SELLER_OPS_UNAVAILABLE_CATEGORIES = {
@@ -95,7 +101,7 @@ def async_delete_entry_issues(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Delete all known eBay repairs for a config entry."""
     try:
         registry = ir.async_get(hass)
-    except (AttributeError, TypeError):
+    except AttributeError, TypeError:
         return
     prefix = f"{entry.entry_id}_"
     for issue in list(registry.issues.values()):
@@ -227,7 +233,7 @@ def _preserve_issue_if_present(
             if issue.domain == domain and issue.issue_id == issue_id:
                 desired.add(issue_id)
                 return
-    except (AttributeError, TypeError):
+    except AttributeError, TypeError:
         return
 
 

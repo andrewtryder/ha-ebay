@@ -74,7 +74,7 @@ def parse_nonnegative_decimal(value: Any) -> Decimal | None:
         return None
     try:
         amount = Decimal(text)
-    except (InvalidOperation, ValueError):
+    except InvalidOperation, ValueError:
         raise ValueError("invalid") from None
     if amount < 0:
         raise ValueError("invalid")
@@ -101,7 +101,7 @@ def _parse_price_targets_from_string(value: str) -> dict[str, tuple[Decimal, str
             raise ValueError("invalid_price_target")
         try:
             amount = Decimal(amount_text)
-        except (InvalidOperation, ValueError):
+        except InvalidOperation, ValueError:
             raise ValueError("invalid_price_target") from None
         if amount < 0:
             raise ValueError("invalid_price_target")
@@ -240,5 +240,5 @@ def to_decimal(value: Any) -> Decimal | None:
         return None
     try:
         return Decimal(str(value))
-    except (InvalidOperation, ValueError):
+    except InvalidOperation, ValueError:
         return None

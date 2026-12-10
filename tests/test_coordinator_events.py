@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections import deque
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from typing import Any
 from unittest.mock import Mock
 
@@ -49,7 +49,7 @@ def test_ending_soon_event_is_not_lost_before_callback_registers() -> None:
     item = {
         "item_id": "123",
         "title": "Watched item",
-        "end_time": datetime.now(timezone.utc) + timedelta(minutes=30),
+        "end_time": datetime.now(UTC) + timedelta(minutes=30),
         "seconds_left": 30 * 60,
     }
     payload: dict[str, Any] = {
@@ -84,7 +84,7 @@ def test_ending_soon_loaded_fired_keys_suppress_refire() -> None:
     """Persisted fired keys must suppress ending-soon re-emit after restart."""
     coordinator = _coordinator()
     entry = coordinator.entry
-    end_time = datetime.now(timezone.utc) + timedelta(minutes=30)
+    end_time = datetime.now(UTC) + timedelta(minutes=30)
     item = {
         "item_id": "123",
         "title": "Watched item",
@@ -119,9 +119,7 @@ def test_ending_soon_loaded_fired_keys_suppress_scheduled_callback() -> None:
     """Loaded fired keys must skip scheduled callback emits as well."""
     coordinator = _coordinator()
     entry = coordinator.entry
-    scheduled_at = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(
-        minutes=30
-    )
+    scheduled_at = datetime.now(UTC).replace(microsecond=0) + timedelta(minutes=30)
     end_time = scheduled_at + timedelta(
         seconds=coordinator.ending_soon_threshold_seconds
     )
@@ -167,9 +165,7 @@ def test_ending_soon_callback_uses_latest_item_data(
     caplog.set_level(logging.DEBUG, logger="custom_components.ebay.coordinator")
     coordinator = _coordinator()
     entry = coordinator.entry
-    scheduled_at = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(
-        minutes=30
-    )
+    scheduled_at = datetime.now(UTC).replace(microsecond=0) + timedelta(minutes=30)
     end_time = scheduled_at + timedelta(
         seconds=coordinator.ending_soon_threshold_seconds
     )
@@ -224,7 +220,7 @@ def test_ending_soon_callback_ignores_changed_end_time(
     caplog.set_level(logging.DEBUG, logger="custom_components.ebay.coordinator")
     coordinator = _coordinator()
     entry = coordinator.entry
-    original_end_time = datetime.now(timezone.utc) + timedelta(minutes=60)
+    original_end_time = datetime.now(UTC) + timedelta(minutes=60)
     current_end_time = original_end_time + timedelta(days=1)
     coordinator.data = {
         "watched": {
@@ -256,7 +252,7 @@ def test_ending_soon_callback_ignores_changed_end_time(
         _normalized_end_time(original_end_time),
         key,
     )
-    callback(datetime.now(timezone.utc))
+    callback(datetime.now(UTC))
 
     assert events == []
     assert "Skipping stale eBay ending-soon timer kind=watching" in caplog.text
@@ -331,7 +327,7 @@ def test_ending_soon_ignores_items_already_ended() -> None:
     coordinator = _coordinator()
     events: list[tuple[str, dict[str, Any]]] = []
     coordinator._event_callbacks["watching"] = lambda *args: events.append(args)
-    end_time = datetime.now(timezone.utc) - timedelta(minutes=5)
+    end_time = datetime.now(UTC) - timedelta(minutes=5)
     payload: dict[str, Any] = {
         "watched": {
             "123": {
@@ -867,7 +863,7 @@ def test_active_watched_disappearance_remains_unknown() -> None:
         "item_id": "123",
         "title": "Still listed somewhere",
         "seconds_left": 600,
-        "end_time": datetime.now(timezone.utc) + timedelta(hours=1),
+        "end_time": datetime.now(UTC) + timedelta(hours=1),
     }
     coordinator._detect_watching_events({"123": running}, {}, suppress_incomplete=False)
     assert events == ["watched_item_disappeared_unknown"]

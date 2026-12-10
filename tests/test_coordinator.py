@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 
@@ -22,6 +22,7 @@ def _coordinator(api: Any | None = None) -> EbayDataUpdateCoordinator:
     entry.data = {}
     coordinator = object.__new__(EbayDataUpdateCoordinator)
     coordinator.hass = Mock()
+    coordinator.hass.async_create_task.side_effect = lambda coro: coro.close()
     coordinator.entry = entry
     coordinator.api = api or Mock()
     coordinator.options = dict(DEFAULT_OPTIONS)
@@ -109,7 +110,7 @@ def test_successful_update_clears_last_error_and_sets_baseline(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     caplog.set_level(logging.DEBUG, logger="custom_components.ebay.coordinator")
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     payload = {
         "selling": {"s1": {"item_id": "s1", "bid_count": 1}},
         "watched": {},
@@ -147,7 +148,7 @@ def test_successful_update_clears_last_error_and_sets_baseline(
 def test_summary_api_warnings_are_capped_for_state_attributes() -> None:
     from custom_components.ebay.clients.errors import API_WARNINGS_STATE_ATTR_MAX
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     warnings = [
         {"code": str(index), "short_message": f"w{index}", "long_message": None}
         for index in range(API_WARNINGS_STATE_ATTR_MAX + 5)
@@ -208,8 +209,8 @@ def test_timers_reschedule_when_end_time_changes(
         "custom_components.ebay.coordinator.async_track_point_in_utc_time",
         fake_track,
     )
-    end_a = datetime.now(timezone.utc) + timedelta(hours=3)
-    end_b = datetime.now(timezone.utc) + timedelta(hours=4)
+    end_a = datetime.now(UTC) + timedelta(hours=3)
+    end_b = datetime.now(UTC) + timedelta(hours=4)
     first = {
         "watched": {
             "123": {
@@ -251,7 +252,7 @@ def test_timers_reschedule_when_end_time_changes(
 
 def test_due_sections_skips_fresh_enrichments() -> None:
     coordinator = _coordinator()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     coordinator.options = {
         **dict(DEFAULT_OPTIONS),
         "feedback_enabled": True,
@@ -278,7 +279,7 @@ def test_due_sections_skips_fresh_enrichments() -> None:
 
 def test_due_sections_includes_stale_standards() -> None:
     coordinator = _coordinator()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     coordinator.options = {
         **dict(DEFAULT_OPTIONS),
         "seller_standards_enabled": True,
@@ -302,7 +303,7 @@ def test_manual_refresh_forces_all_enabled_sections() -> None:
         "feedback_enabled": True,
         "messages_enabled": True,
     }
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     coordinator.data = {
         "section_last_fetched": {
             "buying": now,
@@ -321,7 +322,7 @@ def test_manual_refresh_forces_all_enabled_sections() -> None:
 
 
 def test_empty_due_sections_returns_cached_payload() -> None:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     cached = {
         "selling": {"s1": {"item_id": "s1"}},
         "watched": {},
@@ -351,7 +352,7 @@ def test_empty_due_sections_returns_cached_payload() -> None:
 
 def test_due_sections_retries_soft_failed_standards() -> None:
     coordinator = _coordinator()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     coordinator.options = {
         **dict(DEFAULT_OPTIONS),
         "seller_standards_enabled": True,
@@ -382,7 +383,7 @@ def test_due_sections_retries_soft_failed_standards() -> None:
 
 def test_due_sections_does_not_retry_missing_scope() -> None:
     coordinator = _coordinator()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     coordinator.options = {
         **dict(DEFAULT_OPTIONS),
         "seller_standards_enabled": True,
@@ -409,7 +410,7 @@ def test_due_sections_does_not_retry_missing_scope() -> None:
 
 
 def test_section_refresh_passes_due_sections_and_previous() -> None:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     previous = {
         "selling": {"s1": {"item_id": "s1"}},
         "watched": {},
@@ -459,3 +460,85 @@ def test_section_refresh_passes_due_sections_and_previous() -> None:
     kwargs = api.async_fetch_data.await_args.kwargs
     assert set(kwargs["sections"]) == {"buying", "selling"}
     assert kwargs["previous"] is previous
+
+
+def test_stabilized_time_left_jitter_does_not_reschedule_or_duplicate_ending_soon(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Minor ±2s TimeLeft clock jitter does not reschedule timers or repeat ending-soon events."""
+    from custom_components.ebay.parsers.trading_items import (
+        stabilize_estimated_end_times,
+    )
+
+    coordinator = _coordinator()
+    events: list[tuple[str, dict[str, Any]]] = []
+    coordinator._event_callbacks["watching"] = lambda et, ed: events.append((et, ed))
+    cancels: list[Mock] = []
+
+    def fake_track(hass: Any, action: Any, point_in_time: datetime) -> Mock:
+        cancel = Mock()
+        cancels.append(cancel)
+        return cancel
+
+    monkeypatch.setattr(
+        "custom_components.ebay.coordinator.async_track_point_in_utc_time",
+        fake_track,
+    )
+
+    base_end = (datetime.now(UTC) + timedelta(minutes=10)).replace(microsecond=0)
+    first = {
+        "watched": {
+            "w1": {
+                "item_id": "w1",
+                "title": "Watched",
+                "end_time": base_end,
+                "end_time_estimated": True,
+                "seconds_left": 600,
+            }
+        },
+        "bidding": {},
+        "selling": {},
+        "summary": {},
+    }
+    coordinator._rebuild_ending_soon_timers(first)
+    assert len(events) == 1
+    assert len(coordinator._fired_ending_soon) == 1
+
+    # Second poll arrives with +2s TimeLeft jitter; stabilizer preserves base_end.
+    second = {
+        "watched": {
+            "w1": {
+                "item_id": "w1",
+                "title": "Watched",
+                "end_time": base_end + timedelta(seconds=2),
+                "end_time_estimated": True,
+                "seconds_left": 542,
+            }
+        },
+        "bidding": {},
+        "selling": {},
+        "summary": {},
+    }
+    stabilize_estimated_end_times(second["watched"], first["watched"])
+    coordinator._rebuild_ending_soon_timers(second)
+    assert len(events) == 1
+    assert not cancels
+
+    # A real >5s extension (e.g. +2 hours) still reschedules the timer cleanly.
+    third = {
+        "watched": {
+            "w1": {
+                "item_id": "w1",
+                "title": "Watched",
+                "end_time": base_end + timedelta(hours=2),
+                "end_time_estimated": True,
+                "seconds_left": 7800,
+            }
+        },
+        "bidding": {},
+        "selling": {},
+        "summary": {},
+    }
+    stabilize_estimated_end_times(third["watched"], second["watched"])
+    coordinator._rebuild_ending_soon_timers(third)
+    assert len(coordinator._scheduled) == 1
