@@ -123,6 +123,16 @@ def _restore_selling_field(
             selling[item_id][field] = previous[item_id][field]
 
 
+def _json_timestamp(value: Any) -> Any:
+    """Serialize a datetime for the coordinator payload."""
+    return value.isoformat() if isinstance(value, datetime) else value
+
+
+def _json_timestamp_map(values: dict[str, Any]) -> dict[str, Any]:
+    """Serialize datetime values in a section stamp map."""
+    return {key: _json_timestamp(value) for key, value in values.items()}
+
+
 def _stamp_section_attempt(
     section: str,
     *,
@@ -1122,25 +1132,12 @@ class SectionFetchMixin:
         summary["sold_items_count"] = sold_items_count
         summary["unsold_items_count"] = unsold_items_count
         summary["sold_unsold_window_days"] = SOLD_UNSOLD_DURATION_DAYS
-        summary["sold_unsold_last_fetched"] = (
-            sold_unsold_last_fetched.isoformat()
-            if isinstance(sold_unsold_last_fetched, datetime)
-            else sold_unsold_last_fetched
-        )
+        summary["sold_unsold_last_fetched"] = _json_timestamp(sold_unsold_last_fetched)
         summary["missing_scopes"] = missing_by_feature
         summary["missing_scope_features"] = missing_scope_features
-        summary["section_last_fetched"] = {
-            key: value.isoformat() if isinstance(value, datetime) else value
-            for key, value in section_last_fetched.items()
-        }
-        summary["section_last_attempt"] = {
-            key: value.isoformat() if isinstance(value, datetime) else value
-            for key, value in section_last_attempt.items()
-        }
-        summary["section_last_success"] = {
-            key: value.isoformat() if isinstance(value, datetime) else value
-            for key, value in section_last_success.items()
-        }
+        summary["section_last_fetched"] = _json_timestamp_map(section_last_fetched)
+        summary["section_last_attempt"] = _json_timestamp_map(section_last_attempt)
+        summary["section_last_success"] = _json_timestamp_map(section_last_success)
         sold_item_ids = sorted(
             item_id
             for item_id, status in selling_classification.items()
@@ -1216,39 +1213,31 @@ class SectionFetchMixin:
                 partial_failures.append("payment_disputes_missing_scope")
                 fulfillment_ok = False
             else:
-                try:
-                    orders_summary, orders_truncated = await self.async_fetch_orders()
-                    seller_ops["orders"] = orders_summary
-                    truncated_collections["orders"] = orders_truncated
-                    if orders_truncated:
-                        partial_failures.append("orders_truncated")
-                except EbayAuthError:
-                    raise
-                except (EbayError, aiohttp.ClientError, TimeoutError) as exc:
-                    _LOGGER.debug(
-                        "Optional orders fetch failed error=%s",
-                        _safe_exception_context(exc),
-                    )
-                    partial_failures.append("orders")
-                    fulfillment_ok = False
-                try:
+                for seller_key, failure, fetch in (
+                    ("orders", "orders", self.async_fetch_orders),
                     (
-                        disputes_summary,
-                        disputes_truncated,
-                    ) = await self.async_fetch_payment_disputes()
-                    seller_ops["disputes"] = disputes_summary
-                    truncated_collections["payment_disputes"] = disputes_truncated
-                    if disputes_truncated:
-                        partial_failures.append("payment_disputes_truncated")
-                except EbayAuthError:
-                    raise
-                except (EbayError, aiohttp.ClientError, TimeoutError) as exc:
-                    _LOGGER.debug(
-                        "Optional payment disputes fetch failed error=%s",
-                        _safe_exception_context(exc),
-                    )
-                    partial_failures.append("payment_disputes")
-                    fulfillment_ok = False
+                        "disputes",
+                        "payment_disputes",
+                        self.async_fetch_payment_disputes,
+                    ),
+                ):
+                    try:
+                        summary_value, truncated = await fetch()
+                    except EbayAuthError:
+                        raise
+                    except (EbayError, aiohttp.ClientError, TimeoutError) as exc:
+                        _LOGGER.debug(
+                            "Optional %s fetch failed error=%s",
+                            failure.replace("_", " "),
+                            _safe_exception_context(exc),
+                        )
+                        partial_failures.append(failure)
+                        fulfillment_ok = False
+                        continue
+                    seller_ops[seller_key] = summary_value
+                    truncated_collections[failure] = truncated
+                    if truncated:
+                        partial_failures.append(f"{failure}_truncated")
             _stamp_section_attempt(
                 SECTION_FULFILLMENT,
                 success=fulfillment_ok,
