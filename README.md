@@ -25,7 +25,7 @@ Keep an eye on your eBay buying and selling activity from Home Assistant. This c
 - An eBay account and an **eBay Developer Program application**. You need the application's App ID, Cert ID, and eBay Redirect URL name (RuName).
 - Production credentials for Production or Sandbox credentials for Sandbox. Available seller and analytics features vary by marketplace and the permissions granted.
 
-See the [OAuth setup guide](docs/oauth-and-accounts.md) for the callback URL, developer application, and RuName steps.
+See the [setup guide](docs/setup.md) for the callback URL, developer application, and RuName steps.
 
 ## Install or upgrade with HACS or Home Assistant Marketplace
 
@@ -56,13 +56,13 @@ If a browser callback cannot reach your instance, the setup flow offers a manual
 
 The integration provides summary sensors, activity events, calendars, and refresh buttons. Per-item sensors are disabled by default; you can enable individual sensors or pin items in the options. Activity events appear after a change is detected, and their recent history resets after a restart or reload.
 
-Buying, selling, and active orders normally refresh on the configured interval; other sections update less often. See [advanced usage](docs/advanced-usage.md) for entity examples, refresh behavior, options, and limits, and [modern API migration](docs/modern-api-migration.md) for telemetry differences between legacy XML and modern GraphQL/REST.
+Buying, selling, and active orders normally refresh on the configured interval; other sections update less often. See [usage](docs/usage.md) for entity examples, refresh behavior, options, and limits, and [modern API migration](docs/modern-api-migration.md) for telemetry differences between legacy XML and modern GraphQL/REST.
 
 ## Common problems and troubleshooting
 
-- **Setup or callback fails:** check the [OAuth guide](docs/oauth-and-accounts.md) and try the manual authorization fallback if needed.
+- **Setup or callback fails:** check the [setup guide](docs/setup.md) and try the manual authorization fallback if needed.
 - **Credentials are rejected:** check that the selected Production or Sandbox environment matches the keyset.
-- **Modern scope rejected during consent (`invalid_scope`):** your eBay keyset may not have all GraphQL scopes enabled yet. Uncheck the unsupported capability (such as buyer watchlist/bidding) in the guided retry form, or see [how to check and request eBay OAuth permissions](docs/oauth-and-accounts.md#checking-and-requesting-ebay-oauth-permissions).
+- **Modern scope rejected during consent (`invalid_scope`):** your eBay keyset may not have all GraphQL scopes enabled yet. Uncheck the unsupported capability (such as buyer watchlist/bidding) in the guided retry form, or see [how to check and request eBay OAuth permissions](docs/setup.md#checking-and-requesting-ebay-oauth-permissions).
 - **Interrupted or cancelled upgrade:** cancelling or failing reauthorization preserves your existing valid tokens, credentials, and options.
 - **Optional data is missing:** enable the relevant feature and complete any requested reauthorization. Some marketplaces do not support every feature.
 - **Lifetime views or watcher counts show `unknown`:** eBay's modern GraphQL schema does not expose lifetime listing hit counts or seller watcher counts (`ha-ebay` never fakes `0` or substitutes 30-day analytics for lifetime views). See [telemetry limitations](docs/modern-api-migration.md#known-schema-gaps--telemetry-deprecation-decision-table).
@@ -79,10 +79,10 @@ Some optional features need additional permissions. Disabling a feature stops it
 
 ## More documentation
 
-- [Advanced usage and limitations](docs/advanced-usage.md)
-- [OAuth and account setup](docs/oauth-and-accounts.md)
+- [Usage and limitations](docs/usage.md)
+- [OAuth and account setup](docs/setup.md)
 - [Automation blueprints](docs/blueprints.md)
-- [API architecture](docs/api-architecture.md), [modern API migration](docs/modern-api-migration.md), and [rate limits](docs/reliability-and-rate-limits.md)
+- [Architecture](docs/architecture.md), [modern API migration](docs/modern-api-migration.md), and [rate limits](docs/reliability-and-rate-limits.md)
 - [Development](docs/development.md) and [contributing](CONTRIBUTING.md)
 
 ## Support and license

@@ -48,6 +48,14 @@ def _to_float(value: Any) -> float | None:
         return None
 
 
+def rest_money_amount(value: Any) -> tuple[float | None, str | None]:
+    """Extract ``(amount, currency)`` from a REST Amount object or scalar."""
+    if isinstance(value, dict):
+        currency = value.get("currency")
+        return _to_float(value.get("value")), (str(currency) if currency else None)
+    return _to_float(value), None
+
+
 def _to_bool(value: Any) -> bool | None:
     if value is None:
         return None

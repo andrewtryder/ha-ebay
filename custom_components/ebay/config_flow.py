@@ -56,6 +56,7 @@ from .clients.scopes import (
     parse_scope_set,
     resolve_effective_granted_scopes,
     resolve_granted_scopes,
+    scopes_for_config_authorization,
     scopes_for_options,
 )
 from .const import (
@@ -1399,33 +1400,14 @@ class EbayConfigFlow(config_entry_oauth2_flow.AbstractOAuth2FlowHandler, domain=
 
     def _scopes_for_authorization(self) -> str:
         """Return scopes for the current authorize/reauth attempt."""
-        requested_mode = self._data.get(CONF_AUTH_MODE)
-        if self.source != config_entries.SOURCE_REAUTH:
-            mode = requested_mode or AUTH_MODE_LEGACY
-            options = {**DEFAULT_OPTIONS, CONF_AUTH_MODE: mode}
-            if CONF_BROWSE_ENRICHMENT_ENABLED in self._data:
-                options[CONF_BROWSE_ENRICHMENT_ENABLED] = bool(
-                    self._data[CONF_BROWSE_ENRICHMENT_ENABLED]
-                )
-            if CONF_MODERN_CAPABILITIES in self._data:
-                options[CONF_MODERN_CAPABILITIES] = self._data[CONF_MODERN_CAPABILITIES]
-            return scopes_for_options(options, auth_mode=mode)
-        entry = self._get_reauth_entry()
-        pending = entry.data.get(CONF_PENDING_OPTIONS)
-        if isinstance(pending, Mapping):
-            options = {**DEFAULT_OPTIONS, **pending}
-        else:
-            options = {**DEFAULT_OPTIONS, **dict(getattr(entry, "options", {}) or {})}
-        if CONF_BROWSE_ENRICHMENT_ENABLED in self._data:
-            options[CONF_BROWSE_ENRICHMENT_ENABLED] = bool(
-                self._data[CONF_BROWSE_ENRICHMENT_ENABLED]
-            )
-        if CONF_MODERN_CAPABILITIES in self._data:
-            options[CONF_MODERN_CAPABILITIES] = self._data[CONF_MODERN_CAPABILITIES]
-        mode = requested_mode or infer_auth_mode(
-            entry.data.get(CONF_OAUTH_SCOPES), options
+        return scopes_for_config_authorization(
+            is_reauth=self.source == config_entries.SOURCE_REAUTH,
+            flow_data=self._data,
+            default_options=DEFAULT_OPTIONS,
+            reauth_entry=self._get_reauth_entry()
+            if self.source == config_entries.SOURCE_REAUTH
+            else None,
         )
-        return scopes_for_options(options, auth_mode=mode)
 
     @staticmethod
     @callback

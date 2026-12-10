@@ -140,6 +140,57 @@ def _stamp_section_attempt(
         section_last_fetched[section] = stamp
 
 
+def _trading_call_denied(
+    capability_cache: Any,
+    call_name: str,
+    *,
+    environment: str,
+    site_id: str,
+) -> bool:
+    """Return whether a Trading call is cached as denied for this environment."""
+    if capability_cache is None:
+        return False
+    return capability_cache.is_denied(
+        f"trading:{call_name}",
+        environment=environment,
+        site_id=site_id,
+    )
+
+
+def _note_capability_fallback(
+    capability_cache: Any,
+    section_key: str,
+    reason: str,
+) -> None:
+    if capability_cache is not None:
+        capability_cache.fallback_reasons[section_key] = reason
+
+
+def _sold_unsold_counts_from_classification(
+    selling_classification: dict[str, str],
+) -> tuple[int, int]:
+    sold = sum(1 for status in selling_classification.values() if status == "sold")
+    unsold = sum(1 for status in selling_classification.values() if status == "unsold")
+    return sold, unsold
+
+
+def _preserve_sold_unsold_from_base(
+    base: Mapping[str, Any],
+    selling_classification: dict[str, str],
+    sold_items_count: Any,
+    unsold_items_count: Any,
+) -> tuple[dict[str, str], Any, Any]:
+    """Reuse prior sold/unsold classification and summary counts from the payload."""
+    if not selling_classification:
+        selling_classification = dict(base.get("selling_classification") or {})
+    summary = base.get("summary") or {}
+    if sold_items_count is None:
+        sold_items_count = summary.get("sold_items_count")
+    if unsold_items_count is None:
+        unsold_items_count = summary.get("unsold_items_count")
+    return selling_classification, sold_items_count, unsold_items_count
+
+
 def _apply_truncated_collection(
     collection_key: str,
     fetched: dict[str, dict[str, Any]],
@@ -664,10 +715,9 @@ class SectionFetchMixin:
                     ) = await self.async_fetch_modern_selling_listings()
                     section_providers["selling"] = "graphql"
                 except EbayGraphQLPermissionError:
-                    if capability_cache is not None:
-                        capability_cache.fallback_reasons["selling"] = (
-                            "permission_denied"
-                        )
+                    _note_capability_fallback(
+                        capability_cache, "selling", "permission_denied"
+                    )
                     if not has_legacy_xml:
                         raise
                     need_xml_selling = fallback_to_xml = True
@@ -677,13 +727,11 @@ class SectionFetchMixin:
                 section_providers["selling"] = "unavailable"
 
             if need_xml_selling:
-                selling_denied = (
-                    capability_cache is not None
-                    and capability_cache.is_denied(
-                        f"trading:{SELLING_CALL_NAME}",
-                        environment=env_name,
-                        site_id=self.site_id,
-                    )
+                selling_denied = _trading_call_denied(
+                    capability_cache,
+                    SELLING_CALL_NAME,
+                    environment=env_name,
+                    site_id=self.site_id,
                 )
                 if not selling_denied:
                     try:
@@ -698,10 +746,11 @@ class SectionFetchMixin:
                             "fallback " if fallback_to_xml else "",
                             _safe_exception_context(exc),
                         )
-                        if capability_cache is not None:
-                            capability_cache.fallback_reasons["selling"] = getattr(
-                                exc, "reason", "operation_decommissioned"
-                            )
+                        _note_capability_fallback(
+                            capability_cache,
+                            "selling",
+                            getattr(exc, "reason", "operation_decommissioned"),
+                        )
                         selling_denied = True
                 if selling_denied:
                     selling_truncated = True
@@ -772,22 +821,16 @@ class SectionFetchMixin:
                                 else:
                                     merged_classification[lid] = status
                             selling_classification = merged_classification
-                            sold_items_count = sum(
-                                1
-                                for status in selling_classification.values()
-                                if status == "sold"
-                            )
-                            unsold_items_count = sum(
-                                1
-                                for status in selling_classification.values()
-                                if status == "unsold"
+                            sold_items_count, unsold_items_count = (
+                                _sold_unsold_counts_from_classification(
+                                    selling_classification
+                                )
                             )
                             section_providers["sold_unsold"] = "graphql"
                         except EbayGraphQLPermissionError:
-                            if capability_cache is not None:
-                                capability_cache.fallback_reasons["sold_unsold"] = (
-                                    "permission_denied"
-                                )
+                            _note_capability_fallback(
+                                capability_cache, "sold_unsold", "permission_denied"
+                            )
                             if not has_legacy_xml:
                                 raise
                             (
@@ -797,13 +840,11 @@ class SectionFetchMixin:
                                 sold_unsold_truncated,
                             ) = await self.async_fetch_sold_unsold_classification()
                             section_providers["sold_unsold"] = "trading_xml"
-                    elif has_legacy_xml and not (
-                        capability_cache is not None
-                        and capability_cache.is_denied(
-                            f"trading:{SELLING_CALL_NAME}",
-                            environment=env_name,
-                            site_id=self.site_id,
-                        )
+                    elif has_legacy_xml and not _trading_call_denied(
+                        capability_cache,
+                        SELLING_CALL_NAME,
+                        environment=env_name,
+                        site_id=self.site_id,
                     ):
                         (
                             selling_classification,
@@ -815,18 +856,14 @@ class SectionFetchMixin:
                     else:
                         sold_unsold_truncated = True
                         section_providers["sold_unsold"] = "unavailable"
-                        if not selling_classification:
-                            selling_classification = dict(
-                                base.get("selling_classification") or {}
+                        selling_classification, sold_items_count, unsold_items_count = (
+                            _preserve_sold_unsold_from_base(
+                                base,
+                                selling_classification,
+                                sold_items_count,
+                                unsold_items_count,
                             )
-                        if sold_items_count is None:
-                            sold_items_count = base.get("summary", {}).get(
-                                "sold_items_count"
-                            )
-                        if unsold_items_count is None:
-                            unsold_items_count = base.get("summary", {}).get(
-                                "unsold_items_count"
-                            )
+                        )
                     truncated_collections["sold_unsold"] = sold_unsold_truncated
                     if (
                         sold_unsold_truncated
@@ -843,28 +880,21 @@ class SectionFetchMixin:
                         _safe_exception_context(exc),
                     )
                     partial_failures.append("sold_unsold_classification")
-                    # Preserve existing classification and counts on transient failure
-                    if not selling_classification:
-                        selling_classification = dict(
-                            base.get("selling_classification") or {}
+                    selling_classification, sold_items_count, unsold_items_count = (
+                        _preserve_sold_unsold_from_base(
+                            base,
+                            selling_classification,
+                            sold_items_count,
+                            unsold_items_count,
                         )
-                    if sold_items_count is None:
-                        sold_items_count = base.get("summary", {}).get(
-                            "sold_items_count"
-                        )
-                    if unsold_items_count is None:
-                        unsold_items_count = base.get("summary", {}).get(
-                            "unsold_items_count"
-                        )
+                    )
                     truncated_collections["sold_unsold"] = True
 
-            if has_legacy_xml and not (
-                capability_cache is not None
-                and capability_cache.is_denied(
-                    f"trading:{SELLER_LIST_CALL_NAME}",
-                    environment=env_name,
-                    site_id=self.site_id,
-                )
+            if has_legacy_xml and not _trading_call_denied(
+                capability_cache,
+                SELLER_LIST_CALL_NAME,
+                environment=env_name,
+                site_id=self.site_id,
             ):
                 try:
                     (
@@ -912,10 +942,9 @@ class SectionFetchMixin:
                         partial_failures.append("active_offers_truncated")
                     section_providers["active_offers"] = "graphql"
                 except EbayGraphQLPermissionError as exc:
-                    if capability_cache is not None:
-                        capability_cache.fallback_reasons["active_offers"] = (
-                            "permission_denied"
-                        )
+                    _note_capability_fallback(
+                        capability_cache, "active_offers", "permission_denied"
+                    )
                     if has_legacy_xml:
                         await self._fetch_legacy_best_offers_into(
                             selling,
@@ -938,13 +967,11 @@ class SectionFetchMixin:
                     )
                     partial_failures.append("active_offers")
                     _restore_selling_field(selling, previous_selling, "offers")
-            elif has_legacy_xml and not (
-                capability_cache is not None
-                and capability_cache.is_denied(
-                    f"trading:{BEST_OFFERS_CALL_NAME}",
-                    environment=env_name,
-                    site_id=self.site_id,
-                )
+            elif has_legacy_xml and not _trading_call_denied(
+                capability_cache,
+                BEST_OFFERS_CALL_NAME,
+                environment=env_name,
+                site_id=self.site_id,
             ):
                 await self._fetch_legacy_best_offers_into(
                     selling,

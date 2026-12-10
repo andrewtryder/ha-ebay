@@ -24,7 +24,11 @@ from .api import (
 from .clients.errors import API_WARNINGS_STATE_ATTR_MAX
 from .clients.scopes import resolve_effective_granted_scopes
 from .parsers.xml import _duration_ms
-from .sections import enabled_sections_for_options
+from .sections import (
+    enabled_sections_for_options,
+    section_has_missing_scope,
+    section_timestamps,
+)
 from .const import (
     AUTH_MODE_MODERN_ONLY,
     AUTH_MODES,
@@ -66,7 +70,6 @@ from .events import (
     _with_current_seconds_left,
 )
 from .options_parse import pinned_ids
-from .sections import MISSING_SCOPE_PARTIAL_FAILURES, PARTIAL_FAILURE_SECTION
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -82,44 +85,6 @@ COLLECTION_BY_EVENT_KIND = {
 
 _BASELINE_COLLECTIONS = ("watched", "bidding", "selling")
 _BASELINE_ID_LISTS = ("sold_item_ids", "unsold_item_ids")
-
-
-def _parse_section_timestamp(value: Any) -> datetime | None:
-    """Parse a section timestamp from a datetime or ISO string."""
-    if isinstance(value, datetime):
-        return value
-    if isinstance(value, str):
-        try:
-            return datetime.fromisoformat(value)
-        except ValueError:
-            return None
-    return None
-
-
-def _section_timestamps(data: dict[str, Any], *keys: str) -> dict[str, datetime]:
-    """Merge section timestamp maps; earlier keys take precedence."""
-    result: dict[str, datetime] = {}
-    for key in keys:
-        raw = data.get(key) or {}
-        if not isinstance(raw, dict):
-            continue
-        for section, value in raw.items():
-            if section in result:
-                continue
-            parsed = _parse_section_timestamp(value)
-            if parsed is not None:
-                result[section] = parsed
-    return result
-
-
-def _section_has_missing_scope(partial_failures: set[str], section: str) -> bool:
-    """Return whether the section's last failure was a missing-scope condition."""
-    for category in MISSING_SCOPE_PARTIAL_FAILURES:
-        if category not in partial_failures:
-            continue
-        if PARTIAL_FAILURE_SECTION.get(category) == section:
-            return True
-    return False
 
 
 class EbayDataUpdateCoordinator(EbayEventMixin, DataUpdateCoordinator[dict[str, Any]]):
@@ -307,10 +272,10 @@ class EbayDataUpdateCoordinator(EbayEventMixin, DataUpdateCoordinator[dict[str, 
             return enabled
         now = datetime.now(UTC)
         poll_interval = int(self.options[CONF_POLL_INTERVAL])
-        last_success = _section_timestamps(
+        last_success = section_timestamps(
             self.data, "section_last_success", "section_last_fetched"
         )
-        last_attempt = _section_timestamps(self.data, "section_last_attempt")
+        last_attempt = section_timestamps(self.data, "section_last_attempt")
         partial_failures = set(self.data.get("partial_failures") or [])
         due: set[str] = set()
         for section in enabled:
@@ -332,7 +297,7 @@ class EbayDataUpdateCoordinator(EbayEventMixin, DataUpdateCoordinator[dict[str, 
                 continue
             if success is not None and attempt <= success:
                 continue
-            if _section_has_missing_scope(partial_failures, section):
+            if section_has_missing_scope(partial_failures, section):
                 continue
             retry = timedelta(minutes=section_retry_minutes(section, poll_interval))
             if now - attempt >= retry:

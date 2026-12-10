@@ -20,6 +20,8 @@ from ..const import (
     CONF_BUYING_ENABLED,
     CONF_MODERN_API_ENABLED,
     CONF_MODERN_CAPABILITIES,
+    CONF_OAUTH_SCOPES,
+    CONF_PENDING_OPTIONS,
     CONF_SELLING_ENABLED,
     DEFAULT_MODERN_CAPABILITIES,
     MODERN_CAPABILITY_BIDDING,
@@ -685,6 +687,41 @@ def missing_scopes_for_options(
         if absent:
             missing[option_key] = absent
     return missing
+
+
+def scopes_for_config_authorization(
+    *,
+    is_reauth: bool,
+    flow_data: Mapping[str, Any],
+    default_options: Mapping[str, Any],
+    reauth_entry: Any | None = None,
+) -> str:
+    """Build OAuth scopes for a config-flow authorize or reauth attempt."""
+    requested_mode = flow_data.get(CONF_AUTH_MODE)
+    options_patch: dict[str, Any] = {}
+    if CONF_BROWSE_ENRICHMENT_ENABLED in flow_data:
+        options_patch[CONF_BROWSE_ENRICHMENT_ENABLED] = bool(
+            flow_data[CONF_BROWSE_ENRICHMENT_ENABLED]
+        )
+    if CONF_MODERN_CAPABILITIES in flow_data:
+        options_patch[CONF_MODERN_CAPABILITIES] = flow_data[CONF_MODERN_CAPABILITIES]
+    if not is_reauth:
+        mode = requested_mode or AUTH_MODE_LEGACY
+        options = {**default_options, CONF_AUTH_MODE: mode, **options_patch}
+        return scopes_for_options(options, auth_mode=mode)
+    entry = reauth_entry
+    pending = (entry.data or {}).get(CONF_PENDING_OPTIONS) if entry else None
+    if isinstance(pending, Mapping):
+        options = {**default_options, **pending, **options_patch}
+    else:
+        options = {
+            **default_options,
+            **dict(getattr(entry, "options", {}) or {}),
+            **options_patch,
+        }
+    scopes_stored = entry.data.get(CONF_OAUTH_SCOPES) if entry else None
+    mode = requested_mode or infer_auth_mode(scopes_stored, options)
+    return scopes_for_options(options, auth_mode=mode)
 
 
 def resolve_granted_scopes(requested: str, token: dict[str, Any] | None = None) -> str:

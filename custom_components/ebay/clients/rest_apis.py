@@ -72,6 +72,19 @@ _FAILED_PAYOUT_STATUS_FILTERS = (
 )
 
 
+def _offset_past_total(
+    offset: int, payload: dict[str, Any], *, total_key: str = "total"
+) -> bool:
+    """Return True when offset has reached the API-reported total item count."""
+    total = payload.get(total_key)
+    if total is None:
+        return False
+    try:
+        return offset >= int(total)
+    except TypeError, ValueError:
+        return False
+
+
 def analytics_date_range_filter(*, now: datetime | None = None, days: int = 30) -> str:
     """Build a Pacific calendar date_range filter for traffic_report."""
     end = (now or datetime.now(_ANALYTICS_TZ)).astimezone(_ANALYTICS_TZ)
@@ -183,17 +196,12 @@ class RestApisClientMixin:
                     normalized = normalize_order(raw, now=now)
                     if normalized.get("order_id"):
                         merged[normalized["order_id"]] = normalized
-                total = payload.get("total")
                 offset += ORDERS_PAGE_LIMIT
                 if not orders:
                     break
-                if total is not None:
-                    try:
-                        if offset >= int(total):
-                            break
-                    except TypeError, ValueError:
-                        pass
-                elif len(orders) < ORDERS_PAGE_LIMIT:
+                if _offset_past_total(offset, payload):
+                    break
+                if payload.get("total") is None and len(orders) < ORDERS_PAGE_LIMIT:
                     break
             else:
                 truncated = True
@@ -223,16 +231,11 @@ class RestApisClientMixin:
                     if status in {"OPEN", "ACTION_NEEDED", "WAITING_SELLER"}:
                         merged[normalized["dispute_id"]] = normalized
             offset += DISPUTES_PAGE_LIMIT
-            total = payload.get("total")
             if not summaries:
                 break
-            if total is not None:
-                try:
-                    if offset >= int(total):
-                        break
-                except TypeError, ValueError:
-                    pass
-            elif len(summaries) < DISPUTES_PAGE_LIMIT:
+            if _offset_past_total(offset, payload):
+                break
+            if payload.get("total") is None and len(summaries) < DISPUTES_PAGE_LIMIT:
                 break
             if page == DISPUTES_MAX_PAGES - 1:
                 truncated = True
@@ -444,16 +447,14 @@ class RestApisClientMixin:
                     or []
                 )
                 offset += FEEDBACK_ITEMS_PAGE_LIMIT
-                total = items_payload.get("total")
                 if not items:
                     break
-                if total is not None:
-                    try:
-                        if offset >= int(total):
-                            break
-                    except TypeError, ValueError:
-                        pass
-                elif len(items) < FEEDBACK_ITEMS_PAGE_LIMIT:
+                if _offset_past_total(offset, items_payload):
+                    break
+                if (
+                    items_payload.get("total") is None
+                    and len(items) < FEEDBACK_ITEMS_PAGE_LIMIT
+                ):
                     break
                 if page == FEEDBACK_ITEMS_MAX_PAGES - 1:
                     items_truncated = True
@@ -510,16 +511,14 @@ class RestApisClientMixin:
                 if normalized.get("conversation_id"):
                     merged[normalized["conversation_id"]] = normalized
             offset += CONVERSATIONS_PAGE_LIMIT
-            total = payload.get("total")
             if not conversations:
                 break
-            if total is not None:
-                try:
-                    if offset >= int(total):
-                        break
-                except TypeError, ValueError:
-                    pass
-            elif len(conversations) < CONVERSATIONS_PAGE_LIMIT:
+            if _offset_past_total(offset, payload):
+                break
+            if (
+                payload.get("total") is None
+                and len(conversations) < CONVERSATIONS_PAGE_LIMIT
+            ):
                 break
             if page == CONVERSATIONS_MAX_PAGES - 1:
                 truncated = True

@@ -16,6 +16,7 @@ from .marketplace import (
     marketplace_id_for_site as marketplace_id_for_site,  # noqa: PLC0414
 )
 from .parsers.xml import parse_ebay_time as _parse_ebay_datetime
+from .parsers.xml import rest_money_amount as _parse_money_amount
 
 SHIPMENT_DUE_SOON_HOURS = 24
 ORDERS_LOOKBACK_DAYS = 30
@@ -767,15 +768,6 @@ def summarize_messages(
 NEAR_LIMIT_QUANTITY_REMAINING = 10
 NEAR_LIMIT_AMOUNT_REMAINING = 100.0
 NEAR_LIMIT_USED_RATIO = 0.9
-
-
-def _parse_money_amount(value: Any) -> tuple[float | None, str | None]:
-    """Extract (amount, currency) from an eBay Amount object or scalar."""
-    if isinstance(value, dict):
-        return _coerce_float(value.get("value")), (
-            str(value["currency"]) if value.get("currency") else None
-        )
-    return _coerce_float(value), None
 
 
 def _used_ratio_near_limit(used: float | None, remaining: float | None) -> bool:

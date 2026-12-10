@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from .clients.scopes import (
@@ -282,3 +283,41 @@ def enabled_sections_for_options(options: Mapping[str, Any]) -> set[str]:
             continue
         sections.add(key)
     return sections
+
+
+def parse_section_timestamp(value: Any) -> datetime | None:
+    """Parse a section timestamp from a datetime or ISO string."""
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, str):
+        try:
+            return datetime.fromisoformat(value)
+        except ValueError:
+            return None
+    return None
+
+
+def section_timestamps(data: Mapping[str, Any], *keys: str) -> dict[str, datetime]:
+    """Merge section timestamp maps; earlier keys take precedence."""
+    result: dict[str, datetime] = {}
+    for key in keys:
+        raw = data.get(key) or {}
+        if not isinstance(raw, dict):
+            continue
+        for section, value in raw.items():
+            if section in result:
+                continue
+            parsed = parse_section_timestamp(value)
+            if parsed is not None:
+                result[section] = parsed
+    return result
+
+
+def section_has_missing_scope(partial_failures: set[str], section: str) -> bool:
+    """Return whether the section's last failure was a missing-scope condition."""
+    for category in MISSING_SCOPE_PARTIAL_FAILURES:
+        if category not in partial_failures:
+            continue
+        if PARTIAL_FAILURE_SECTION.get(category) == section:
+            return True
+    return False

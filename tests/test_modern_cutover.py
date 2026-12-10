@@ -33,6 +33,9 @@ from custom_components.ebay.clients.scopes import (
     join_scopes,
 )
 from custom_components.ebay.const import (
+    AUTH_MODE_MODERN_ONLY,
+    CONF_AUTH_MODE,
+    CONF_BROWSE_ENRICHMENT_ENABLED,
     CONF_ENVIRONMENT,
     CONF_MODERN_API_ENABLED,
     CONF_OAUTH_SCOPES,
@@ -45,6 +48,18 @@ from custom_components.ebay.const import (
 from custom_components.ebay.coordinator import EbayDataUpdateCoordinator
 from custom_components.ebay.diagnostics import async_get_config_entry_diagnostics
 from custom_components.ebay.events import EbayEventMixin
+
+DUAL_WITH_CORE_SCOPES = join_scopes(
+    (
+        CORE_SCOPE,
+        SCOPE_IDENTITY_READONLY,
+        SCOPE_BUY_WATCHLIST_READ,
+        SCOPE_BUY_AUCTION_READ,
+        SCOPE_SELL_LISTING_READ,
+        SCOPE_SELL_OFFER_READ,
+        SCOPE_SELL_ORDER_READ,
+    )
+)
 
 
 def _client(*, site_id: str = "0", environment: str = "production") -> EbayApiClient:
@@ -1048,14 +1063,8 @@ def test_optional_rest_sections_partial_failures_and_truncation_in_modern_only()
     assert "feedback_user_lookup" in res["partial_failures"]
 
 
-def test_zero_xml_policy_with_core_scope_retained_for_browse_and_manual_refresh(
-    hass: Any,
-) -> None:
-    """AUTH_MODE_MODERN_ONLY with CORE_SCOPE retained allows Browse REST while rejecting 100% of Trading XML."""
-    from pytest_homeassistant.common import MockConfigEntry
-
-    from custom_components.ebay.button import EbayRefreshButton
-    from custom_components.ebay.clients.errors import EbayPartialFailure
+def test_zero_xml_scope_and_provider_policy() -> None:
+    """CORE_SCOPE with modern_only yields zero-XML runtime policy and REST Browse."""
     from custom_components.ebay.clients.scopes import (
         RuntimeApiPolicy,
         missing_scopes_for_options,
@@ -1063,19 +1072,13 @@ def test_zero_xml_policy_with_core_scope_retained_for_browse_and_manual_refresh(
         scopes_for_options,
     )
     from custom_components.ebay.const import (
-        AUTH_MODE_MODERN_ONLY,
+        AUTH_MODE_DUAL,
+        AUTH_MODE_LEGACY,
         CONF_AUTH_MODE,
         CONF_BROWSE_ENRICHMENT_ENABLED,
         CONF_BUYING_ENABLED,
-        CONF_SELLING_ENABLED,
-        SECTION_BUYING,
-        SECTION_SELLING,
-    )
-    from custom_components.ebay.parsers.payload import summarize_payload
-
-    # 1. Scope & policy decoupling: CORE_SCOPE + modern_only -> zero XML, REST Browse enabled
-    from custom_components.ebay.const import (
         CONF_MODERN_CAPABILITIES,
+        CONF_SELLING_ENABLED,
         MODERN_CAPABILITY_BIDDING,
         MODERN_CAPABILITY_WATCHLIST,
     )
@@ -1104,8 +1107,6 @@ def test_zero_xml_policy_with_core_scope_retained_for_browse_and_manual_refresh(
         },
     ) == {CONF_BROWSE_ENRICHMENT_ENABLED: [CORE_SCOPE]}
 
-    from custom_components.ebay.const import AUTH_MODE_DUAL, AUTH_MODE_LEGACY
-
     with pytest.raises(ValueError, match="Unsupported auth mode"):
         resolve_provider_policy(CORE_SCOPE, auth_mode="invalid_mode")
     dual_with_core_check = join_scopes((CORE_SCOPE, SCOPE_BUY_WATCHLIST_READ))
@@ -1122,19 +1123,8 @@ def test_zero_xml_policy_with_core_scope_retained_for_browse_and_manual_refresh(
     assert no_auth_pol.allow_trading_xml is False
     assert no_auth_pol.allow_modern is False
 
-    dual_with_core = join_scopes(
-        (
-            CORE_SCOPE,
-            SCOPE_IDENTITY_READONLY,
-            SCOPE_BUY_WATCHLIST_READ,
-            SCOPE_BUY_AUCTION_READ,
-            SCOPE_SELL_LISTING_READ,
-            SCOPE_SELL_OFFER_READ,
-            SCOPE_SELL_ORDER_READ,
-        )
-    )
     policy = resolve_provider_policy(
-        dual_with_core,
+        DUAL_WITH_CORE_SCOPES,
         options={
             CONF_AUTH_MODE: AUTH_MODE_MODERN_ONLY,
             CONF_BROWSE_ENRICHMENT_ENABLED: True,
@@ -1145,7 +1135,9 @@ def test_zero_xml_policy_with_core_scope_retained_for_browse_and_manual_refresh(
     assert policy.allow_modern is True
     assert policy.allow_rest_browse is True
 
-    # 2. Direct Trading XML guard rejects any attempted Trading XML call when _allow_trading_xml=False
+
+def test_zero_xml_trading_guard_rejects_direct_calls() -> None:
+    """Trading entrypoints refuse calls when allow_trading_xml is False."""
     guarded = _client()
     guarded._allow_trading_xml = False
     guarded._session.post = MagicMock(
@@ -1156,8 +1148,11 @@ def test_zero_xml_policy_with_core_scope_retained_for_browse_and_manual_refresh(
     with pytest.raises(EbayApiError, match="zero-XML runtime policy"):
         asyncio.run(guarded._async_call_trading_api_once("GetUser", "<xml/>"))
 
-    # 3. Full zero-XML polling WITH CORE_SCOPE granted: Browse REST enrichment works,
-    #    GraphQL 403 does NOT fall back to XML, feedback lookup does NOT call XML GetUser.
+
+def test_zero_xml_browse_enrichment_without_xml_fallback() -> None:
+    """Modern-only fetch enriches via Browse and never falls back to Trading XML."""
+    from custom_components.ebay.clients.errors import EbayPartialFailure
+
     client = _client()
     client._session.post = MagicMock(
         side_effect=AssertionError(
@@ -1236,7 +1231,6 @@ def test_zero_xml_policy_with_core_scope_retained_for_browse_and_manual_refresh(
         ]
     )
 
-    # Mock selling to simulate 403 permission error -> MUST NOT fall back to XML even with CORE_SCOPE!
     client.async_fetch_modern_selling_listings = AsyncMock(
         side_effect=EbayGraphQLPermissionError("forbidden")
     )
@@ -1247,7 +1241,7 @@ def test_zero_xml_policy_with_core_scope_retained_for_browse_and_manual_refresh(
                 selling_enabled=True,
                 analytics_enabled=False,
                 ending_soon_threshold_seconds=3600,
-                granted_scopes=dual_with_core,
+                granted_scopes=DUAL_WITH_CORE_SCOPES,
                 auth_mode=AUTH_MODE_MODERN_ONLY,
                 browse_enrichment_enabled=True,
                 sections={SECTION_BUYING, SECTION_SELLING},
@@ -1258,9 +1252,8 @@ def test_zero_xml_policy_with_core_scope_retained_for_browse_and_manual_refresh(
     client._fetch_selling_pages.assert_not_awaited()
     assert len(browse_calls) == 1
     assert "/item/v1%7C111222333%7C0" in browse_calls[0][0]
-    assert browse_calls[0][1] is None  # default full Browse payload (not COMPACT)
+    assert browse_calls[0][1] is None
 
-    # Verify buying-only fetch preserves Browse title, image, price, and URL
     client._async_graphql_query = AsyncMock(
         side_effect=[
             {
@@ -1291,7 +1284,7 @@ def test_zero_xml_policy_with_core_scope_retained_for_browse_and_manual_refresh(
             selling_enabled=False,
             analytics_enabled=False,
             ending_soon_threshold_seconds=3600,
-            granted_scopes=dual_with_core,
+            granted_scopes=DUAL_WITH_CORE_SCOPES,
             auth_mode=AUTH_MODE_MODERN_ONLY,
             browse_enrichment_enabled=True,
             sections={SECTION_BUYING},
@@ -1306,7 +1299,6 @@ def test_zero_xml_policy_with_core_scope_retained_for_browse_and_manual_refresh(
     assert client.get_modern_api_diagnostics()["allow_trading_xml"] is False
     assert client.get_modern_api_diagnostics()["allow_rest_browse"] is True
 
-    # Feedback lookup without identity scope under zero-XML policy WITH CORE_SCOPE refuses GetUser XML
     fb_client = _client()
     fb_client._granted_scopes = {CORE_SCOPE}
     fb_client._granted_scopes_explicit = True
@@ -1318,11 +1310,20 @@ def test_zero_xml_policy_with_core_scope_retained_for_browse_and_manual_refresh(
         asyncio.run(fb_client.async_get_feedback_user_id())
     fb_client.async_call_trading_api.assert_not_awaited()
 
-    # 4. Manual refresh & Coordinator propagate auth_mode=modern_only and allow_trading_xml=False
+
+def test_zero_xml_manual_refresh_propagates_modern_only(hass: Any) -> None:
+    """Refresh button passes modern_only auth and zero-XML flags to the API client."""
+    from pytest_homeassistant.common import MockConfigEntry
+
+    from custom_components.ebay.button import EbayRefreshButton
+
     entry = MockConfigEntry(
         domain="ebay",
         entry_id="entry-zero-xml",
-        data={CONF_OAUTH_SCOPES: dual_with_core, CONF_AUTH_MODE: AUTH_MODE_MODERN_ONLY},
+        data={
+            CONF_OAUTH_SCOPES: DUAL_WITH_CORE_SCOPES,
+            CONF_AUTH_MODE: AUTH_MODE_MODERN_ONLY,
+        },
         options={
             **DEFAULT_OPTIONS,
             CONF_AUTH_MODE: AUTH_MODE_MODERN_ONLY,
@@ -1362,7 +1363,11 @@ def test_zero_xml_policy_with_core_scope_retained_for_browse_and_manual_refresh(
     assert api.async_fetch_data.await_args.kwargs["allow_trading_xml"] is False
     assert api.async_fetch_data.await_args.kwargs["browse_enrichment_enabled"] is True
 
-    # 5. Unavailable telemetry never becomes 0 even when selling == {} under GraphQL/zero-XML
+
+def test_zero_xml_unavailable_telemetry_stays_unknown() -> None:
+    """Unavailable GraphQL telemetry is None, not zero."""
+    from custom_components.ebay.parsers.payload import summarize_payload
+
     empty_modern_summary = summarize_payload(
         {},
         {},
