@@ -252,6 +252,72 @@ class EbayOptionsFlow(config_entries.OptionsFlow):
             ),
         }
 
+    async def _stage_authorization_options(
+        self, user_input: dict[str, Any], granted: Any, *, guided: bool
+    ) -> tuple[dict[str, Any], dict[str, str], config_entries.ConfigFlowResult | None]:
+        """Validate and stage authorization changes, asking before feature loss."""
+        draft = self._ensure_draft()
+        candidate = {**draft, **user_input}
+        default_caps = default_modern_capabilities_for_grant(granted)
+        caps = normalize_modern_capabilities(candidate.get(CONF_MODERN_CAPABILITIES))
+        selected_caps = caps if caps is not None else list(default_caps)
+        if guided or CONF_MODERN_CAPABILITIES in user_input:
+            candidate[CONF_MODERN_CAPABILITIES] = selected_caps
+        if (
+            not guided
+            and CONF_AUTH_MODE not in user_input
+            and candidate.get(CONF_AUTH_MODE) == AUTH_MODE_LEGACY
+            and bool(user_input.get(CONF_MODERN_API_ENABLED))
+        ):
+            candidate[CONF_AUTH_MODE] = AUTH_MODE_DUAL
+        auth_mode = str(candidate.get(CONF_AUTH_MODE) or AUTH_MODE_LEGACY)
+        errors: dict[str, str] = {}
+        if auth_mode not in AUTH_MODES:
+            errors[CONF_AUTH_MODE] = "invalid_auth_mode"
+        else:
+            if guided:
+                candidate[CONF_AUTH_MODE] = auth_mode
+                candidate[CONF_MODERN_API_ENABLED] = auth_mode != AUTH_MODE_LEGACY
+            elif auth_mode == AUTH_MODE_MODERN_ONLY and not bool(
+                candidate.get(CONF_MODERN_API_ENABLED)
+            ):
+                errors[CONF_MODERN_API_ENABLED] = "modern_only_requires_modern_api"
+            elif auth_mode == AUTH_MODE_LEGACY and bool(
+                candidate.get(CONF_MODERN_API_ENABLED)
+            ):
+                errors[CONF_MODERN_API_ENABLED] = (
+                    "legacy_mode_conflicts_with_modern_api"
+                )
+            if not errors and auth_mode == AUTH_MODE_MODERN_ONLY:
+                if not selected_caps and (
+                    bool(candidate.get(CONF_BUYING_ENABLED, True))
+                    or bool(candidate.get(CONF_SELLING_ENABLED, True))
+                ):
+                    errors[CONF_MODERN_CAPABILITIES] = "modern_capabilities_required"
+                elif missing_required_modern_capabilities(candidate, selected_caps):
+                    errors[CONF_MODERN_CAPABILITIES] = (
+                        "modern_only_missing_required_capabilities"
+                    )
+        if errors:
+            return candidate, errors, None
+        if auth_mode == AUTH_MODE_MODERN_ONLY:
+            current_mode = infer_auth_mode(granted, self._config_entry.options)
+            losses = modern_only_lost_functionality(
+                candidate,
+                selected_caps,
+                granted_scopes=granted,
+                previous_auth_mode=str(draft.get(CONF_AUTH_MODE) or current_mode),
+            )
+            if losses:
+                self._pending_modern_only = {
+                    "candidate": candidate,
+                    "losses": losses,
+                    "current_mode": current_mode,
+                }
+                return candidate, errors, await self.async_step_confirm_modern_only()
+        draft.update(candidate)
+        return candidate, errors, await self.async_step_init()
+
     async def async_step_api_authorization(
         self, user_input: dict[str, Any] | None = None
     ) -> config_entries.ConfigFlowResult:
@@ -261,73 +327,18 @@ class EbayOptionsFlow(config_entries.OptionsFlow):
             self._config_entry.data.get(CONF_OAUTH_SCOPES),
             self._config_entry.data.get("token"),
         )
-        default_caps = default_modern_capabilities_for_grant(granted)
         errors: dict[str, str] = {}
         if user_input is not None:
-            candidate = {**draft, **user_input}
-            auth_mode = str(candidate.get(CONF_AUTH_MODE) or AUTH_MODE_LEGACY)
-            if CONF_MODERN_CAPABILITIES in user_input:
-                caps = normalize_modern_capabilities(
-                    user_input.get(CONF_MODERN_CAPABILITIES)
-                )
-                candidate[CONF_MODERN_CAPABILITIES] = (
-                    caps if caps is not None else list(default_caps)
-                )
-            else:
-                existing_caps = normalize_modern_capabilities(
-                    candidate.get(CONF_MODERN_CAPABILITIES)
-                )
-                candidate[CONF_MODERN_CAPABILITIES] = (
-                    existing_caps if existing_caps is not None else list(default_caps)
-                )
-
-            if auth_mode not in AUTH_MODES:
-                errors[CONF_AUTH_MODE] = "invalid_auth_mode"
-            else:
-                candidate[CONF_AUTH_MODE] = auth_mode
-                candidate[CONF_MODERN_API_ENABLED] = auth_mode != AUTH_MODE_LEGACY
-                if auth_mode == AUTH_MODE_MODERN_ONLY:
-                    selected_caps = candidate[CONF_MODERN_CAPABILITIES]
-                    if not selected_caps and (
-                        bool(candidate.get(CONF_BUYING_ENABLED, True))
-                        or bool(candidate.get(CONF_SELLING_ENABLED, True))
-                    ):
-                        errors[CONF_MODERN_CAPABILITIES] = (
-                            "modern_capabilities_required"
-                        )
-                    elif missing_required_modern_capabilities(candidate, selected_caps):
-                        errors[CONF_MODERN_CAPABILITIES] = (
-                            "modern_only_missing_required_capabilities"
-                        )
-
-            if not errors:
-                if auth_mode == AUTH_MODE_MODERN_ONLY:
-                    current_mode = infer_auth_mode(granted, self._config_entry.options)
-                    previous_mode = str(draft.get(CONF_AUTH_MODE) or current_mode)
-                    losses = modern_only_lost_functionality(
-                        candidate,
-                        candidate[CONF_MODERN_CAPABILITIES],
-                        granted_scopes=granted,
-                        previous_auth_mode=previous_mode,
-                    )
-                    if losses:
-                        self._pending_modern_only = {
-                            "candidate": candidate,
-                            "losses": losses,
-                            "current_mode": current_mode,
-                        }
-                        return await self.async_step_confirm_modern_only()
-                draft.update(candidate)
-                return await self.async_step_init()
-            draft_for_form = candidate
-        else:
-            draft_for_form = draft
-
+            draft, errors, result = await self._stage_authorization_options(
+                user_input, granted, guided=True
+            )
+            if result is not None:
+                return result
         return self.async_show_form(
             step_id="api_authorization",
-            data_schema=_schema_api_authorization(draft_for_form, granted=granted),
+            data_schema=_schema_api_authorization(draft, granted=granted),
             errors=errors,
-            description_placeholders=self._auth_status_placeholders(draft_for_form),
+            description_placeholders=self._auth_status_placeholders(draft),
         )
 
     async def async_step_general(
@@ -339,83 +350,16 @@ class EbayOptionsFlow(config_entries.OptionsFlow):
             self._config_entry.data.get(CONF_OAUTH_SCOPES),
             self._config_entry.data.get("token"),
         )
-        default_caps = default_modern_capabilities_for_grant(granted)
         errors: dict[str, str] = {}
         if user_input is not None:
-            candidate = {**draft, **user_input}
-            if CONF_MODERN_CAPABILITIES in user_input:
-                caps = normalize_modern_capabilities(
-                    user_input.get(CONF_MODERN_CAPABILITIES)
-                )
-                candidate[CONF_MODERN_CAPABILITIES] = (
-                    caps if caps is not None else list(default_caps)
-                )
-            # If user toggled modern_api_enabled on without touching auth_mode,
-            # promote legacy -> dual so existing opt-in callers transition cleanly.
-            if (
-                CONF_AUTH_MODE not in user_input
-                and candidate.get(CONF_AUTH_MODE) == AUTH_MODE_LEGACY
-                and bool(user_input.get(CONF_MODERN_API_ENABLED))
-            ):
-                candidate[CONF_AUTH_MODE] = AUTH_MODE_DUAL
-            auth_mode = str(candidate.get(CONF_AUTH_MODE) or AUTH_MODE_LEGACY)
-            if auth_mode not in AUTH_MODES:
-                errors[CONF_AUTH_MODE] = "invalid_auth_mode"
-            elif auth_mode == AUTH_MODE_MODERN_ONLY and not bool(
-                candidate.get(CONF_MODERN_API_ENABLED)
-            ):
-                errors[CONF_MODERN_API_ENABLED] = "modern_only_requires_modern_api"
-            elif auth_mode == AUTH_MODE_LEGACY and bool(
-                candidate.get(CONF_MODERN_API_ENABLED)
-            ):
-                errors[CONF_MODERN_API_ENABLED] = (
-                    "legacy_mode_conflicts_with_modern_api"
-                )
-            elif auth_mode == AUTH_MODE_MODERN_ONLY:
-                selected_caps = normalize_modern_capabilities(
-                    candidate.get(CONF_MODERN_CAPABILITIES)
-                )
-                if selected_caps is None:
-                    selected_caps = list(default_caps)
-                if not selected_caps and (
-                    bool(candidate.get(CONF_BUYING_ENABLED, True))
-                    or bool(candidate.get(CONF_SELLING_ENABLED, True))
-                ):
-                    errors[CONF_MODERN_CAPABILITIES] = "modern_capabilities_required"
-                elif missing_required_modern_capabilities(candidate, selected_caps):
-                    errors[CONF_MODERN_CAPABILITIES] = (
-                        "modern_only_missing_required_capabilities"
-                    )
-            if not errors:
-                if auth_mode == AUTH_MODE_MODERN_ONLY:
-                    selected_caps = normalize_modern_capabilities(
-                        candidate.get(CONF_MODERN_CAPABILITIES)
-                    )
-                    if selected_caps is None:
-                        selected_caps = list(default_caps)
-                    current_mode = infer_auth_mode(granted, self._config_entry.options)
-                    previous_mode = str(draft.get(CONF_AUTH_MODE) or current_mode)
-                    losses = modern_only_lost_functionality(
-                        candidate,
-                        selected_caps,
-                        granted_scopes=granted,
-                        previous_auth_mode=previous_mode,
-                    )
-                    if losses:
-                        self._pending_modern_only = {
-                            "candidate": candidate,
-                            "losses": losses,
-                            "current_mode": current_mode,
-                        }
-                        return await self.async_step_confirm_modern_only()
-                draft.update(candidate)
-                return await self.async_step_init()
-            draft_for_form = candidate
-        else:
-            draft_for_form = draft
+            draft, errors, result = await self._stage_authorization_options(
+                user_input, granted, guided=False
+            )
+            if result is not None:
+                return result
         return self.async_show_form(
             step_id="general",
-            data_schema=_schema_general(draft_for_form, granted=granted),
+            data_schema=_schema_general(draft, granted=granted),
             errors=errors,
             description_placeholders={
                 "missing_scope_note": self._missing_scope_note(

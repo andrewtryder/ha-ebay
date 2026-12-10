@@ -22,6 +22,7 @@ def _coordinator(api: Any | None = None) -> EbayDataUpdateCoordinator:
     entry.data = {}
     coordinator = object.__new__(EbayDataUpdateCoordinator)
     coordinator.hass = Mock()
+    coordinator.hass.async_create_task.side_effect = lambda coro: coro.close()
     coordinator.entry = entry
     coordinator.api = api or Mock()
     coordinator.options = dict(DEFAULT_OPTIONS)
