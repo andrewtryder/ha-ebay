@@ -1049,6 +1049,161 @@ class SectionFetchMixin:
                 section_last_fetched=section_last_fetched,
             )
 
+        await self._async_fetch_optional_seller_sections(
+            sections=sections,
+            seller_ops=seller_ops,
+            section_last_fetched=section_last_fetched,
+            section_last_attempt=section_last_attempt,
+            section_last_success=section_last_success,
+            partial_failures=partial_failures,
+            truncated_collections=truncated_collections,
+            missing_by_feature=missing_by_feature,
+            fulfillment_enabled=fulfillment_enabled,
+            seller_standards_enabled=seller_standards_enabled,
+            feedback_enabled=feedback_enabled,
+            messages_enabled=messages_enabled,
+            account_privileges_enabled=account_privileges_enabled,
+            finances_enabled=finances_enabled,
+        )
+
+        if trading_sections:
+            api_warnings = dedupe_trading_warnings(self._api_warnings)
+        else:
+            api_warnings = list(base.get("api_warnings") or [])
+        if api_warnings and "trading_warning" not in partial_failures:
+            partial_failures.append("trading_warning")
+
+        # Keep missing-scope markers accurate even when a section was skipped.
+        for feature_key, category in (
+            (CONF_ANALYTICS_ENABLED, "analytics_views_missing_scope"),
+            (CONF_FULFILLMENT_ENABLED, "orders_missing_scope"),
+            (CONF_FULFILLMENT_ENABLED, "payment_disputes_missing_scope"),
+            (CONF_SELLER_STANDARDS_ENABLED, "seller_standards_missing_scope"),
+            (CONF_FEEDBACK_ENABLED, "feedback_missing_scope"),
+            (CONF_MESSAGES_ENABLED, "messages_missing_scope"),
+            (CONF_ACCOUNT_PRIVILEGES_ENABLED, "account_privileges_missing_scope"),
+            (CONF_FINANCES_ENABLED, "finances_missing_scope"),
+        ):
+            if feature_key in missing_by_feature:
+                if category not in partial_failures:
+                    partial_failures.append(category)
+            elif category in partial_failures:
+                partial_failures = [c for c in partial_failures if c != category]
+
+        partial_failure_details = merge_partial_failure_details(
+            base.get("partial_failure_details"),
+            self._partial_failure_details,
+            partial_failures,
+        )
+        if self._last_api_failure is not None:
+            last_api_failure: dict[str, Any] | None = self._last_api_failure.to_dict()
+        elif (
+            isinstance(previous_last_api_failure, dict)
+            and previous_last_api_failure.get("mapped_category") in partial_failures
+        ):
+            last_api_failure = previous_last_api_failure
+        else:
+            last_api_failure = None
+
+        now = datetime.now(UTC)
+        summary = summarize_payload(
+            watched,
+            bidding,
+            selling,
+            ending_soon_threshold_seconds,
+            section_providers=section_providers,
+        )
+        summary.update(_seller_ops_summary_keys(seller_ops))
+        summary["sold_items_count"] = sold_items_count
+        summary["unsold_items_count"] = unsold_items_count
+        summary["sold_unsold_window_days"] = SOLD_UNSOLD_DURATION_DAYS
+        summary["sold_unsold_last_fetched"] = (
+            sold_unsold_last_fetched.isoformat()
+            if isinstance(sold_unsold_last_fetched, datetime)
+            else sold_unsold_last_fetched
+        )
+        summary["missing_scopes"] = missing_by_feature
+        summary["missing_scope_features"] = missing_scope_features
+        summary["section_last_fetched"] = {
+            key: value.isoformat() if isinstance(value, datetime) else value
+            for key, value in section_last_fetched.items()
+        }
+        summary["section_last_attempt"] = {
+            key: value.isoformat() if isinstance(value, datetime) else value
+            for key, value in section_last_attempt.items()
+        }
+        summary["section_last_success"] = {
+            key: value.isoformat() if isinstance(value, datetime) else value
+            for key, value in section_last_success.items()
+        }
+        sold_item_ids = sorted(
+            item_id
+            for item_id, status in selling_classification.items()
+            if status == "sold"
+        )
+        unsold_item_ids = sorted(
+            item_id
+            for item_id, status in selling_classification.items()
+            if status == "unsold"
+        )
+        if capability_cache is not None:
+            capability_cache.last_provider_by_section.update(section_providers)
+
+        _LOGGER.debug(
+            "eBay API section refresh completed sections=%s watched_count=%s bidding_count=%s selling_count=%s partial_failures=%s truncated_collections=%s duration_ms=%.1f",
+            sorted(sections),
+            len(watched),
+            len(bidding),
+            len(selling),
+            partial_failures,
+            truncated_collections,
+            _duration_ms(refresh_start),
+        )
+        return {
+            "watched": watched,
+            "bidding": bidding,
+            "selling": selling,
+            "seller_ops": seller_ops,
+            "selling_classification": selling_classification,
+            "sold_item_ids": sold_item_ids,
+            "unsold_item_ids": unsold_item_ids,
+            "summary": summary,
+            "last_update": now,
+            "last_successful_update": now,
+            "partial_failures": partial_failures,
+            "truncated_collections": truncated_collections,
+            "api_warnings": api_warnings,
+            "partial_failure_details": partial_failure_details,
+            "last_api_failure": last_api_failure,
+            "missing_scopes": missing_by_feature,
+            "missing_scope_features": missing_scope_features,
+            "section_last_fetched": section_last_fetched,
+            "section_last_attempt": section_last_attempt,
+            "section_last_success": section_last_success,
+            "sold_unsold_last_fetched": sold_unsold_last_fetched,
+            "section_providers": section_providers,
+            "refreshed_sections": sorted(sections),
+        }
+
+    async def _async_fetch_optional_seller_sections(
+        self,
+        *,
+        sections: set[str],
+        seller_ops: dict[str, Any],
+        section_last_fetched: dict[str, datetime],
+        section_last_attempt: dict[str, datetime],
+        section_last_success: dict[str, datetime],
+        partial_failures: list[str],
+        truncated_collections: dict[str, bool],
+        missing_by_feature: dict[str, list[str]],
+        fulfillment_enabled: bool,
+        seller_standards_enabled: bool,
+        feedback_enabled: bool,
+        messages_enabled: bool,
+        account_privileges_enabled: bool,
+        finances_enabled: bool,
+    ) -> None:
+        """Refresh optional seller sections while preserving prior data on failure."""
         if SECTION_FULFILLMENT in sections and fulfillment_enabled:
             fulfillment_ok = True
             if CONF_FULFILLMENT_ENABLED in missing_by_feature:
@@ -1260,125 +1415,6 @@ class SectionFetchMixin:
                 section_last_success=section_last_success,
                 section_last_fetched=section_last_fetched,
             )
-
-        if trading_sections:
-            api_warnings = dedupe_trading_warnings(self._api_warnings)
-        else:
-            api_warnings = list(base.get("api_warnings") or [])
-        if api_warnings and "trading_warning" not in partial_failures:
-            partial_failures.append("trading_warning")
-
-        # Keep missing-scope markers accurate even when a section was skipped.
-        for feature_key, category in (
-            (CONF_ANALYTICS_ENABLED, "analytics_views_missing_scope"),
-            (CONF_FULFILLMENT_ENABLED, "orders_missing_scope"),
-            (CONF_FULFILLMENT_ENABLED, "payment_disputes_missing_scope"),
-            (CONF_SELLER_STANDARDS_ENABLED, "seller_standards_missing_scope"),
-            (CONF_FEEDBACK_ENABLED, "feedback_missing_scope"),
-            (CONF_MESSAGES_ENABLED, "messages_missing_scope"),
-            (CONF_ACCOUNT_PRIVILEGES_ENABLED, "account_privileges_missing_scope"),
-            (CONF_FINANCES_ENABLED, "finances_missing_scope"),
-        ):
-            if feature_key in missing_by_feature:
-                if category not in partial_failures:
-                    partial_failures.append(category)
-            elif category in partial_failures:
-                partial_failures = [c for c in partial_failures if c != category]
-
-        partial_failure_details = merge_partial_failure_details(
-            base.get("partial_failure_details"),
-            self._partial_failure_details,
-            partial_failures,
-        )
-        if self._last_api_failure is not None:
-            last_api_failure: dict[str, Any] | None = self._last_api_failure.to_dict()
-        elif (
-            isinstance(previous_last_api_failure, dict)
-            and previous_last_api_failure.get("mapped_category") in partial_failures
-        ):
-            last_api_failure = previous_last_api_failure
-        else:
-            last_api_failure = None
-
-        now = datetime.now(UTC)
-        summary = summarize_payload(
-            watched,
-            bidding,
-            selling,
-            ending_soon_threshold_seconds,
-            section_providers=section_providers,
-        )
-        summary.update(_seller_ops_summary_keys(seller_ops))
-        summary["sold_items_count"] = sold_items_count
-        summary["unsold_items_count"] = unsold_items_count
-        summary["sold_unsold_window_days"] = SOLD_UNSOLD_DURATION_DAYS
-        summary["sold_unsold_last_fetched"] = (
-            sold_unsold_last_fetched.isoformat()
-            if isinstance(sold_unsold_last_fetched, datetime)
-            else sold_unsold_last_fetched
-        )
-        summary["missing_scopes"] = missing_by_feature
-        summary["missing_scope_features"] = missing_scope_features
-        summary["section_last_fetched"] = {
-            key: value.isoformat() if isinstance(value, datetime) else value
-            for key, value in section_last_fetched.items()
-        }
-        summary["section_last_attempt"] = {
-            key: value.isoformat() if isinstance(value, datetime) else value
-            for key, value in section_last_attempt.items()
-        }
-        summary["section_last_success"] = {
-            key: value.isoformat() if isinstance(value, datetime) else value
-            for key, value in section_last_success.items()
-        }
-        sold_item_ids = sorted(
-            item_id
-            for item_id, status in selling_classification.items()
-            if status == "sold"
-        )
-        unsold_item_ids = sorted(
-            item_id
-            for item_id, status in selling_classification.items()
-            if status == "unsold"
-        )
-        if capability_cache is not None:
-            capability_cache.last_provider_by_section.update(section_providers)
-
-        _LOGGER.debug(
-            "eBay API section refresh completed sections=%s watched_count=%s bidding_count=%s selling_count=%s partial_failures=%s truncated_collections=%s duration_ms=%.1f",
-            sorted(sections),
-            len(watched),
-            len(bidding),
-            len(selling),
-            partial_failures,
-            truncated_collections,
-            _duration_ms(refresh_start),
-        )
-        return {
-            "watched": watched,
-            "bidding": bidding,
-            "selling": selling,
-            "seller_ops": seller_ops,
-            "selling_classification": selling_classification,
-            "sold_item_ids": sold_item_ids,
-            "unsold_item_ids": unsold_item_ids,
-            "summary": summary,
-            "last_update": now,
-            "last_successful_update": now,
-            "partial_failures": partial_failures,
-            "truncated_collections": truncated_collections,
-            "api_warnings": api_warnings,
-            "partial_failure_details": partial_failure_details,
-            "last_api_failure": last_api_failure,
-            "missing_scopes": missing_by_feature,
-            "missing_scope_features": missing_scope_features,
-            "section_last_fetched": section_last_fetched,
-            "section_last_attempt": section_last_attempt,
-            "section_last_success": section_last_success,
-            "sold_unsold_last_fetched": sold_unsold_last_fetched,
-            "section_providers": section_providers,
-            "refreshed_sections": sorted(sections),
-        }
 
     async def _fetch_legacy_best_offers_into(
         self,
