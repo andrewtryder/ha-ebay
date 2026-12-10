@@ -1,5 +1,16 @@
 # Changelog
 
+## [2.0.0](https://github.com/andrewtryder/ha-ebay/compare/v1.3.0...v2.0.0) (2026-12-10)
+
+
+### ⚠ BREAKING CHANGES
+
+* Home Assistant 2026.11.0 or newer is required. Existing installations retain legacy compatibility without forced reauthorization. Restoring a pre-upgrade Home Assistant backup is the supported rollback procedure following modern authorization.
+
+### Features
+
+* modernize eBay integration with read-only GraphQL and REST APIs ([b492eed](https://github.com/andrewtryder/ha-ebay/commit/b492eedc4565af2074e33c888738e19b66d5b3fb))
+
 ## [1.3.0](https://github.com/andrewtryder/ha-ebay/compare/v1.2.1...v1.3.0) (2026-11-30)
 
 
