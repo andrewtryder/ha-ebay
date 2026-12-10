@@ -523,6 +523,50 @@ def merge_verified_reauth_identity(
     )
 
 
+def _modern_identity_from_user(
+    user: dict[str, Any],
+    *,
+    environment: str,
+    client_id: str,
+    provenance: AccountIdentityProvenance,
+) -> AccountIdentity:
+    """Validate the durable modern ID and normalize optional username."""
+    raw_user_id = user.get("userId")
+    if not isinstance(raw_user_id, str) or not raw_user_id.strip():
+        return AccountIdentity(
+            environment=environment,
+            client_id=client_id,
+            binding_state=AccountBindingState.FAILED,
+            failure_reason=IdentityFailureReason.MISSING_IDENTIFIER,
+        )
+    if not _is_valid_durable_id(raw_user_id):
+        return AccountIdentity(
+            environment=environment,
+            client_id=client_id,
+            binding_state=AccountBindingState.FAILED,
+            failure_reason=IdentityFailureReason.MALFORMED_RESPONSE,
+        )
+    modern_user_id = raw_user_id.strip()
+    raw_username = user.get("username")
+    username = (
+        raw_username.strip()
+        if isinstance(raw_username, str) and raw_username.strip()
+        else None
+    )
+    return AccountIdentity(
+        environment=environment,
+        client_id=client_id,
+        account_id=modern_user_id,
+        identifier_type=AccountIdentifierType.MODERN_USER_ID,
+        username=username,
+        binding_state=AccountBindingState.VERIFIED,
+        provenance=provenance,
+        verified_at=datetime.now(UTC),
+        failure_reason=IdentityFailureReason.NONE,
+        modern_user_id=modern_user_id,
+    )
+
+
 async def async_verify_modern_account_identity(
     session: aiohttp.ClientSession,
     *,
@@ -599,39 +643,11 @@ async def async_verify_modern_account_identity(
             failure_reason=IdentityFailureReason.MALFORMED_RESPONSE,
         )
 
-    raw_user_id = payload.get("userId")
-    if not isinstance(raw_user_id, str) or not raw_user_id.strip():
-        return AccountIdentity(
-            environment=environment,
-            client_id=client_id,
-            binding_state=AccountBindingState.FAILED,
-            failure_reason=IdentityFailureReason.MISSING_IDENTIFIER,
-        )
-    if not _is_valid_durable_id(raw_user_id):
-        return AccountIdentity(
-            environment=environment,
-            client_id=client_id,
-            binding_state=AccountBindingState.FAILED,
-            failure_reason=IdentityFailureReason.MALFORMED_RESPONSE,
-        )
-    modern_user_id = raw_user_id.strip()
-    raw_username = payload.get("username")
-    username = (
-        raw_username.strip()
-        if isinstance(raw_username, str) and raw_username.strip()
-        else None
-    )
-    return AccountIdentity(
+    return _modern_identity_from_user(
+        payload,
         environment=environment,
         client_id=client_id,
-        account_id=modern_user_id,
-        identifier_type=AccountIdentifierType.MODERN_USER_ID,
-        username=username,
-        binding_state=AccountBindingState.VERIFIED,
         provenance=AccountIdentityProvenance.AUTHENTICATED_REST_IDENTITY,
-        verified_at=datetime.now(UTC),
-        failure_reason=IdentityFailureReason.NONE,
-        modern_user_id=modern_user_id,
     )
 
 
@@ -761,39 +777,11 @@ async def async_verify_graphql_account_identity(
             binding_state=AccountBindingState.FAILED,
             failure_reason=IdentityFailureReason.MISSING_IDENTIFIER,
         )
-    raw_user_id = user.get("userId")
-    if not isinstance(raw_user_id, str) or not raw_user_id.strip():
-        return AccountIdentity(
-            environment=environment,
-            client_id=client_id,
-            binding_state=AccountBindingState.FAILED,
-            failure_reason=IdentityFailureReason.MISSING_IDENTIFIER,
-        )
-    if not _is_valid_durable_id(raw_user_id):
-        return AccountIdentity(
-            environment=environment,
-            client_id=client_id,
-            binding_state=AccountBindingState.FAILED,
-            failure_reason=IdentityFailureReason.MALFORMED_RESPONSE,
-        )
-    modern_user_id = raw_user_id.strip()
-    raw_username = user.get("username")
-    username = (
-        raw_username.strip()
-        if isinstance(raw_username, str) and raw_username.strip()
-        else None
-    )
-    return AccountIdentity(
+    return _modern_identity_from_user(
+        user,
         environment=environment,
         client_id=client_id,
-        account_id=modern_user_id,
-        identifier_type=AccountIdentifierType.MODERN_USER_ID,
-        username=username,
-        binding_state=AccountBindingState.VERIFIED,
         provenance=AccountIdentityProvenance.AUTHENTICATED_GRAPHQL_USER,
-        verified_at=datetime.now(UTC),
-        failure_reason=IdentityFailureReason.NONE,
-        modern_user_id=modern_user_id,
     )
 
 
