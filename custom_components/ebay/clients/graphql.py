@@ -138,6 +138,23 @@ def _classify_graphql_errors(
     return "execution", None, None
 
 
+def _listing_page(
+    result: dict[str, Any], label: str
+) -> tuple[list[Any], dict[str, Any]] | None:
+    """Validate a listing page, treating an empty response as exhausted."""
+    listings = result.get("listings")
+    paging = result.get("pagination")
+    if listings is None and paging is None:
+        return None
+    if not isinstance(listings, list) or (paging is None and listings):
+        raise EbayParseError(f"Incomplete eBay {label} result")
+    if paging is None:
+        return None
+    if not isinstance(paging, dict):
+        raise EbayParseError(f"Incomplete eBay {label} result")
+    return listings, paging
+
+
 def _next_cursor_from_paging(
     paging: dict[str, Any] | None,
     seen_cursors: set[str],
@@ -452,18 +469,10 @@ class GraphQLClientMixin:
                 or result.get("__typename") != "SellerListings"
             ):
                 raise EbayParseError("Unexpected eBay listing search result")
-            listings = result.get("listings")
-            paging = result.get("pagination")
-            if listings is None and paging is None:
+            page_data = _listing_page(result, "listing search")
+            if page_data is None:
                 return listing_ids, False
-            if not isinstance(listings, list):
-                raise EbayParseError("Incomplete eBay listing search result")
-            if paging is None:
-                if listings:
-                    raise EbayParseError("Incomplete eBay listing search result")
-                return listing_ids, False
-            if not isinstance(paging, dict):
-                raise EbayParseError("Incomplete eBay listing search result")
+            listings, paging = page_data
             for listing in listings:
                 item_id = (
                     listing.get("listingId") if isinstance(listing, dict) else None
@@ -560,18 +569,10 @@ class GraphQLClientMixin:
                 )
             if typename != "SellerListings":
                 raise EbayParseError("Unexpected eBay active listings result")
-            listings = result.get("listings")
-            paging = result.get("pagination")
-            if listings is None and paging is None:
+            page_data = _listing_page(result, "active listings")
+            if page_data is None:
                 break
-            if not isinstance(listings, list):
-                raise EbayParseError("Incomplete eBay active listings result")
-            if paging is None:
-                if listings:
-                    raise EbayParseError("Incomplete eBay active listings result")
-                break
-            if not isinstance(paging, dict):
-                raise EbayParseError("Incomplete eBay active listings result")
+            listings, paging = page_data
             for row in listings:
                 if not isinstance(row, dict):
                     raise EbayParseError("Invalid eBay listing row")
@@ -693,18 +694,10 @@ class GraphQLClientMixin:
                 )
             if typename != "SellerListings":
                 raise EbayParseError("Unexpected eBay ended listings result")
-            listings = result.get("listings")
-            paging = result.get("pagination")
-            if listings is None and paging is None:
+            page_data = _listing_page(result, "ended listings")
+            if page_data is None:
                 return ended, False
-            if not isinstance(listings, list):
-                raise EbayParseError("Incomplete eBay ended listings result")
-            if paging is None:
-                if listings:
-                    raise EbayParseError("Incomplete eBay ended listings result")
-                return ended, False
-            if not isinstance(paging, dict):
-                raise EbayParseError("Incomplete eBay ended listings result")
+            listings, paging = page_data
             for row in listings:
                 if not isinstance(row, dict):
                     raise EbayParseError("Invalid eBay ended listing row")
