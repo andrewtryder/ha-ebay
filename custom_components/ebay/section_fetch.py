@@ -623,6 +623,8 @@ class SectionFetchMixin:
             )
             fetched_selling: dict[str, dict[str, Any]] = {}
             selling_truncated = False
+            need_xml_selling = not want_modern_selling and has_legacy_xml
+            fallback_to_xml = False
             if want_modern_selling:
                 try:
                     (
@@ -637,38 +639,13 @@ class SectionFetchMixin:
                         )
                     if not has_legacy_xml:
                         raise
-                    selling_denied = (
-                        capability_cache is not None
-                        and capability_cache.is_denied(
-                            f"trading:{SELLING_CALL_NAME}",
-                            environment=env_name,
-                            site_id=self.site_id,
-                        )
-                    )
-                    if selling_denied:
-                        selling_truncated = True
-                        partial_failures.append("selling_trading_unavailable")
-                        section_providers["selling"] = "unavailable"
-                    else:
-                        try:
-                            (
-                                fetched_selling,
-                                selling_truncated,
-                            ) = await self._fetch_selling_pages()
-                            section_providers["selling"] = "trading_xml"
-                        except EbayTradingOperationUnavailableError as exc:
-                            _LOGGER.debug(
-                                "Trading GetMyeBaySelling fallback unavailable error=%s",
-                                _safe_exception_context(exc),
-                            )
-                            if capability_cache is not None:
-                                capability_cache.fallback_reasons["selling"] = getattr(
-                                    exc, "reason", "operation_decommissioned"
-                                )
-                            selling_truncated = True
-                            partial_failures.append("selling_trading_unavailable")
-                            section_providers["selling"] = "unavailable"
-            elif has_legacy_xml:
+                    need_xml_selling = fallback_to_xml = True
+            elif not has_legacy_xml:
+                selling_truncated = True
+                partial_failures.append("selling_missing_scope")
+                section_providers["selling"] = "unavailable"
+
+            if need_xml_selling:
                 selling_denied = (
                     capability_cache is not None
                     and capability_cache.is_denied(
@@ -677,11 +654,7 @@ class SectionFetchMixin:
                         site_id=self.site_id,
                     )
                 )
-                if selling_denied:
-                    selling_truncated = True
-                    partial_failures.append("selling_trading_unavailable")
-                    section_providers["selling"] = "unavailable"
-                else:
+                if not selling_denied:
                     try:
                         (
                             fetched_selling,
@@ -690,20 +663,19 @@ class SectionFetchMixin:
                         section_providers["selling"] = "trading_xml"
                     except EbayTradingOperationUnavailableError as exc:
                         _LOGGER.debug(
-                            "Trading GetMyeBaySelling unavailable error=%s",
+                            "Trading GetMyeBaySelling %sunavailable error=%s",
+                            "fallback " if fallback_to_xml else "",
                             _safe_exception_context(exc),
                         )
                         if capability_cache is not None:
                             capability_cache.fallback_reasons["selling"] = getattr(
                                 exc, "reason", "operation_decommissioned"
                             )
-                        selling_truncated = True
-                        partial_failures.append("selling_trading_unavailable")
-                        section_providers["selling"] = "unavailable"
-            else:
-                selling_truncated = True
-                partial_failures.append("selling_missing_scope")
-                section_providers["selling"] = "unavailable"
+                        selling_denied = True
+                if selling_denied:
+                    selling_truncated = True
+                    partial_failures.append("selling_trading_unavailable")
+                    section_providers["selling"] = "unavailable"
 
             stabilize_estimated_end_times(fetched_selling, previous_selling)
             truncated_collections["selling"] = selling_truncated
