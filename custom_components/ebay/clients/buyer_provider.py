@@ -67,7 +67,8 @@ class TradingXmlBuyerProvider:
             environment=env_name,
             site_id=site_id,
         )
-        if buying_denied:
+
+        def unavailable() -> BuyerDataResult:
             return BuyerDataResult(
                 watched={},
                 bidding={},
@@ -77,6 +78,9 @@ class TradingXmlBuyerProvider:
                 bidding_provider="unavailable" if include_bidding else "",
                 partial_failures=("buying_trading_unavailable",),
             )
+
+        if buying_denied:
+            return unavailable()
         try:
             (
                 fetched_watched,
@@ -95,15 +99,7 @@ class TradingXmlBuyerProvider:
                     cache.fallback_reasons["watched"] = reason
                 if include_bidding:
                     cache.fallback_reasons["bidding"] = reason
-            return BuyerDataResult(
-                watched={},
-                bidding={},
-                watched_truncated=include_watched,
-                bidding_truncated=include_bidding,
-                watched_provider="unavailable" if include_watched else "",
-                bidding_provider="unavailable" if include_bidding else "",
-                partial_failures=("buying_trading_unavailable",),
-            )
+            return unavailable()
         return BuyerDataResult(
             watched=fetched_watched if include_watched else {},
             bidding=fetched_bidding if include_bidding else {},
@@ -173,52 +169,41 @@ class ScopeAwareBuyerDataProvider:
             )
 
         cache = getattr(self._client, "capability_cache", None)
-        fetched_watched: dict[str, dict[str, Any]] = {}
-        fetched_bidding: dict[str, dict[str, Any]] = {}
-        watched_truncated = False
-        bidding_truncated = False
-        watched_provider = ""
-        bidding_provider = ""
-        need_xml_watched = False
-        need_xml_bidding = False
 
-        if want_modern_watched:
-            try:
-                (
-                    fetched_watched,
-                    watched_truncated,
-                ) = await self._graphql.async_fetch_watchlist()
-                watched_provider = "graphql"
-            except EbayGraphQLPermissionError:
-                if cache is not None:
-                    cache.fallback_reasons["watched"] = "permission_denied"
-                if not self._has_legacy_xml:
-                    raise
-                need_xml_watched = True
-        elif self._has_legacy_xml:
-            need_xml_watched = True
-        else:
-            watched_truncated = True
-            watched_provider = "unavailable"
+        async def fetch_modern(wanted: bool, method: str, section: str):
+            if wanted:
+                try:
+                    items, truncated = await getattr(self._graphql, method)()
+                    return items, truncated, "graphql", False
+                except EbayGraphQLPermissionError:
+                    if cache is not None:
+                        cache.fallback_reasons[section] = "permission_denied"
+                    if not self._has_legacy_xml:
+                        raise
+            if self._has_legacy_xml:
+                return {}, False, "", True
+            return {}, True, "unavailable", False
 
-        if want_modern_bidding:
-            try:
-                (
-                    fetched_bidding,
-                    bidding_truncated,
-                ) = await self._graphql.async_fetch_bidding()
-                bidding_provider = "graphql"
-            except EbayGraphQLPermissionError:
-                if cache is not None:
-                    cache.fallback_reasons["bidding"] = "permission_denied"
-                if not self._has_legacy_xml:
-                    raise
-                need_xml_bidding = True
-        elif self._has_legacy_xml:
-            need_xml_bidding = True
-        else:
-            bidding_truncated = True
-            bidding_provider = "unavailable"
+        (
+            fetched_watched,
+            watched_truncated,
+            watched_provider,
+            need_xml_watched,
+        ) = await fetch_modern(
+            want_modern_watched,
+            "async_fetch_watchlist",
+            "watched",
+        )
+        (
+            fetched_bidding,
+            bidding_truncated,
+            bidding_provider,
+            need_xml_bidding,
+        ) = await fetch_modern(
+            want_modern_bidding,
+            "async_fetch_bidding",
+            "bidding",
+        )
 
         partial_failures: tuple[str, ...] = ()
         if need_xml_watched or need_xml_bidding:
