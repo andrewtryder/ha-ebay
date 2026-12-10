@@ -23,6 +23,7 @@ from custom_components.ebay.account_identity import (
     AccountIdentityProvenance,
 )
 from custom_components.ebay.api import EbayApiClient
+from tests.support.factories import ebay_api_client
 from custom_components.ebay.clients.buyer_provider import (
     BuyerDataResult,
     TradingXmlBuyerProvider,
@@ -31,7 +32,6 @@ from custom_components.ebay.clients.errors import (
     EbayGraphQLPermissionError,
     EbayTradingOperationUnavailableError,
 )
-from custom_components.ebay.clients.resilience import BoundedRetryPolicy
 from custom_components.ebay.clients.scopes import (
     CORE_SCOPE,
     SCOPE_ANALYTICS_READONLY,
@@ -114,20 +114,11 @@ EIGHT_GRANTED_SCOPES = join_scopes(
 
 
 def _client(*, buyer_provider: Any = None) -> EbayApiClient:
-    client = EbayApiClient(
-        MagicMock(),
+    return ebay_api_client(
         environment=ENV_PRODUCTION,
         client_id="client-id",
-        client_secret="client-secret",
-        runame="runame",
-        refresh_token="refresh-token",
-        site_id="0",
-        retry_policy=BoundedRetryPolicy(base_delay=0),
         buyer_provider=buyer_provider,
     )
-    client.async_get_access_token = AsyncMock(return_value="access-token")
-    client.async_refresh_access_token = AsyncMock(return_value="fresh-token")
-    return client
 
 
 _sample_item = partial(sample_item, hours=3, price=30.0)

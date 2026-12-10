@@ -11,6 +11,7 @@ import pytest
 from item_helpers import sample_item as _sample_item
 
 from custom_components.ebay.api import EbayApiClient
+from tests.support.factories import ebay_api_client
 from custom_components.ebay.clients.errors import (
     EbayApiError,
     EbayAuthError,
@@ -18,7 +19,6 @@ from custom_components.ebay.clients.errors import (
     EbayParseError,
 )
 from custom_components.ebay.clients.graphql import ListingQuery
-from custom_components.ebay.clients.resilience import BoundedRetryPolicy
 from custom_components.ebay.clients.scopes import (
     CORE_SCOPE,
     SCOPE_ANALYTICS_READONLY,
@@ -48,19 +48,11 @@ from custom_components.ebay.events import EbayEventMixin
 
 
 def _client(*, site_id: str = "0", environment: str = "production") -> EbayApiClient:
-    client = EbayApiClient(
-        MagicMock(),
+    return ebay_api_client(
         environment=environment,
-        client_id="client-id",
-        client_secret="client-secret",
-        runame="runame",
-        refresh_token="refresh-token",
         site_id=site_id,
-        retry_policy=BoundedRetryPolicy(base_delay=0),
+        client_id="client-id",
     )
-    client.async_get_access_token = AsyncMock(return_value="access-token")
-    client.async_refresh_access_token = AsyncMock(return_value="fresh-token")
-    return client
 
 
 def test_modern_only_mode_makes_zero_trading_xml_calls() -> None:

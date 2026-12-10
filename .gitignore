@@ -16,3 +16,4 @@ __pycache__/
 watchlist_parity*.json
 watchlist_parity*.md
 .parity_reports/
+.phase7-ledger.md

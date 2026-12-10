@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from custom_components.ebay.api import EbayApiClient
+from tests.support.factories import aiohttp_json_response, ebay_api_client
 from custom_components.ebay.clients.errors import (
     EbayApiError,
     EbayAuthError,
@@ -29,30 +30,21 @@ from datetime import UTC
 
 
 def _client(*, environment: str = "production", site_id: str = "0") -> EbayApiClient:
-    client = EbayApiClient(
-        MagicMock(),
+    return ebay_api_client(
         environment=environment,
+        site_id=site_id,
         client_id="client",
         client_secret="secret",
-        runame="runame",
         refresh_token="refresh",
-        site_id=site_id,
-        retry_policy=BoundedRetryPolicy(base_delay=0),
+        access_token="access",
+        fresh_token="fresh",
     )
-    client.async_get_access_token = AsyncMock(return_value="access")
-    client.async_refresh_access_token = AsyncMock(return_value="fresh")
-    return client
 
 
 def _response(
     payload: Any, status: int = 200, headers: dict[str, str] | None = None
 ) -> MagicMock:
-    response = MagicMock(status=status, headers=headers or {})
-    response.json = AsyncMock(return_value=payload)
-    context = MagicMock()
-    context.__aenter__ = AsyncMock(return_value=response)
-    context.__aexit__ = AsyncMock(return_value=False)
-    return context
+    return aiohttp_json_response(payload, status=status, headers=headers)
 
 
 def _page(

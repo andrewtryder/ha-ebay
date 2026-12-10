@@ -7,6 +7,8 @@ from datetime import datetime, UTC
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from tests.support.factories import aiohttp_bytes_response, aiohttp_json_response
+
 from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.ebay import async_setup_entry
@@ -52,21 +54,11 @@ from custom_components.ebay.options_flow import EbayOptionsFlow
 
 
 def _json_response(payload: Any, status: int = 200) -> MagicMock:
-    resp = MagicMock(status=status)
-    resp.json = AsyncMock(return_value=payload)
-    ctx = MagicMock()
-    ctx.__aenter__ = AsyncMock(return_value=resp)
-    ctx.__aexit__ = AsyncMock(return_value=False)
-    return ctx
+    return aiohttp_json_response(payload, status=status)
 
 
 def _xml_response(xml_bytes: bytes, status: int = 200) -> MagicMock:
-    resp = MagicMock(status=status)
-    resp.read = AsyncMock(return_value=xml_bytes)
-    ctx = MagicMock()
-    ctx.__aenter__ = AsyncMock(return_value=resp)
-    ctx.__aexit__ = AsyncMock(return_value=False)
-    return ctx
+    return aiohttp_bytes_response(xml_bytes, status=status)
 
 
 def test_modern_rest_identity_excludes_pii_and_verifies_user_id() -> None:
