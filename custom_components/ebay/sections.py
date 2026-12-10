@@ -282,9 +282,3 @@ def enabled_sections_for_options(options: Mapping[str, Any]) -> set[str]:
             continue
         sections.add(key)
     return sections
-
-
-def section_marketplace_capability(section: str) -> str | None:
-    """Return the marketplace capability gate for a section, if any."""
-    spec = SECTION_SPECS.get(section)
-    return None if spec is None else spec.marketplace_capability

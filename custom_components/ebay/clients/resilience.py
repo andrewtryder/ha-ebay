@@ -25,22 +25,6 @@ DEFAULT_MAX_COOLDOWN = 86400.0  # 24 hours server cooldown storage bound
 DEFAULT_RETRY_AFTER_CAP = DEFAULT_MAX_COOLDOWN
 
 
-class FailureType(StrEnum):
-    """Canonical classification for API failures."""
-
-    CONNECTION_TIMEOUT = "connection_timeout"
-    NETWORK_FAILURE = "network_failure"
-    RATE_LIMITED = "rate_limited"
-    SERVER_ERROR = "server_error"
-    MALFORMED_REQUEST = "malformed_request"
-    TOKEN_EXPIRED = "token_expired"
-    PERMISSION_DENIED = "permission_denied"
-    PARSE_ERROR = "parse_error"
-    PARTIAL_RESPONSE = "partial_response"
-    REQUEST_CANCELLED = "request_cancelled"
-    UNKNOWN = "unknown"
-
-
 class EndpointFamily(StrEnum):
     """eBay API endpoint families with separate rate limits."""
 

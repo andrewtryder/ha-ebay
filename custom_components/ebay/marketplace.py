@@ -56,11 +56,6 @@ MARKETPLACE_NAMES: dict[str, str] = {
 }
 
 
-def marketplace_display_name(site_id: str) -> str:
-    """Return a human-readable display name for a Trading Site ID."""
-    return MARKETPLACE_NAMES.get(str(site_id), f"Site ID {site_id}")
-
-
 SITE_ID_TO_ACCEPT_LANGUAGE: dict[str, str] = {
     "2": "en-CA",
     "210": "fr-CA",

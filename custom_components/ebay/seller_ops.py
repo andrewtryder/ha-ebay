@@ -768,14 +768,6 @@ def summarize_messages(
     }
 
 
-def orders_for_summary_attrs(orders_section: dict[str, Any]) -> dict[str, Any]:
-    """Return order counts plus sorted IDs for diagnostics-safe attributes."""
-    return {
-        **{k: v for k, v in orders_section.items() if k != "by_id"},
-        "order_ids": sorted(orders_section.get("by_id") or {}),
-    }
-
-
 # Near-limit when remaining capacity is low, or when used/(used+remaining) ≥ 90%.
 NEAR_LIMIT_QUANTITY_REMAINING = 10
 NEAR_LIMIT_AMOUNT_REMAINING = 100.0

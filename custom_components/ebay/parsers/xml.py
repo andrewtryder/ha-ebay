@@ -59,11 +59,6 @@ def _to_bool(value: Any) -> bool | None:
     return None
 
 
-def _total_pages(root: ET.Element, container_name: str | None = None) -> int:
-    """Parse PaginationResult.TotalNumberOfPages, capped for safety."""
-    return min(_reported_total_pages(root, container_name), MAX_PAGES)
-
-
 def _reported_total_pages(root: ET.Element, container_name: str | None = None) -> int:
     """Parse PaginationResult.TotalNumberOfPages without applying local caps."""
     parent = root.find(f"e:{container_name}", namespaces=NS) if container_name else root
