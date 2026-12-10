@@ -1653,25 +1653,47 @@ async def _run_live_parity(config: dict[str, Any]) -> tuple[dict[str, Any], int]
                     xml_buying_status = _classify_error_status(exc)
                     xml_buying_schema_ok = not isinstance(exc, EbayParseError)
 
-        if need_watchlist:
-            if not _has_required_scope(granted_scopes, SCOPE_BUY_WATCHLIST_READ):
-                statuses["watchlist"] = ParityStatus.EXTERNALLY_BLOCKED.value
-                errors["watched_modern"] = "missing_buy_watchlist_read_scope"
-                assessments["watchlist"] = _operation_assessment(
+        for operation, kind, scope, missing_scope, xml_items, xml_truncated, method in (
+            (
+                "watchlist",
+                "watched",
+                SCOPE_BUY_WATCHLIST_READ,
+                "missing_buy_watchlist_read_scope",
+                xml_watched,
+                xml_w_trunc,
+                "async_fetch_modern_watchlist",
+            ),
+            (
+                "bidding",
+                "bidding",
+                SCOPE_BUY_AUCTION_READ,
+                "missing_buy_auction_read_scope",
+                xml_bidding,
+                xml_b_trunc,
+                "async_fetch_modern_bidding",
+            ),
+        ):
+            if operation not in selected_ops:
+                continue
+            error_key = f"{kind}_modern"
+            if not _has_required_scope(granted_scopes, scope):
+                statuses[operation] = ParityStatus.EXTERNALLY_BLOCKED.value
+                errors[error_key] = missing_scope
+                assessments[operation] = _operation_assessment(
                     status=ParityStatus.EXTERNALLY_BLOCKED.value,
-                    api_access_verified=(xml_watched is not None),
+                    api_access_verified=xml_items is not None,
                     schema_compatibility_verified=False,
                     representative_data_available=False,
                     required_field_parity_verified=False,
                     compared_records=0,
                     approved_waivers=sorted(approved_waivers),
-                    unmet_retirement_requirements=["missing_buy_watchlist_read_scope"],
+                    unmet_retirement_requirements=[missing_scope],
                     externally_blocked=True,
                 )
-            elif xml_watched is None:
+            elif xml_items is None:
                 err_status = xml_buying_status or ParityStatus.FAIL.value
-                statuses["watchlist"] = err_status
-                assessments["watchlist"] = _operation_assessment(
+                statuses[operation] = err_status
+                assessments[operation] = _operation_assessment(
                     status=err_status,
                     api_access_verified=False,
                     schema_compatibility_verified=xml_buying_schema_ok,
@@ -1684,129 +1706,48 @@ async def _run_live_parity(config: dict[str, Any]) -> tuple[dict[str, Any], int]
                         if err_status == ParityStatus.EXTERNALLY_BLOCKED.value
                         else "buying_xml_failed"
                     ],
-                    externally_blocked=(
-                        err_status == ParityStatus.EXTERNALLY_BLOCKED.value
-                    ),
+                    externally_blocked=err_status
+                    == ParityStatus.EXTERNALLY_BLOCKED.value,
                 )
             else:
                 try:
                     t0 = time.monotonic()
-                    watch_kwargs = {"enrich_browse": False} if no_browse else {}
-                    (
-                        modern_watched,
-                        mod_w_trunc,
-                    ) = await client.async_fetch_modern_watchlist(**watch_kwargs)
-                    timings_ms["watched_modern"] = (time.monotonic() - t0) * 1000
+                    kwargs = {"enrich_browse": False} if no_browse else {}
+                    modern_items, modern_truncated = await getattr(client, method)(
+                        **kwargs
+                    )
+                    timings_ms[error_key] = (time.monotonic() - t0) * 1000
                     comp = compare_item_collections(
-                        "watched",
-                        xml_watched,
-                        modern_watched,
-                        xml_truncated=xml_w_trunc,
-                        modern_truncated=mod_w_trunc,
+                        kind,
+                        xml_items,
+                        modern_items,
+                        xml_truncated=xml_truncated,
+                        modern_truncated=modern_truncated,
                         approved_waivers=approved_waivers,
                     )
-                    sections["watched"] = comp
+                    sections[kind] = comp
                     op_status = _item_collection_status(comp)
-                    statuses["watchlist"] = op_status
-                    assessments["watchlist"] = _assessment_from_item_comparison(
+                    statuses[operation] = op_status
+                    assessments[operation] = _assessment_from_item_comparison(
                         comp, op_status
                     )
                 except (EbayError, aiohttp.ClientError, TimeoutError) as exc:
-                    errors["watched_modern"] = type(exc).__name__
+                    errors[error_key] = type(exc).__name__
                     err_status = _classify_error_status(exc)
-                    statuses["watchlist"] = err_status
-                    assessments["watchlist"] = _operation_assessment(
+                    statuses[operation] = err_status
+                    assessments[operation] = _operation_assessment(
                         status=err_status,
                         api_access_verified=False,
                         schema_compatibility_verified=not isinstance(
                             exc, EbayParseError
                         ),
-                        representative_data_available=bool(xml_watched),
+                        representative_data_available=bool(xml_items),
                         required_field_parity_verified=False,
                         compared_records=0,
                         approved_waivers=sorted(approved_waivers),
-                        unmet_retirement_requirements=["watched_modern_request_failed"],
-                        externally_blocked=(
-                            err_status == ParityStatus.EXTERNALLY_BLOCKED.value
-                        ),
-                    )
-
-        if need_bidding:
-            if not _has_required_scope(granted_scopes, SCOPE_BUY_AUCTION_READ):
-                statuses["bidding"] = ParityStatus.EXTERNALLY_BLOCKED.value
-                errors["bidding_modern"] = "missing_buy_auction_read_scope"
-                assessments["bidding"] = _operation_assessment(
-                    status=ParityStatus.EXTERNALLY_BLOCKED.value,
-                    api_access_verified=(xml_bidding is not None),
-                    schema_compatibility_verified=False,
-                    representative_data_available=False,
-                    required_field_parity_verified=False,
-                    compared_records=0,
-                    approved_waivers=sorted(approved_waivers),
-                    unmet_retirement_requirements=["missing_buy_auction_read_scope"],
-                    externally_blocked=True,
-                )
-            elif xml_bidding is None:
-                err_status = xml_buying_status or ParityStatus.FAIL.value
-                statuses["bidding"] = err_status
-                assessments["bidding"] = _operation_assessment(
-                    status=err_status,
-                    api_access_verified=False,
-                    schema_compatibility_verified=xml_buying_schema_ok,
-                    representative_data_available=False,
-                    required_field_parity_verified=False,
-                    compared_records=0,
-                    approved_waivers=sorted(approved_waivers),
-                    unmet_retirement_requirements=[
-                        "buying_xml_blocked"
-                        if err_status == ParityStatus.EXTERNALLY_BLOCKED.value
-                        else "buying_xml_failed"
-                    ],
-                    externally_blocked=(
-                        err_status == ParityStatus.EXTERNALLY_BLOCKED.value
-                    ),
-                )
-            else:
-                try:
-                    t0 = time.monotonic()
-                    bid_kwargs = {"enrich_browse": False} if no_browse else {}
-                    (
-                        modern_bidding,
-                        mod_b_trunc,
-                    ) = await client.async_fetch_modern_bidding(**bid_kwargs)
-                    timings_ms["bidding_modern"] = (time.monotonic() - t0) * 1000
-                    comp = compare_item_collections(
-                        "bidding",
-                        xml_bidding,
-                        modern_bidding,
-                        xml_truncated=xml_b_trunc,
-                        modern_truncated=mod_b_trunc,
-                        approved_waivers=approved_waivers,
-                    )
-                    sections["bidding"] = comp
-                    op_status = _item_collection_status(comp)
-                    statuses["bidding"] = op_status
-                    assessments["bidding"] = _assessment_from_item_comparison(
-                        comp, op_status
-                    )
-                except (EbayError, aiohttp.ClientError, TimeoutError) as exc:
-                    errors["bidding_modern"] = type(exc).__name__
-                    err_status = _classify_error_status(exc)
-                    statuses["bidding"] = err_status
-                    assessments["bidding"] = _operation_assessment(
-                        status=err_status,
-                        api_access_verified=False,
-                        schema_compatibility_verified=not isinstance(
-                            exc, EbayParseError
-                        ),
-                        representative_data_available=bool(xml_bidding),
-                        required_field_parity_verified=False,
-                        compared_records=0,
-                        approved_waivers=sorted(approved_waivers),
-                        unmet_retirement_requirements=["bidding_modern_request_failed"],
-                        externally_blocked=(
-                            err_status == ParityStatus.EXTERNALLY_BLOCKED.value
-                        ),
+                        unmet_retirement_requirements=[f"{kind}_modern_request_failed"],
+                        externally_blocked=err_status
+                        == ParityStatus.EXTERNALLY_BLOCKED.value,
                     )
 
         # Selling active listings
