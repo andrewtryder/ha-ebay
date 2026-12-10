@@ -1252,165 +1252,99 @@ class SectionFetchMixin:
                 section_last_fetched=section_last_fetched,
             )
 
-        if SECTION_SELLER_STANDARDS in sections and seller_standards_enabled:
-            standards_ok = True
-            if CONF_SELLER_STANDARDS_ENABLED in missing_by_feature:
-                partial_failures.append("seller_standards_missing_scope")
-                standards_ok = False
-            else:
-                try:
-                    seller_ops["standards"] = await self.async_fetch_seller_standards()
-                except EbayAuthError:
-                    raise
-                except (EbayError, aiohttp.ClientError, TimeoutError) as exc:
-                    _LOGGER.debug(
-                        "Optional seller standards fetch failed error=%s",
-                        _safe_exception_context(exc),
-                    )
-                    partial_failures.append("seller_standards")
-                    standards_ok = False
-            _stamp_section_attempt(
+        for section, enabled, feature, key, method, failure in (
+            (
                 SECTION_SELLER_STANDARDS,
-                success=standards_ok,
-                section_last_attempt=section_last_attempt,
-                section_last_success=section_last_success,
-                section_last_fetched=section_last_fetched,
-            )
-
-        if SECTION_FEEDBACK in sections and feedback_enabled:
-            feedback_ok = True
-            if CONF_FEEDBACK_ENABLED in missing_by_feature:
-                partial_failures.append("feedback_missing_scope")
-                feedback_ok = False
-            else:
-                try:
-                    seller_ops["feedback"] = await self.async_fetch_feedback()
-                except EbayAuthError:
-                    raise
-                except EbayPartialFailure as exc:
-                    failure = exc.category or "feedback"
-                    _LOGGER.debug(
-                        "Optional feedback fetch failed error=%s",
-                        _safe_exception_context(exc),
-                    )
-                    partial_failures.append(failure)
-                    feedback_ok = False
-                except (EbayError, aiohttp.ClientError, TimeoutError) as exc:
-                    _LOGGER.debug(
-                        "Optional feedback fetch failed error=%s",
-                        _safe_exception_context(exc),
-                    )
-                    partial_failures.append("feedback")
-                    feedback_ok = False
-            _stamp_section_attempt(
+                seller_standards_enabled,
+                CONF_SELLER_STANDARDS_ENABLED,
+                "standards",
+                "async_fetch_seller_standards",
+                "seller_standards",
+            ),
+            (
                 SECTION_FEEDBACK,
-                success=feedback_ok,
-                section_last_attempt=section_last_attempt,
-                section_last_success=section_last_success,
-                section_last_fetched=section_last_fetched,
-            )
-
-        if SECTION_MESSAGES in sections and messages_enabled:
-            messages_ok = True
-            if CONF_MESSAGES_ENABLED in missing_by_feature:
-                partial_failures.append("messages_missing_scope")
-                messages_ok = False
-            else:
-                try:
-                    (
-                        messages_summary,
-                        messages_truncated,
-                    ) = await self.async_fetch_messages()
-                    seller_ops["messages"] = messages_summary
-                    truncated_collections["messages"] = messages_truncated
-                    if messages_truncated:
-                        partial_failures.append("messages_truncated")
-                except EbayAuthError:
-                    raise
-                except (EbayError, aiohttp.ClientError, TimeoutError) as exc:
-                    _LOGGER.debug(
-                        "Optional messages fetch failed error=%s",
-                        _safe_exception_context(exc),
-                    )
-                    partial_failures.append("messages")
-                    messages_ok = False
-            _stamp_section_attempt(
+                feedback_enabled,
+                CONF_FEEDBACK_ENABLED,
+                "feedback",
+                "async_fetch_feedback",
+                "feedback",
+            ),
+            (
                 SECTION_MESSAGES,
-                success=messages_ok,
-                section_last_attempt=section_last_attempt,
-                section_last_success=section_last_success,
-                section_last_fetched=section_last_fetched,
-            )
-
-        if SECTION_ACCOUNT_PRIVILEGES in sections and account_privileges_enabled:
-            privileges_ok = True
-            if CONF_ACCOUNT_PRIVILEGES_ENABLED in missing_by_feature:
-                partial_failures.append("account_privileges_missing_scope")
-                privileges_ok = False
-            elif not capability_supported(
-                self.site_id,
-                SECTION_SPECS[SECTION_ACCOUNT_PRIVILEGES].marketplace_capability or "",
-            ):
-                _LOGGER.debug(
-                    "Skipping account privileges; unsupported for site_id=%s",
-                    self.site_id,
-                )
-                partial_failures.append("account_privileges_unsupported")
-                privileges_ok = False
-            else:
-                try:
-                    seller_ops[
-                        "account_privileges"
-                    ] = await self.async_fetch_account_privileges()
-                except EbayAuthError:
-                    raise
-                except (EbayError, aiohttp.ClientError, TimeoutError) as exc:
-                    _LOGGER.debug(
-                        "Optional account privileges fetch failed error=%s",
-                        _safe_exception_context(exc),
-                    )
-                    partial_failures.append("account_privileges")
-                    privileges_ok = False
-            _stamp_section_attempt(
+                messages_enabled,
+                CONF_MESSAGES_ENABLED,
+                "messages",
+                "async_fetch_messages",
+                "messages",
+            ),
+            (
                 SECTION_ACCOUNT_PRIVILEGES,
-                success=privileges_ok,
-                section_last_attempt=section_last_attempt,
-                section_last_success=section_last_success,
-                section_last_fetched=section_last_fetched,
-            )
-
-        if SECTION_FINANCES in sections and finances_enabled:
-            finances_ok = True
-            if CONF_FINANCES_ENABLED in missing_by_feature:
-                partial_failures.append("finances_missing_scope")
-                finances_ok = False
-            elif not capability_supported(
-                self.site_id,
-                SECTION_SPECS[SECTION_FINANCES].marketplace_capability or "",
+                account_privileges_enabled,
+                CONF_ACCOUNT_PRIVILEGES_ENABLED,
+                "account_privileges",
+                "async_fetch_account_privileges",
+                "account_privileges",
+            ),
+            (
+                SECTION_FINANCES,
+                finances_enabled,
+                CONF_FINANCES_ENABLED,
+                "finances",
+                "async_fetch_finances",
+                "finances",
+            ),
+        ):
+            if section not in sections or not enabled:
+                continue
+            success = True
+            if feature in missing_by_feature:
+                partial_failures.append(f"{failure}_missing_scope")
+                success = False
+            elif section in (
+                SECTION_ACCOUNT_PRIVILEGES,
+                SECTION_FINANCES,
+            ) and not capability_supported(
+                self.site_id, SECTION_SPECS[section].marketplace_capability or ""
             ):
-                # Many marketplaces need digital request signing for Finances;
-                # treat those as unsupported rather than attempting unsigned calls.
-                _LOGGER.debug(
-                    "Skipping finances; unsupported (signing may be required) for site_id=%s",
-                    self.site_id,
-                )
-                partial_failures.append("finances_unsupported")
-                finances_ok = False
+                if section == SECTION_FINANCES:
+                    _LOGGER.debug(
+                        "Skipping finances; unsupported (signing may be required) for site_id=%s",
+                        self.site_id,
+                    )
+                else:
+                    _LOGGER.debug(
+                        "Skipping account privileges; unsupported for site_id=%s",
+                        self.site_id,
+                    )
+                partial_failures.append(f"{failure}_unsupported")
+                success = False
             else:
                 try:
-                    seller_ops["finances"] = await self.async_fetch_finances()
+                    result = await getattr(self, method)()
+                    if section == SECTION_MESSAGES:
+                        result, truncated = result
+                        truncated_collections["messages"] = truncated
+                        if truncated:
+                            partial_failures.append("messages_truncated")
+                    seller_ops[key] = result
                 except EbayAuthError:
                     raise
                 except (EbayError, aiohttp.ClientError, TimeoutError) as exc:
                     _LOGGER.debug(
-                        "Optional finances fetch failed error=%s",
+                        "Optional %s fetch failed error=%s",
+                        failure.replace("_", " "),
                         _safe_exception_context(exc),
                     )
-                    partial_failures.append("finances")
-                    finances_ok = False
+                    partial_failures.append(
+                        (exc.category or failure)
+                        if section == SECTION_FEEDBACK
+                        and isinstance(exc, EbayPartialFailure)
+                        else failure
+                    )
+                    success = False
             _stamp_section_attempt(
-                SECTION_FINANCES,
-                success=finances_ok,
+                section,
+                success=success,
                 section_last_attempt=section_last_attempt,
                 section_last_success=section_last_success,
                 section_last_fetched=section_last_fetched,
