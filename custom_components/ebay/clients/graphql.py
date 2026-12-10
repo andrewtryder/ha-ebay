@@ -997,6 +997,48 @@ class GraphQLClientMixin:
     # Orders, Commitments & Sold/Unsold Classification
     # ------------------------------------------------------------------
 
+    async def _async_fetch_seller_connection(
+        self, operation: ListingQuery, query_input: dict[str, Any]
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """Fetch orders or commitments with their shared cursor and budget rules."""
+        if operation == ListingQuery.SELLER_ORDERS:
+            root_key, result_key, rows_key, page_key, label = (
+                "orders",
+                "sellerOrders",
+                "orders",
+                "ordersPage",
+                "sellerOrders",
+            )
+        else:
+            root_key, result_key, rows_key, page_key, label = (
+                "itemCommitments",
+                "sellerItemCommitments",
+                "itemCommitments",
+                "itemCommitmentsPage",
+                "commitments",
+            )
+        rows_out: list[dict[str, Any]] = []
+        seen_cursors: set[str] = set()
+        for _ in range(_MAX_PAGES):
+            if not self._consume_modern_request_budget(operation=operation):
+                return rows_out, True
+            data = await self._async_graphql_query(operation, {"input": query_input})
+            root = data.get(root_key)
+            result = root.get(result_key) if isinstance(root, dict) else None
+            if not isinstance(result, dict):
+                raise EbayParseError(f"Unexpected eBay {result_key} result")
+            rows, paging = result.get(rows_key), result.get("pagination")
+            if not isinstance(rows, list) or not isinstance(paging, dict):
+                raise EbayParseError(f"Incomplete eBay {result_key} result")
+            rows_out.extend(row for row in rows if isinstance(row, dict))
+            cursor = _next_cursor_from_paging(paging, seen_cursors, error_label=label)
+            if cursor is None:
+                return rows_out, False
+            query_input = {
+                page_key: {"maxPageSize": _ORDER_PAGE_SIZE, "pageCursor": cursor}
+            }
+        return rows_out, True
+
     async def async_fetch_modern_seller_orders(
         self, *, lookback_days: int = 60
     ) -> tuple[list[dict[str, Any]], bool]:
@@ -1024,40 +1066,9 @@ class GraphQLClientMixin:
                 "maxPageSize": _ORDER_PAGE_SIZE,
             }
         }
-        orders_out: list[dict[str, Any]] = []
-        seen_cursors: set[str] = set()
-        query_input: dict[str, Any] = first_page_input
-
-        for _ in range(_MAX_PAGES):
-            if not self._consume_modern_request_budget(
-                operation=ListingQuery.SELLER_ORDERS
-            ):
-                return orders_out, True
-            data = await self._async_graphql_query(
-                ListingQuery.SELLER_ORDERS, {"input": query_input}
-            )
-            orders_root = data.get("orders")
-            result = (
-                orders_root.get("sellerOrders")
-                if isinstance(orders_root, dict)
-                else None
-            )
-            if not isinstance(result, dict):
-                raise EbayParseError("Unexpected eBay sellerOrders result")
-            orders_page = result.get("orders")
-            paging = result.get("pagination")
-            if not isinstance(orders_page, list) or not isinstance(paging, dict):
-                raise EbayParseError("Incomplete eBay sellerOrders result")
-            orders_out.extend(o for o in orders_page if isinstance(o, dict))
-            cursor = _next_cursor_from_paging(
-                paging, seen_cursors, error_label="sellerOrders"
-            )
-            if cursor is None:
-                return orders_out, False
-            query_input = {
-                "ordersPage": {"maxPageSize": _ORDER_PAGE_SIZE, "pageCursor": cursor}
-            }
-        return orders_out, True
+        return await self._async_fetch_seller_connection(
+            ListingQuery.SELLER_ORDERS, first_page_input
+        )
 
     async def async_fetch_modern_seller_commitments(
         self, *, lookback_days: int = 60
@@ -1087,40 +1098,9 @@ class GraphQLClientMixin:
                 "maxPageSize": _ORDER_PAGE_SIZE,
             }
         }
-        commitments_out: list[dict[str, Any]] = []
-        seen_cursors: set[str] = set()
-
-        for _ in range(_MAX_PAGES):
-            if not self._consume_modern_request_budget(
-                operation=ListingQuery.SELLER_COMMITMENTS
-            ):
-                return commitments_out, True
-            data = await self._async_graphql_query(
-                ListingQuery.SELLER_COMMITMENTS, {"input": query_input}
-            )
-            root = data.get("itemCommitments")
-            result = (
-                root.get("sellerItemCommitments") if isinstance(root, dict) else None
-            )
-            if not isinstance(result, dict):
-                raise EbayParseError("Unexpected eBay sellerItemCommitments result")
-            rows = result.get("itemCommitments")
-            paging = result.get("pagination")
-            if not isinstance(rows, list) or not isinstance(paging, dict):
-                raise EbayParseError("Incomplete eBay sellerItemCommitments result")
-            commitments_out.extend(c for c in rows if isinstance(c, dict))
-            cursor = _next_cursor_from_paging(
-                paging, seen_cursors, error_label="commitments"
-            )
-            if cursor is None:
-                return commitments_out, False
-            query_input = {
-                "itemCommitmentsPage": {
-                    "maxPageSize": _ORDER_PAGE_SIZE,
-                    "pageCursor": cursor,
-                }
-            }
-        return commitments_out, True
+        return await self._async_fetch_seller_connection(
+            ListingQuery.SELLER_COMMITMENTS, query_input
+        )
 
     async def async_fetch_modern_sold_unsold_classification(
         self, *, lookback_days: int = 60
