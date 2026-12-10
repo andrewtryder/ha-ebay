@@ -61,11 +61,14 @@ def _flow_data(**overrides: Any) -> dict[str, Any]:
 
 
 def _oauth_result(
-    access_token: str = "tok", refresh_token: str = "ref"
+    access_token: str = "tok",
+    refresh_token: str = "ref",
+    *,
+    client_id: str = "client-id",
 ) -> dict[str, Any]:
     """Return a fresh OAuth result for onboarding and reauthorization tests."""
     return {
-        "auth_implementation": "ebay:production:client-id",
+        "auth_implementation": f"ebay:production:{client_id}",
         "token": {
             "access_token": access_token,
             "refresh_token": refresh_token,
@@ -661,15 +664,25 @@ async def test_case_a_same_app_different_accounts_both_configured(
 
 
 @pytest.mark.asyncio
-async def test_case_b_same_app_same_account_aborts_duplicate(
+@pytest.mark.parametrize(
+    ("existing_app", "candidate_app", "flow_id"),
+    [
+        pytest.param("shared-app-id", "shared-app-id", "flow-dup", id="same-app"),
+        pytest.param("app-A", "app-B", "flow-app-b", id="different-app"),
+    ],
+)
+async def test_same_account_aborts_duplicate_across_apps(
     monkeypatch: pytest.MonkeyPatch,
+    existing_app: str,
+    candidate_app: str,
+    flow_id: str,
 ) -> None:
-    """Case B: Same developer app authorizing an already configured account aborts."""
+    """A configured account is rejected whether the developer app matches or differs."""
     identity = AccountIdentity(
         account_id="eias_1",
         username="user_1",
         environment="production",
-        client_id="shared-app-id",
+        client_id=existing_app,
         identifier_type=AccountIdentifierType.EIASTOKEN,
         binding_state=AccountBindingState.VERIFIED,
     )
@@ -678,83 +691,26 @@ async def test_case_b_same_app_same_account_aborts_duplicate(
     existing_entry.unique_id = "production:eias_1"
     existing_entry.data = {
         CONF_ENVIRONMENT: "production",
-        CONF_CLIENT_ID: "shared-app-id",
+        CONF_CLIENT_ID: existing_app,
         CONF_ACCOUNT_IDENTITY: identity.to_config_entry_dict(),
     }
 
     flow = EbayConfigFlow()
     flow.hass = Mock()
-    flow.flow_id = "flow-dup"
-    flow._data = _flow_data(client_id="shared-app-id")
-
-    _mock_identity_verification(monkeypatch, identity)
-    monkeypatch.setattr(flow, "_async_current_entries", lambda: [existing_entry])
-
-    res = await flow.async_oauth_create_entry(
-        {
-            "auth_implementation": "ebay:production:shared-app-id",
-            "token": {
-                "access_token": "tok",
-                "refresh_token": "ref",
-                "expires_in": 7200,
-            },
-        }
-    )
-
-    assert res["type"] == "abort"
-    assert res["reason"] == "already_configured"
-
-
-@pytest.mark.asyncio
-async def test_case_c_different_app_same_account_aborts_duplicate(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Case C: Different developer apps authorizing the same account aborts duplicate."""
-    identity1 = AccountIdentity(
+    flow.flow_id = flow_id
+    flow._data = _flow_data(client_id=candidate_app)
+    candidate = AccountIdentity(
         account_id="eias_1",
         username="user_1",
         environment="production",
-        client_id="app-A",
+        client_id=candidate_app,
         identifier_type=AccountIdentifierType.EIASTOKEN,
         binding_state=AccountBindingState.VERIFIED,
     )
-    existing_entry = Mock()
-    existing_entry.entry_id = "entry-1"
-    existing_entry.unique_id = "production:eias_1"
-    existing_entry.data = {
-        CONF_ENVIRONMENT: "production",
-        CONF_CLIENT_ID: "app-A",
-        CONF_ACCOUNT_IDENTITY: identity1.to_config_entry_dict(),
-    }
-
-    # Attempt to add same account using app-B
-    flow = EbayConfigFlow()
-    flow.hass = Mock()
-    flow.flow_id = "flow-app-b"
-    flow._data = _flow_data(client_id="app-B")
-
-    identity_from_app_b = AccountIdentity(
-        account_id="eias_1",
-        username="user_1",
-        environment="production",
-        client_id="app-B",
-        identifier_type=AccountIdentifierType.EIASTOKEN,
-        binding_state=AccountBindingState.VERIFIED,
-    )
-    _mock_identity_verification(monkeypatch, identity_from_app_b)
+    _mock_identity_verification(monkeypatch, candidate)
     monkeypatch.setattr(flow, "_async_current_entries", lambda: [existing_entry])
 
-    res = await flow.async_oauth_create_entry(
-        {
-            "auth_implementation": "ebay:production:app-B",
-            "token": {
-                "access_token": "tok",
-                "refresh_token": "ref",
-                "expires_in": 7200,
-            },
-        }
-    )
-
+    res = await flow.async_oauth_create_entry(_oauth_result(client_id=candidate_app))
     assert res["type"] == "abort"
     assert res["reason"] == "already_configured"
 
