@@ -43,6 +43,8 @@ _REPO_ROOT = str(Path(__file__).resolve().parent.parent)
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
+from scripts._env_file import parse_env_file  # noqa: E402
+
 from custom_components.ebay.api import EbayApiClient  # noqa: E402
 from custom_components.ebay.clients.endpoints import (  # noqa: E402
     build_consent_url,
@@ -173,23 +175,7 @@ def load_env_file(path: Path) -> dict[str, str]:
     """Parse a dotenv file without mutating os.environ."""
     if not path.is_file():
         return {}
-    values: dict[str, str] = {}
-    for raw_line in path.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#"):
-            continue
-        if line.startswith("export "):
-            line = line[7:].strip()
-        if "=" not in line:
-            continue
-        key, val = line.split("=", 1)
-        key = key.strip()
-        val = val.strip()
-        if len(val) >= 2 and val[0] == val[-1] and val[0] in {"'", '"'}:
-            val = val[1:-1]
-        if key:
-            values[key] = val
-    return values
+    return parse_env_file(path)
 
 
 def _resolve_credentials(
