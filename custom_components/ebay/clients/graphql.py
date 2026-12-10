@@ -155,6 +155,34 @@ def _listing_page(
     return listings, paging
 
 
+def _parse_seller_listing_search_page(
+    data: dict[str, Any],
+    *,
+    listings_key: str,
+    label: str,
+    invalid_input_message: str,
+) -> tuple[list[Any], dict[str, Any]] | None:
+    """Validate one ``sellerListingSearch`` page and return rows with paging."""
+    search = data.get("sellerListingSearch")
+    result = search.get(listings_key) if isinstance(search, dict) else None
+    if not isinstance(result, dict):
+        raise EbayParseError(f"Unexpected eBay {label} result")
+    typename = result.get("__typename")
+    if typename == "SellerListingSearchInvalidInput":
+        raise EbayApiError(invalid_input_message, status=400)
+    if typename != "SellerListings":
+        raise EbayParseError(f"Unexpected eBay {label} result")
+    return _listing_page(result, label)
+
+
+def _seller_listing_total_elements(paging: dict[str, Any], *, label: str) -> int | None:
+    """Return validated ``totalElements`` for seller listing pagination."""
+    total = paging.get("totalElements")
+    if total is not None and (type(total) is not int or total < 0):
+        raise EbayParseError(f"Invalid eBay {label} total")
+    return total
+
+
 def _next_cursor_from_paging(
     paging: dict[str, Any] | None,
     seen_cursors: set[str],
@@ -513,18 +541,12 @@ class GraphQLClientMixin:
                 ListingQuery.ACTIVE_TELEMETRY,
                 {"input": {"pagination": pagination}},
             )
-            search = data.get("sellerListingSearch")
-            result = search.get("activeListings") if isinstance(search, dict) else None
-            if not isinstance(result, dict):
-                raise EbayParseError("Unexpected eBay active listings result")
-            typename = result.get("__typename")
-            if typename == "SellerListingSearchInvalidInput":
-                raise EbayApiError(
-                    "Invalid eBay active listing search input", status=400
-                )
-            if typename != "SellerListings":
-                raise EbayParseError("Unexpected eBay active listings result")
-            page_data = _listing_page(result, "active listings")
+            page_data = _parse_seller_listing_search_page(
+                data,
+                listings_key="activeListings",
+                label="active listings",
+                invalid_input_message="Invalid eBay active listing search input",
+            )
             if page_data is None:
                 break
             listings, paging = page_data
@@ -554,9 +576,7 @@ class GraphQLClientMixin:
                         raw_listings[item_id] = cached
                     else:
                         missing_detail_ids.append(item_id)
-            total = paging.get("totalElements")
-            if total is not None and (type(total) is not int or total < 0):
-                raise EbayParseError("Invalid eBay listing total")
+            total = _seller_listing_total_elements(paging, label="listing")
             reported_total = total
             cursor = _next_cursor_from_paging(
                 paging, seen_cursors, error_label="listing"
@@ -638,18 +658,12 @@ class GraphQLClientMixin:
                     }
                 },
             )
-            search = data.get("sellerListingSearch")
-            result = search.get("endedListings") if isinstance(search, dict) else None
-            if not isinstance(result, dict):
-                raise EbayParseError("Unexpected eBay ended listings result")
-            typename = result.get("__typename")
-            if typename == "SellerListingSearchInvalidInput":
-                raise EbayApiError(
-                    "Invalid eBay ended listing search input", status=400
-                )
-            if typename != "SellerListings":
-                raise EbayParseError("Unexpected eBay ended listings result")
-            page_data = _listing_page(result, "ended listings")
+            page_data = _parse_seller_listing_search_page(
+                data,
+                listings_key="endedListings",
+                label="ended listings",
+                invalid_input_message="Invalid eBay ended listing search input",
+            )
             if page_data is None:
                 return ended, False
             listings, paging = page_data
@@ -700,9 +714,7 @@ class GraphQLClientMixin:
                         )
                     ),
                 }
-            total = paging.get("totalElements")
-            if total is not None and (type(total) is not int or total < 0):
-                raise EbayParseError("Invalid eBay ended listing total")
+            total = _seller_listing_total_elements(paging, label="ended listing")
             cursor = _next_cursor_from_paging(
                 paging, seen_cursors, error_label="ended listing"
             )

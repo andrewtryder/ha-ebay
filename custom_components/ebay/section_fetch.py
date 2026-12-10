@@ -140,6 +140,27 @@ def _stamp_section_attempt(
         section_last_fetched[section] = stamp
 
 
+def _apply_truncated_collection(
+    collection_key: str,
+    fetched: dict[str, dict[str, Any]],
+    previous: Mapping[str, Any] | None,
+    *,
+    truncated: bool,
+    truncated_collections: dict[str, bool],
+    partial_failures: list[str],
+    truncated_failure: str | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Merge or replace a collection when a fetch was truncated."""
+    truncated_collections[collection_key] = truncated
+    if not truncated:
+        return fetched
+    if truncated_failure and truncated_failure not in partial_failures:
+        partial_failures.append(truncated_failure)
+    retained = dict(previous or {})
+    retained.update(fetched)
+    return retained
+
+
 def _parse_section_dt_map(raw: dict[str, Any] | None) -> dict[str, datetime]:
     """Parse a section→datetime map from previous payloads."""
     result: dict[str, datetime] = {}
@@ -595,25 +616,24 @@ class SectionFetchMixin:
 
             stabilize_estimated_end_times(fetched_watched, base.get("watched"))
             stabilize_estimated_end_times(fetched_bidding, base.get("bidding"))
-            truncated_collections["watched"] = watched_truncated
-            truncated_collections["bidding"] = bidding_truncated
-            if watched_truncated:
-                if "buying_truncated" not in partial_failures:
-                    partial_failures.append("buying_truncated")
-                retained_watched = dict(base.get("watched") or {})
-                retained_watched.update(fetched_watched)
-                watched = retained_watched
-            else:
-                watched = fetched_watched
-
-            if bidding_truncated:
-                if "buying_truncated" not in partial_failures:
-                    partial_failures.append("buying_truncated")
-                retained_bidding = dict(base.get("bidding") or {})
-                retained_bidding.update(fetched_bidding)
-                bidding = retained_bidding
-            else:
-                bidding = fetched_bidding
+            watched = _apply_truncated_collection(
+                "watched",
+                fetched_watched,
+                base.get("watched"),
+                truncated=watched_truncated,
+                truncated_collections=truncated_collections,
+                partial_failures=partial_failures,
+                truncated_failure="buying_truncated",
+            )
+            bidding = _apply_truncated_collection(
+                "bidding",
+                fetched_bidding,
+                base.get("bidding"),
+                truncated=bidding_truncated,
+                truncated_collections=truncated_collections,
+                partial_failures=partial_failures,
+                truncated_failure="buying_truncated",
+            )
 
             buying_success = not (watched_truncated or bidding_truncated)
             _stamp_section_attempt(
@@ -689,14 +709,15 @@ class SectionFetchMixin:
                     section_providers["selling"] = "unavailable"
 
             stabilize_estimated_end_times(fetched_selling, previous_selling)
-            truncated_collections["selling"] = selling_truncated
-            if selling_truncated:
-                partial_failures.append("selling_truncated")
-                retained_selling = dict(previous_selling)
-                retained_selling.update(fetched_selling)
-                selling = retained_selling
-            else:
-                selling = fetched_selling
+            selling = _apply_truncated_collection(
+                "selling",
+                fetched_selling,
+                previous_selling,
+                truncated=selling_truncated,
+                truncated_collections=truncated_collections,
+                partial_failures=partial_failures,
+                truncated_failure="selling_truncated",
+            )
             fetch_now = datetime.now(UTC)
             if _should_fetch_sold_unsold(
                 previous_selling,
