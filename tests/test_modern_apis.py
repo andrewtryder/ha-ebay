@@ -1026,17 +1026,21 @@ def test_graphql_sold_unsold_distinguishes_orders_commitments_cancellations() ->
     assert unsold_count == 1
 
 
-def test_graphql_current_user_and_browse_403_suppression() -> None:
+def test_graphql_current_user_query() -> None:
+    """The generic query transport still supports the CurrentUser operation."""
     client = _client()
     client._session.post.return_value = _response(
         {"data": {"user": {"userId": "u-123", "username": "buyer_name"}}}
     )
-    user = asyncio.run(client.async_fetch_graphql_user())
-    assert user["userId"] == "u-123"
+    result = asyncio.run(client._async_graphql_query(ListingQuery.CURRENT_USER, {}))
+    assert result["user"]["userId"] == "u-123"
+    assert (
+        client._session.post.call_args.kwargs["json"]["operationName"] == "CurrentUser"
+    )
 
-    client._session.post.return_value = _response({"data": {"user": {}}})
-    with pytest.raises(EbayParseError, match="userId"):
-        asyncio.run(client.async_fetch_graphql_user())
+
+def test_browse_403_suppression() -> None:
+    client = _client()
 
     # Browse 403 marks browse.get_item denied so subsequent enrichment makes 0 calls
     client.async_fetch_browse_item_summary = AsyncMock(
@@ -2318,13 +2322,3 @@ def test_schema_page_size_budgets_partial_success_and_retries() -> None:
     )
     assert fb_cls == {"850": "sold"}
     assert fb_s == 1 and fb_u == 0 and fb_trunc is False
-
-    # GraphQL user parser guards
-    u_client = _client()
-    for bad_user in (
-        {"data": {"user": None}},
-        {"data": {"user": {"userId": "  "}}},
-    ):
-        u_client._session.post.side_effect = [_response(bad_user)]
-        with pytest.raises(EbayParseError):
-            asyncio.run(u_client.async_fetch_graphql_user())

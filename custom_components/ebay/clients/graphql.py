@@ -1135,18 +1135,3 @@ class GraphQLClientMixin:
             unsold_count,
             ended_truncated or evidence_truncated,
         )
-
-    # ------------------------------------------------------------------
-    # GraphQL User Identity
-    # ------------------------------------------------------------------
-
-    async def async_fetch_graphql_user(self) -> dict[str, Any]:
-        """Fetch authenticated user identity via GraphQL ``user`` query."""
-        data = await self._async_graphql_query(ListingQuery.CURRENT_USER, {})
-        user = data.get("user")
-        if not isinstance(user, dict):
-            raise EbayParseError("Missing eBay GraphQL user data")
-        user_id = user.get("userId")
-        if not isinstance(user_id, str) or not user_id.strip():
-            raise EbayParseError("Missing eBay GraphQL userId")
-        return user

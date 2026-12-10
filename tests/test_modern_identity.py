@@ -191,6 +191,7 @@ def test_graphql_identity_verification_and_failures() -> None:
     )
     assert identity.is_verified is True
     assert identity.account_id == "gql-user-42"
+    assert identity.username == "gql_name"
     assert identity.identifier_type == AccountIdentifierType.MODERN_USER_ID
     assert identity.provenance == AccountIdentityProvenance.AUTHENTICATED_GRAPHQL_USER
     assert identity.is_durable_identifier is True
@@ -251,6 +252,15 @@ def test_graphql_identity_verification_and_failures() -> None:
         == IdentityFailureReason.MALFORMED_RESPONSE
     )
     session.post.return_value = _json_response({"data": {"user": None}})
+    assert (
+        asyncio.run(
+            async_verify_graphql_account_identity(
+                session, environment="production", access_token="tok"
+            )
+        ).failure_reason
+        == IdentityFailureReason.MISSING_IDENTIFIER
+    )
+    session.post.return_value = _json_response({"data": {"user": {}}})
     assert (
         asyncio.run(
             async_verify_graphql_account_identity(
