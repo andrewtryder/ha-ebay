@@ -269,32 +269,6 @@ def build_api_failure(
     )
 
 
-def build_partial_failure_detail(
-    *,
-    mapped_category: str | None = None,
-    request_category: str | None = None,
-    http_status: int | None = None,
-    errors: list[dict[str, Any]] | None = None,
-    source: str | None = None,
-    reason: str | None = None,
-    failure: ApiFailure | None = None,
-) -> dict[str, Any]:
-    """Build a diagnostics-safe soft-failure detail record."""
-    if failure is not None:
-        return failure.to_dict()
-    detail: dict[str, Any] = {
-        "mapped_category": mapped_category,
-        "request_category": request_category,
-        "http_status": http_status,
-        "errors": list(errors or []),
-    }
-    if source:
-        detail["source"] = source
-    if reason:
-        detail["reason"] = reason
-    return detail
-
-
 def merge_partial_failure_details(
     previous: list[dict[str, Any]] | None,
     new_details: list[dict[str, Any]],

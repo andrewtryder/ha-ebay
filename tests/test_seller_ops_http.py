@@ -742,11 +742,10 @@ def test_merge_partial_failure_details_keeps_active_newest() -> None:
     assert merged[0]["errors"][0]["error_id"] == 2
 
 
-def test_build_and_merge_partial_failure_detail_helpers() -> None:
+def test_failure_serialization_and_merge_helpers() -> None:
     from custom_components.ebay.clients.errors import (
         _error_text_blob,
         _is_unsupported_error,
-        build_partial_failure_detail,
         merge_partial_failure_details,
     )
     from custom_components.ebay.models import ApiFailure
@@ -776,16 +775,8 @@ def test_build_and_merge_partial_failure_detail_helpers() -> None:
         classification="transient",
         mapped_category="orders",
     )
-    assert build_partial_failure_detail(failure=failure)["operation"] == "op"
-    detail = build_partial_failure_detail(
-        mapped_category="orders",
-        request_category="orders",
-        http_status=500,
-        source="rest",
-        reason="timeout",
-    )
-    assert detail["source"] == "rest"
-    assert detail["reason"] == "timeout"
+    assert failure.to_dict()["operation"] == "op"
+    assert failure.to_dict()["mapped_category"] == "orders"
 
     merged = merge_partial_failure_details(
         previous=["skip", {"mapped_category": "orders", "http_status": 500}],
