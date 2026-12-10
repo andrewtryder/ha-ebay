@@ -916,10 +916,6 @@ def parse_last_payout(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-_FAILED_PAYOUT_STATUSES = frozenset({"RETRYABLE_FAILED", "TERMINAL_FAILED"})
-_RETURNED_PAYOUT_STATUSES = frozenset({"REVERSED"})
-
-
 def parse_payout_status_page(
     payload: dict[str, Any], *, status_kind: str
 ) -> dict[str, Any]:
@@ -962,42 +958,6 @@ def parse_payout_status_page(
     return {
         "failed_payout_count": count,
         "returned_payout_count": 0,
-        "last_failed_payout_date": last_failed.isoformat() if last_failed else None,
-    }
-
-
-def parse_failed_payouts(payload: dict[str, Any]) -> dict[str, Any]:
-    """Count failed/returned payouts from an unfiltered payout page."""
-    payouts = payload.get("payouts") or payload.get("payout") or []
-    if isinstance(payouts, dict):
-        payouts = [payouts]
-    if not isinstance(payouts, list):
-        payouts = []
-
-    failed = 0
-    returned = 0
-    last_failed: datetime | None = None
-    for raw in payouts:
-        if not isinstance(raw, dict):
-            continue
-        status = str(raw.get("payoutStatus") or raw.get("status") or "").upper()
-        stamp = _parse_ebay_datetime(
-            raw.get("lastAttemptedPayoutDate")
-            or raw.get("payoutDate")
-            or raw.get("creationDate")
-        )
-        if status in _FAILED_PAYOUT_STATUSES:
-            failed += 1
-        elif status in _RETURNED_PAYOUT_STATUSES:
-            returned += 1
-        else:
-            continue
-        if stamp is not None and (last_failed is None or stamp > last_failed):
-            last_failed = stamp
-
-    return {
-        "failed_payout_count": failed,
-        "returned_payout_count": returned,
         "last_failed_payout_date": last_failed.isoformat() if last_failed else None,
     }
 

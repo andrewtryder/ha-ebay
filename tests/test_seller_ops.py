@@ -294,30 +294,25 @@ def test_parse_finances_funds_and_last_payout() -> None:
 def test_parse_failed_and_returned_payouts() -> None:
     from custom_components.ebay.seller_ops import (
         merge_failed_payout_stats,
-        parse_failed_payouts,
         parse_payout_status_page,
         parse_payout_summary,
         parse_transaction_summary,
     )
 
-    mixed = parse_failed_payouts(
-        {
-            "payouts": [
-                {
-                    "payoutStatus": "RETRYABLE_FAILED",
-                    "lastAttemptedPayoutDate": "2026-07-01T00:00:00.000Z",
-                },
-                {
-                    "payoutStatus": "REVERSED",
-                    "payoutDate": "2026-07-02T00:00:00.000Z",
-                },
-                {"payoutStatus": "SUCCEEDED"},
-            ]
-        }
+    # The API returns filtered pages for each status; merge those real paths.
+    mixed = merge_failed_payout_stats(
+        parse_payout_status_page(
+            {"payouts": [{"lastAttemptedPayoutDate": "2026-07-01T00:00:00.000Z"}]},
+            status_kind="failed",
+        ),
+        parse_payout_status_page(
+            {"payouts": [{"payoutDate": "2026-07-02T00:00:00.000Z"}]},
+            status_kind="returned",
+        ),
     )
     assert mixed["failed_payout_count"] == 1
     assert mixed["returned_payout_count"] == 1
-    assert mixed["last_failed_payout_date"] is not None
+    assert mixed["last_failed_payout_date"] == "2026-07-02T00:00:00+00:00"
 
     failed_page = parse_payout_status_page(
         {"total": 3, "payouts": [{"payoutStatus": "TERMINAL_FAILED"}]},

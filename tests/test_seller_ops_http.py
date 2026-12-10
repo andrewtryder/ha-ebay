@@ -1038,6 +1038,12 @@ def test_fetch_finances_summary_and_last_payout() -> None:
     assert "/sell/finances/v1/seller_funds_summary" in capture[0]["args"][0]
     assert "/sell/finances/v1/payout" in capture[1]["args"][0]
     assert capture[1]["kwargs"].get("params", {}).get("limit") == "1"
+    assert [item["kwargs"]["params"]["filter"] for item in capture[2:5]] == [
+        "payoutStatus:{RETRYABLE_FAILED}",
+        "payoutStatus:{TERMINAL_FAILED}",
+        "payoutStatus:{REVERSED}",
+    ]
+    assert finances["last_failed_payout_date"] == "2026-07-09T00:00:00+00:00"
     assert any("/transaction_summary" in item["args"][0] for item in capture)
     assert any("/payout_summary" in item["args"][0] for item in capture)
 
