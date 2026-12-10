@@ -26,7 +26,6 @@ from custom_components.ebay.account_identity import (
     compute_account_unique_id,
     get_entry_account_identity,
     is_displayable_username,
-    is_same_account,
 )
 from custom_components.ebay.config_flow import EbayConfigFlow
 from custom_components.ebay.const import (
@@ -236,8 +235,8 @@ def test_compute_account_unique_id() -> None:
     assert compute_account_unique_id("", "abc") == "production:abc"
 
 
-def test_is_same_account_logic() -> None:
-    """compare_account_identities and is_same_account enforce three-state matching semantics."""
+def test_compare_account_identities_logic() -> None:
+    """Account comparison enforces three-state matching semantics."""
     eias_a = AccountIdentity(
         environment="production",
         account_id="eias-1",
@@ -290,14 +289,12 @@ def test_is_same_account_logic() -> None:
 
     # 1. Matching EIASToken allows legitimate username rename
     assert compare_account_identities(eias_a, eias_rename) == AccountEquivalence.SAME
-    assert is_same_account(eias_a, eias_rename) is True
 
     # 2. Conflicting durable EIASTokens within same environment are proven DIFFERENT
     assert (
         compare_account_identities(eias_a, eias_conflict)
         == AccountEquivalence.DIFFERENT
     )
-    assert is_same_account(eias_a, eias_conflict) is False
 
     # 3. Transitions between fallback USER_ID and EIASToken are UNKNOWN
     assert (
@@ -308,15 +305,12 @@ def test_is_same_account_logic() -> None:
         compare_account_identities(user_id_fallback, eias_a)
         == AccountEquivalence.UNKNOWN
     )
-    assert is_same_account(eias_a, user_id_fallback) is False
-    assert is_same_account(user_id_fallback, eias_a) is False
 
     # 4. Same USER_ID fallbacks cannot prove identity continuity (usernames are mutable) -> UNKNOWN
     assert (
         compare_account_identities(user_id_fallback, user_id_same)
         == AccountEquivalence.UNKNOWN
     )
-    assert is_same_account(user_id_fallback, user_id_same) is False
 
     # 5. Identifier namespace collision (same string, different types) is UNKNOWN
     collision_eias = AccountIdentity(
@@ -335,13 +329,11 @@ def test_is_same_account_logic() -> None:
         compare_account_identities(collision_eias, collision_user)
         == AccountEquivalence.UNKNOWN
     )
-    assert is_same_account(collision_eias, collision_user) is False
 
     # 6. Different environments are DIFFERENT
     assert (
         compare_account_identities(eias_a, eias_sandbox) == AccountEquivalence.DIFFERENT
     )
-    assert is_same_account(eias_a, eias_sandbox) is False
 
     # 7. Unverified identities yield UNKNOWN
     assert (
@@ -357,9 +349,6 @@ def test_is_same_account_logic() -> None:
     assert compare_account_identities(eias_a, None) == AccountEquivalence.UNKNOWN
     assert compare_account_identities(None, eias_a) == AccountEquivalence.UNKNOWN
     assert compare_account_identities(None, None) == AccountEquivalence.UNKNOWN
-    assert is_same_account(eias_a, None) is False
-    assert is_same_account(None, eias_a) is False
-    assert is_same_account(None, None) is False
 
 
 def test_get_entry_account_identity_legacy_fallback() -> None:

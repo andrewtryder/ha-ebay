@@ -469,14 +469,6 @@ def compare_account_identities(
     return AccountEquivalence.UNKNOWN
 
 
-def is_same_account(
-    identity_a: AccountIdentity | None,
-    identity_b: AccountIdentity | None,
-) -> bool:
-    """Evaluate whether two account identities represent proven same account."""
-    return compare_account_identities(identity_a, identity_b) == AccountEquivalence.SAME
-
-
 def merge_verified_reauth_identity(
     existing: AccountIdentity,
     fresh: AccountIdentity,
