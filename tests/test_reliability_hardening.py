@@ -38,6 +38,20 @@ from custom_components.ebay.oauth_errors import (
 from custom_components.ebay.parsers.xml import _rate_limit_error
 
 
+def _api_client(session: Any, **kwargs: Any) -> EbayApiClient:
+    """Build a client with the common retry-regression credentials."""
+    return EbayApiClient(
+        session,
+        environment="production",
+        client_id="test_client",
+        client_secret="test_secret",
+        runame="test_runame",
+        refresh_token="test_refresh",
+        site_id="0",
+        **kwargs,
+    )
+
+
 # --- 1. parse_retry_after tests ---
 
 
@@ -212,15 +226,7 @@ async def test_rest_fast_fail_during_cooldown() -> None:
     session = Mock()
     session.get = Mock()
 
-    client = EbayApiClient(
-        session,
-        environment="production",
-        client_id="test_client",
-        client_secret="test_secret",
-        runame="test_runame",
-        refresh_token="test_refresh",
-        site_id="0",
-    )
+    client = _api_client(session)
     client.async_get_access_token = AsyncMock(return_value="valid_token")
 
     # Seed cooldown
@@ -245,15 +251,7 @@ async def test_trading_fast_fail_during_cooldown() -> None:
     session = Mock()
     session.post = Mock()
 
-    client = EbayApiClient(
-        session,
-        environment="production",
-        client_id="test_client",
-        client_secret="test_secret",
-        runame="test_runame",
-        refresh_token="test_refresh",
-        site_id="0",
-    )
+    client = _api_client(session)
     client.async_get_access_token = AsyncMock(return_value="valid_token")
 
     # Seed cooldown
@@ -601,15 +599,7 @@ async def test_rest_short_cooldown_waits_and_proceeds() -> None:
     resp = _FakeResponse(status=200, json_data={"orders": []})
     session.get = Mock(return_value=_FakeContext(resp))
 
-    client = EbayApiClient(
-        session,
-        environment="production",
-        client_id="test_client",
-        client_secret="test_secret",
-        runame="test_runame",
-        refresh_token="test_refresh",
-        site_id="0",
-    )
+    client = _api_client(session)
     client.async_get_access_token = AsyncMock(return_value="valid_token")
 
     # Record 0.05s short cooldown
@@ -639,15 +629,7 @@ async def test_trading_short_cooldown_waits_and_proceeds() -> None:
     resp.text = AsyncMock(return_value=trading_xml)
     session.post = Mock(return_value=_FakeContext(resp))
 
-    client = EbayApiClient(
-        session,
-        environment="production",
-        client_id="test_client",
-        client_secret="test_secret",
-        runame="test_runame",
-        refresh_token="test_refresh",
-        site_id="0",
-    )
+    client = _api_client(session)
     client.async_get_access_token = AsyncMock(return_value="valid_token")
 
     # Record 0.05s short cooldown
@@ -685,15 +667,7 @@ async def test_bounded_retry_zero_delay() -> None:
 
 def test_rate_limiting_diagnostics_defaults() -> None:
     """RestClientMixin returns non-throttled default diagnostics when idle."""
-    client = EbayApiClient(
-        Mock(),
-        environment="production",
-        client_id="test_client",
-        client_secret="test_secret",
-        runame="test_runame",
-        refresh_token="test_refresh",
-        site_id="0",
-    )
+    client = _api_client(Mock())
     diag = client.get_rate_limiting_diagnostics()
     assert diag == {
         "throttled": False,
@@ -715,16 +689,7 @@ async def test_rest_bounded_retry_500_then_success() -> None:
     session.get = Mock(side_effect=[_FakeContext(resp_500), _FakeContext(resp_200)])
 
     policy = BoundedRetryPolicy(base_delay=0.01, sleep_func=AsyncMock())
-    client = EbayApiClient(
-        session,
-        environment="production",
-        client_id="test_client",
-        client_secret="test_secret",
-        runame="test_runame",
-        refresh_token="test_refresh",
-        site_id="0",
-        retry_policy=policy,
-    )
+    client = _api_client(session, retry_policy=policy)
     client.async_get_access_token = AsyncMock(return_value="valid_token")
 
     data = await client._async_rest_get(
@@ -745,16 +710,7 @@ async def test_rest_bounded_retry_timeout_then_success() -> None:
     session.get = Mock(side_effect=[boom, _FakeContext(resp_200)])
 
     policy = BoundedRetryPolicy(base_delay=0.01, sleep_func=AsyncMock())
-    client = EbayApiClient(
-        session,
-        environment="production",
-        client_id="test_client",
-        client_secret="test_secret",
-        runame="test_runame",
-        refresh_token="test_refresh",
-        site_id="0",
-        retry_policy=policy,
-    )
+    client = _api_client(session, retry_policy=policy)
     client.async_get_access_token = AsyncMock(return_value="valid_token")
 
     data = await client._async_rest_get(
@@ -779,16 +735,7 @@ async def test_rest_bounded_retry_repeated_503_exhausts_and_fails() -> None:
     )
 
     policy = BoundedRetryPolicy(base_delay=0.01, sleep_func=AsyncMock())
-    client = EbayApiClient(
-        session,
-        environment="production",
-        client_id="test_client",
-        client_secret="test_secret",
-        runame="test_runame",
-        refresh_token="test_refresh",
-        site_id="0",
-        retry_policy=policy,
-    )
+    client = _api_client(session, retry_policy=policy)
     client.async_get_access_token = AsyncMock(return_value="valid_token")
 
     with pytest.raises(EbayPartialFailure) as exc_info:
@@ -809,15 +756,7 @@ async def test_rest_401_raises_immediately_without_retrying_in_once() -> None:
     resp_401 = _FakeResponse(status=401, text="Unauthorized")
     session.get = Mock(return_value=_FakeContext(resp_401))
 
-    client = EbayApiClient(
-        session,
-        environment="production",
-        client_id="test_client",
-        client_secret="test_secret",
-        runame="test_runame",
-        refresh_token="test_refresh",
-        site_id="0",
-    )
+    client = _api_client(session)
     client.async_get_access_token = AsyncMock(return_value="expired_token")
 
     with pytest.raises(EbayAuthError):
@@ -836,15 +775,7 @@ async def test_rest_403_permanent_failure_no_retry() -> None:
     resp_403 = _FakeResponse(status=403, json_payload={"error": "forbidden"})
     session.get = Mock(return_value=_FakeContext(resp_403))
 
-    client = EbayApiClient(
-        session,
-        environment="production",
-        client_id="test_client",
-        client_secret="test_secret",
-        runame="test_runame",
-        refresh_token="test_refresh",
-        site_id="0",
-    )
+    client = _api_client(session)
     client.async_get_access_token = AsyncMock(return_value="valid_token")
 
     with pytest.raises(EbayPartialFailure):
@@ -870,16 +801,7 @@ async def test_trading_bounded_retry_502_then_success() -> None:
     session.post = Mock(side_effect=[_FakeContext(resp_502), _FakeContext(resp_200)])
 
     policy = BoundedRetryPolicy(base_delay=0.01, sleep_func=AsyncMock())
-    client = EbayApiClient(
-        session,
-        environment="production",
-        client_id="test_client",
-        client_secret="test_secret",
-        runame="test_runame",
-        refresh_token="test_refresh",
-        site_id="0",
-        retry_policy=policy,
-    )
+    client = _api_client(session, retry_policy=policy)
     client.async_get_access_token = AsyncMock(return_value="valid_token")
 
     root = await client.async_call_trading_api("GetMyeBaySelling", "<xml/>")
@@ -896,16 +818,7 @@ async def test_trading_429_missing_retry_after_records_default_cooldown() -> Non
     session.post = Mock(return_value=_FakeContext(resp_429))
 
     tracker = RateLimitTracker()
-    client = EbayApiClient(
-        session,
-        environment="production",
-        client_id="test_client",
-        client_secret="test_secret",
-        runame="test_runame",
-        refresh_token="test_refresh",
-        site_id="0",
-        rate_limit_tracker=tracker,
-    )
+    client = _api_client(session, rate_limit_tracker=tracker)
     client.async_get_access_token = AsyncMock(return_value="valid_token")
 
     with pytest.raises(EbayApiError, match="HTTP 429"):
@@ -970,15 +883,7 @@ async def test_truncated_pagination_preserves_confirmed_items_and_separates_succ
     from custom_components.ebay.const import SECTION_BUYING
 
     session = Mock()
-    client = EbayApiClient(
-        session,
-        environment="production",
-        client_id="test_client",
-        client_secret="test_secret",
-        runame="test_runame",
-        refresh_token="test_refresh",
-        site_id="0",
-    )
+    client = _api_client(session)
 
     # Cycle 1: Complete fetch with 3 watched items
     full_watched = {
@@ -1071,15 +976,7 @@ async def test_trading_401_refreshes_token_and_succeeds() -> None:
     async def _mock_get_token() -> str:
         return tokens.pop(0) if len(tokens) > 1 else tokens[0]
 
-    client = EbayApiClient(
-        session,
-        environment="production",
-        client_id="test_client",
-        client_secret="test_secret",
-        runame="test_runame",
-        refresh_token="test_refresh",
-        site_id="0",
-    )
+    client = _api_client(session)
     client.async_get_access_token = AsyncMock(side_effect=_mock_get_token)
 
     root = await client.async_call_trading_api("GetMyeBaySelling", "<xml/>")
@@ -1104,15 +1001,7 @@ async def test_trading_401_refresh_fails_bounded_error() -> None:
             raise EbayAuthError("OAuth refresh failed")
         return "expired_token"
 
-    client = EbayApiClient(
-        session,
-        environment="production",
-        client_id="test_client",
-        client_secret="test_secret",
-        runame="test_runame",
-        refresh_token="test_refresh",
-        site_id="0",
-    )
+    client = _api_client(session)
     client.async_get_access_token = AsyncMock(side_effect=_mock_get_token)
 
     with pytest.raises(EbayAuthError, match="OAuth refresh failed"):
@@ -1127,15 +1016,7 @@ async def test_trading_403_fails_immediately_no_refresh_no_retry() -> None:
     resp_403 = _FakeResponse(status=403, text="Forbidden")
     session.post = Mock(return_value=_FakeContext(resp_403))
 
-    client = EbayApiClient(
-        session,
-        environment="production",
-        client_id="test_client",
-        client_secret="test_secret",
-        runame="test_runame",
-        refresh_token="test_refresh",
-        site_id="0",
-    )
+    client = _api_client(session)
     client.async_get_access_token = AsyncMock(return_value="valid_token")
 
     with pytest.raises(EbayApiError) as exc_info:
@@ -1154,15 +1035,7 @@ async def test_trading_400_and_404_fail_immediately() -> None:
     resp_400 = _FakeResponse(status=400, text="Bad Request")
     session.post = Mock(return_value=_FakeContext(resp_400))
 
-    client = EbayApiClient(
-        session,
-        environment="production",
-        client_id="test_client",
-        client_secret="test_secret",
-        runame="test_runame",
-        refresh_token="test_refresh",
-        site_id="0",
-    )
+    client = _api_client(session)
     client.async_get_access_token = AsyncMock(return_value="valid_token")
 
     with pytest.raises(EbayApiError) as exc_400:
@@ -1185,15 +1058,7 @@ async def test_rest_403_fails_immediately_no_refresh_no_retry() -> None:
     resp_403 = _FakeResponse(status=403, json_payload={"error": "forbidden"})
     session.get = Mock(return_value=_FakeContext(resp_403))
 
-    client = EbayApiClient(
-        session,
-        environment="production",
-        client_id="test_client",
-        client_secret="test_secret",
-        runame="test_runame",
-        refresh_token="test_refresh",
-        site_id="0",
-    )
+    client = _api_client(session)
     client.async_get_access_token = AsyncMock(return_value="valid_token")
 
     with pytest.raises(EbayPartialFailure) as exc_info:
@@ -1230,16 +1095,7 @@ async def test_rest_scenario_500_401_200_capped_at_three_attempts() -> None:
         return tokens.pop(0) if len(tokens) > 1 else tokens[0]
 
     policy = BoundedRetryPolicy(base_delay=0.01, sleep_func=AsyncMock())
-    client = EbayApiClient(
-        session,
-        environment="production",
-        client_id="test_client",
-        client_secret="test_secret",
-        runame="test_runame",
-        refresh_token="test_refresh",
-        site_id="0",
-        retry_policy=policy,
-    )
+    client = _api_client(session, retry_policy=policy)
     client.async_get_access_token = AsyncMock(side_effect=_mock_get_token)
 
     data = await client._async_rest_get(
@@ -1267,16 +1123,7 @@ async def test_rest_scenario_500_503_401_no_fourth_attempt() -> None:
     )
 
     policy = BoundedRetryPolicy(base_delay=0.01, sleep_func=AsyncMock())
-    client = EbayApiClient(
-        session,
-        environment="production",
-        client_id="test_client",
-        client_secret="test_secret",
-        runame="test_runame",
-        refresh_token="test_refresh",
-        site_id="0",
-        retry_policy=policy,
-    )
+    client = _api_client(session, retry_policy=policy)
     client.async_get_access_token = AsyncMock(return_value="valid_token")
 
     with pytest.raises(EbayAuthError):
@@ -1297,16 +1144,7 @@ async def test_rest_scenario_budget_expires_before_backoff_no_phantom_retry() ->
 
     # Total timeout 0.1s, base delay 1.0s -> backoff will exceed deadline
     policy = BoundedRetryPolicy(base_delay=1.0, total_timeout=0.1)
-    client = EbayApiClient(
-        session,
-        environment="production",
-        client_id="test_client",
-        client_secret="test_secret",
-        runame="test_runame",
-        refresh_token="test_refresh",
-        site_id="0",
-        retry_policy=policy,
-    )
+    client = _api_client(session, retry_policy=policy)
     client.async_get_access_token = AsyncMock(return_value="valid_token")
 
     with pytest.raises(EbayPartialFailure) as exc_info:
@@ -1331,16 +1169,7 @@ async def test_rest_scenario_cancellation_during_backoff() -> None:
         raise asyncio.CancelledError()
 
     policy = BoundedRetryPolicy(base_delay=0.5, sleep_func=_cancel_sleep)
-    client = EbayApiClient(
-        session,
-        environment="production",
-        client_id="test_client",
-        client_secret="test_secret",
-        runame="test_runame",
-        refresh_token="test_refresh",
-        site_id="0",
-        retry_policy=policy,
-    )
+    client = _api_client(session, retry_policy=policy)
     client.async_get_access_token = AsyncMock(return_value="valid_token")
 
     with pytest.raises(asyncio.CancelledError):
@@ -1357,16 +1186,7 @@ async def test_rest_scenario_budget_exhausted_during_request() -> None:
     """Request timeout when budget is zero raises 504 bounded failure."""
     session = Mock()
     policy = BoundedRetryPolicy(total_timeout=-1.0)
-    client = EbayApiClient(
-        session,
-        environment="production",
-        client_id="test_client",
-        client_secret="test_secret",
-        runame="test_runame",
-        refresh_token="test_refresh",
-        site_id="0",
-        retry_policy=policy,
-    )
+    client = _api_client(session, retry_policy=policy)
 
     with pytest.raises(EbayPartialFailure) as exc_info:
         await client._async_rest_get(
@@ -1397,15 +1217,7 @@ async def test_multiple_concurrent_requests_share_token_refresh() -> None:
 
     refresh_count = 0
 
-    client = EbayApiClient(
-        session,
-        environment="production",
-        client_id="test_client",
-        client_secret="test_secret",
-        runame="test_runame",
-        refresh_token="test_refresh",
-        site_id="0",
-    )
+    client = _api_client(session)
 
     async def _mock_refresh(failed_token: str | None = None) -> str:
         nonlocal refresh_count
