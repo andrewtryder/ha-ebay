@@ -126,44 +126,6 @@ def build_get_my_ebay_selling_list_xml(
 """
 
 
-def build_get_my_ebay_selling_classification_xml(
-    entries_per_page: int = 100,
-    page: int = 1,
-    *,
-    duration_in_days: int = SOLD_UNSOLD_DURATION_DAYS,
-) -> str:
-    """Build a combined sold/unsold lookup request (single page of each list)."""
-    return f"""<?xml version="1.0" encoding="utf-8"?>
-<GetMyeBaySellingRequest xmlns="{EBAY_XML_NS}">
-  <DetailLevel>ReturnAll</DetailLevel>
-  <ActiveList><Include>false</Include></ActiveList>
-  <ScheduledList><Include>false</Include></ScheduledList>
-  <SoldList>
-    <Include>true</Include>
-    <DurationInDays>{duration_in_days}</DurationInDays>
-    <Pagination><EntriesPerPage>{entries_per_page}</EntriesPerPage><PageNumber>{page}</PageNumber></Pagination>
-  </SoldList>
-  <UnsoldList>
-    <Include>true</Include>
-    <DurationInDays>{duration_in_days}</DurationInDays>
-    <Pagination><EntriesPerPage>{entries_per_page}</EntriesPerPage><PageNumber>{page}</PageNumber></Pagination>
-  </UnsoldList>
-</GetMyeBaySellingRequest>
-"""
-
-
-def parse_sold_unsold_classification(root: ET.Element) -> dict[str, str]:
-    """Parse sold/unsold ItemIDs from a GetMyeBaySelling response.
-
-    Unsold is applied first, then sold, so SoldList wins if an ItemID appears in both.
-    """
-    classified: dict[str, str] = {}
-    for container_name, status in (("UnsoldList", "unsold"), ("SoldList", "sold")):
-        for item_id in parse_selling_list_item_ids(root, container_name):
-            classified[item_id] = status
-    return classified
-
-
 def parse_selling_list_item_ids(root: ET.Element, list_name: str) -> list[str]:
     """Return deduplicated ItemIDs from one SoldList or UnsoldList container."""
     container = root.find(f"e:{list_name}", namespaces=NS)

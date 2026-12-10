@@ -32,7 +32,6 @@ from custom_components.ebay.parsers.trading_builders import (
     build_get_best_offers_xml,
     build_get_my_ebay_selling_list_xml,
     parse_selling_list_item_ids,
-    parse_sold_unsold_classification,
 )
 from custom_components.ebay.parsers.trading_items import (
     active_offers_by_item_id,
@@ -48,6 +47,27 @@ from custom_components.ebay.parsers.xml import MAX_PAGES, parse_ebay_duration
 
 def _root(xml: str) -> ET.Element:
     return ET.fromstring(xml)
+
+
+def _classify_selling_response(root: ET.Element) -> dict[str, str]:
+    """Exercise the paginated Trading classification using the supplied response."""
+    client = EbayApiClient(
+        _TokenSession(),
+        environment="production",
+        client_id="client",
+        client_secret="secret",
+        runame="runame",
+        refresh_token=None,
+        site_id="0",
+    )
+
+    async def call_trading_api(call_name: str, xml_body: str) -> ET.Element:
+        assert call_name == SELLING_CALL_NAME
+        return root
+
+    client.async_call_trading_api = call_trading_api
+    classified, _, _, _ = asyncio.run(client.async_fetch_sold_unsold_classification())
+    return classified
 
 
 class _TokenResponse:
@@ -851,7 +871,7 @@ def test_parse_sold_unsold_classification_prefers_sold() -> None:
         </GetMyeBaySellingResponse>
         """
     )
-    classified = parse_sold_unsold_classification(root)
+    classified = _classify_selling_response(root)
     assert classified == {
         "both": "sold",
         "sold-only": "sold",
@@ -1059,7 +1079,7 @@ def test_parse_sold_list_order_transaction_array_and_precedence() -> None:
         "sold-order-2",
         "overlap-id",
     ]
-    assert parse_sold_unsold_classification(root) == {
+    assert _classify_selling_response(root) == {
         "overlap-id": "sold",
         "unsold-1": "unsold",
         "sold-tx-1": "sold",
