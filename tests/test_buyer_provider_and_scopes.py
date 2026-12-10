@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta, UTC
+from datetime import datetime, UTC
+from functools import partial
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -12,6 +13,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 from homeassistant.setup import async_setup_component
 import pytest
+from item_helpers import sample_item
 from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.ebay.account_identity import (
@@ -128,34 +130,7 @@ def _client(*, buyer_provider: Any = None) -> EbayApiClient:
     return client
 
 
-def _sample_item(kind: str, item_id: str, **overrides: Any) -> dict[str, Any]:
-    end_time = datetime.now(UTC) + timedelta(hours=3)
-    base: dict[str, Any] = {
-        "kind": kind,
-        "item_id": item_id,
-        "title": f"Item {item_id}",
-        "listing_type": "FixedPriceItem",
-        "end_time": end_time,
-        "seconds_left": 10800,
-        "time_left": "3h 0m",
-        "current_price": 30.0,
-        "currency": "USD",
-        "bid_count": 0,
-        "watchers": None,
-        "views": None,
-        "analytics_views_30d": None,
-        "offers": None,
-        "questions": None,
-        "quantity": 1,
-        "quantity_available": 1,
-        "quantity_sold": 0,
-        "max_bid": None,
-        "winning": None,
-        "url": f"https://www.ebay.com/itm/{item_id}",
-        "image": None,
-    }
-    base.update(overrides)
-    return base
+_sample_item = partial(sample_item, hours=3, price=30.0)
 
 
 def test_buyer_scopes_optional_and_off_by_default() -> None:

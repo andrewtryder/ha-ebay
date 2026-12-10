@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta, UTC
+from datetime import datetime, UTC
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
+from item_helpers import sample_item as _sample_item
 
 from custom_components.ebay.api import EbayApiClient
 from custom_components.ebay.clients.errors import (
@@ -60,36 +61,6 @@ def _client(*, site_id: str = "0", environment: str = "production") -> EbayApiCl
     client.async_get_access_token = AsyncMock(return_value="access-token")
     client.async_refresh_access_token = AsyncMock(return_value="fresh-token")
     return client
-
-
-def _sample_item(kind: str, item_id: str, **overrides: Any) -> dict[str, Any]:
-    end_time = datetime.now(UTC) + timedelta(hours=4)
-    base: dict[str, Any] = {
-        "kind": kind,
-        "item_id": item_id,
-        "title": f"Item {item_id}",
-        "listing_type": "FixedPriceItem",
-        "end_time": end_time,
-        "seconds_left": 14400,
-        "time_left": "4h 0m",
-        "current_price": 25.0,
-        "currency": "USD",
-        "bid_count": 0,
-        "watchers": None,
-        "views": None,
-        "analytics_views_30d": None,
-        "offers": None,
-        "questions": None,
-        "quantity": 1,
-        "quantity_available": 1,
-        "quantity_sold": 0,
-        "max_bid": None,
-        "winning": None,
-        "url": f"https://www.ebay.com/itm/{item_id}",
-        "image": None,
-    }
-    base.update(overrides)
-    return base
 
 
 def test_modern_only_mode_makes_zero_trading_xml_calls() -> None:
