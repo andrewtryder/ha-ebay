@@ -1553,10 +1553,44 @@ async def test_reauth_fails_closed_candidate_userid_only_untouched(
 
 
 @pytest.mark.asyncio
-async def test_reauth_failure_injection_account_mismatch_untouched(
+@pytest.mark.parametrize(
+    ("entry_id", "candidate", "token", "reason"),
+    [
+        pytest.param(
+            "entry-mismatch",
+            AccountIdentity(
+                account_id="eias_account_B",
+                username="seller_B",
+                identifier_type=AccountIdentifierType.EIASTOKEN,
+                binding_state=AccountBindingState.VERIFIED,
+            ),
+            ("mismatch_acc", "mismatch_ref"),
+            "account_mismatch",
+            id="account-mismatch",
+        ),
+        pytest.param(
+            "entry-net-fail",
+            AccountIdentity(
+                account_id=None,
+                username=None,
+                identifier_type=AccountIdentifierType.UNKNOWN,
+                binding_state=AccountBindingState.FAILED,
+                failure_reason=IdentityFailureReason.NETWORK_ERROR,
+            ),
+            ("new_acc", "new_ref"),
+            "cannot_connect",
+            id="network-failure",
+        ),
+    ],
+)
+async def test_reauth_failure_leaves_verified_entry_untouched(
     monkeypatch: pytest.MonkeyPatch,
+    entry_id: str,
+    candidate: AccountIdentity,
+    token: tuple[str, str],
+    reason: str,
 ) -> None:
-    """When reauth detects account mismatch, aborts account_mismatch and leaves entry untouched."""
+    """Account mismatch and network failure leave the existing entry unchanged."""
     verified_identity = AccountIdentity(
         account_id="eias_account_A",
         username="seller_A",
@@ -1564,7 +1598,7 @@ async def test_reauth_failure_injection_account_mismatch_untouched(
         binding_state=AccountBindingState.VERIFIED,
     )
     entry = Mock()
-    entry.entry_id = "entry-mismatch"
+    entry.entry_id = entry_id
     entry.unique_id = "production:eias_account_A"
     entry.title = "eBay (seller_A)"
     orig_data = {
@@ -1586,81 +1620,13 @@ async def test_reauth_failure_injection_account_mismatch_untouched(
         "entry_id": entry.entry_id,
     }
     flow._data = _flow_data()
-
-    # User mistakenly authorized Account B
-    mismatched_identity = AccountIdentity(
-        account_id="eias_account_B",
-        username="seller_B",
-        identifier_type=AccountIdentifierType.EIASTOKEN,
-        binding_state=AccountBindingState.VERIFIED,
-    )
     monkeypatch.setattr(flow, "_get_reauth_entry", lambda: entry)
-    _mock_identity_verification(monkeypatch, mismatched_identity)
+    _mock_identity_verification(monkeypatch, candidate)
 
-    res = await flow.async_oauth_create_entry(
-        _oauth_result("mismatch_acc", "mismatch_ref")
-    )
+    res = await flow.async_oauth_create_entry(_oauth_result(*token))
 
     assert res["type"] == "abort"
-    assert res["reason"] == "account_mismatch"
-    # Entry remains completely untouched
-    assert entry.data == orig_data
-    assert entry.title == "eBay (seller_A)"
-    assert entry.options == orig_options
-    assert entry.data["token"]["refresh_token"] == "orig_ref"
-
-
-@pytest.mark.asyncio
-async def test_reauth_failure_injection_network_failure_untouched(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """When reauth fails identity verification due to network failure, aborts cannot_connect and leaves entry untouched."""
-    verified_identity = AccountIdentity(
-        account_id="eias_account_A",
-        username="seller_A",
-        identifier_type=AccountIdentifierType.EIASTOKEN,
-        binding_state=AccountBindingState.VERIFIED,
-    )
-    entry = Mock()
-    entry.entry_id = "entry-net-fail"
-    entry.unique_id = "production:eias_account_A"
-    entry.title = "eBay (seller_A)"
-    orig_data = {
-        CONF_ENVIRONMENT: "production",
-        CONF_CLIENT_ID: "client-id",
-        CONF_ACCOUNT_IDENTITY: verified_identity.to_config_entry_dict(),
-        CONF_ACCOUNT_USERNAME: "seller_A",
-        CONF_ACCOUNT_ID: "eias_account_A",
-        "token": {"access_token": "orig_acc", "refresh_token": "orig_ref"},
-    }
-    entry.data = dict(orig_data)
-    orig_options = {"feedbacks": True}
-    entry.options = dict(orig_options)
-
-    flow = EbayConfigFlow()
-    flow.hass = Mock()
-    flow.context = {
-        "source": config_entries.SOURCE_REAUTH,
-        "entry_id": entry.entry_id,
-    }
-    flow._data = _flow_data()
-
-    # Network failure during identity verification
-    failed_identity = AccountIdentity(
-        account_id=None,
-        username=None,
-        identifier_type=AccountIdentifierType.UNKNOWN,
-        binding_state=AccountBindingState.FAILED,
-        failure_reason=IdentityFailureReason.NETWORK_ERROR,
-    )
-    monkeypatch.setattr(flow, "_get_reauth_entry", lambda: entry)
-    _mock_identity_verification(monkeypatch, failed_identity)
-
-    res = await flow.async_oauth_create_entry(_oauth_result("new_acc", "new_ref"))
-
-    assert res["type"] == "abort"
-    assert res["reason"] == "cannot_connect"
-    # Entry remains completely untouched
+    assert res["reason"] == reason
     assert entry.data == orig_data
     assert entry.title == "eBay (seller_A)"
     assert entry.options == orig_options
