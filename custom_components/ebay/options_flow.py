@@ -115,6 +115,13 @@ class EbayOptionsFlow(config_entries.OptionsFlow):
             return self._explicit_config_entry
         return self.config_entry
 
+    def _effective_granted_scopes(self) -> str | None:
+        """Resolve the entry's current grant, including any newer token scopes."""
+        return resolve_effective_granted_scopes(
+            self._config_entry.data.get(CONF_OAUTH_SCOPES),
+            self._config_entry.data.get("token"),
+        )
+
     def _ensure_draft(self) -> dict[str, Any]:
         """Return the in-memory options draft, seeding it on first use."""
         if self._draft is None:
@@ -129,10 +136,7 @@ class EbayOptionsFlow(config_entries.OptionsFlow):
                 )
             except ValueError:
                 merged[CONF_PINNED_ITEM_PRICE_TARGETS] = []
-            granted = resolve_effective_granted_scopes(
-                self._config_entry.data.get(CONF_OAUTH_SCOPES),
-                self._config_entry.data.get("token"),
-            )
+            granted = self._effective_granted_scopes()
             if (
                 CONF_AUTH_MODE not in merged
                 or merged.get(CONF_AUTH_MODE) not in AUTH_MODES
@@ -156,10 +160,7 @@ class EbayOptionsFlow(config_entries.OptionsFlow):
     def _missing_scope_note(self, *feature_keys: str) -> str:
         """Return a reauth hint when draft-enabled features lack granted scopes."""
         draft = self._ensure_draft()
-        granted = resolve_effective_granted_scopes(
-            self._config_entry.data.get(CONF_OAUTH_SCOPES),
-            self._config_entry.data.get("token"),
-        )
+        granted = self._effective_granted_scopes()
         missing = missing_scopes_for_options(
             granted, draft, auth_mode=draft.get(CONF_AUTH_MODE)
         )
@@ -204,10 +205,7 @@ class EbayOptionsFlow(config_entries.OptionsFlow):
 
     def _auth_status_placeholders(self, draft: dict[str, Any]) -> dict[str, str]:
         """Return non-secret authorization mode, scope, and denial placeholders."""
-        granted_raw = resolve_effective_granted_scopes(
-            self._config_entry.data.get(CONF_OAUTH_SCOPES),
-            self._config_entry.data.get("token"),
-        )
+        granted_raw = self._effective_granted_scopes()
         current_mode_key = infer_auth_mode(granted_raw, self._config_entry.options)
         current_mode = _AUTH_MODE_LABELS.get(current_mode_key, current_mode_key)
 
@@ -323,10 +321,7 @@ class EbayOptionsFlow(config_entries.OptionsFlow):
     ) -> config_entries.ConfigFlowResult:
         """Guided API authorization mode and modern capability upgrade step."""
         draft = self._ensure_draft()
-        granted = resolve_effective_granted_scopes(
-            self._config_entry.data.get(CONF_OAUTH_SCOPES),
-            self._config_entry.data.get("token"),
-        )
+        granted = self._effective_granted_scopes()
         errors: dict[str, str] = {}
         if user_input is not None:
             draft, errors, result = await self._stage_authorization_options(
@@ -346,10 +341,7 @@ class EbayOptionsFlow(config_entries.OptionsFlow):
     ) -> config_entries.ConfigFlowResult:
         """Edit general polling and modern API options."""
         draft = self._ensure_draft()
-        granted = resolve_effective_granted_scopes(
-            self._config_entry.data.get(CONF_OAUTH_SCOPES),
-            self._config_entry.data.get("token"),
-        )
+        granted = self._effective_granted_scopes()
         errors: dict[str, str] = {}
         if user_input is not None:
             draft, errors, result = await self._stage_authorization_options(
@@ -459,10 +451,7 @@ class EbayOptionsFlow(config_entries.OptionsFlow):
                 bool(candidate.get(CONF_BUYING_ENABLED))
                 and draft.get(CONF_AUTH_MODE) == AUTH_MODE_MODERN_ONLY
             ):
-                granted = resolve_effective_granted_scopes(
-                    self._config_entry.data.get(CONF_OAUTH_SCOPES),
-                    self._config_entry.data.get("token"),
-                )
+                granted = self._effective_granted_scopes()
                 selected_caps = normalize_modern_capabilities(
                     draft.get(CONF_MODERN_CAPABILITIES)
                 )
@@ -709,10 +698,7 @@ class EbayOptionsFlow(config_entries.OptionsFlow):
         if not draft.get(CONF_SELLING_ENABLED):
             draft[CONF_ANALYTICS_ENABLED] = False
 
-        granted = resolve_effective_granted_scopes(
-            self._config_entry.data.get(CONF_OAUTH_SCOPES),
-            self._config_entry.data.get("token"),
-        )
+        granted = self._effective_granted_scopes()
         if missing_scopes_for_options(
             granted, draft, auth_mode=draft.get(CONF_AUTH_MODE)
         ):
