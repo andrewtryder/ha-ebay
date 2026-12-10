@@ -523,6 +523,18 @@ def merge_verified_reauth_identity(
     )
 
 
+def _failed_identity(
+    environment: str, client_id: str, reason: IdentityFailureReason
+) -> AccountIdentity:
+    """Construct a failed, unbound identity without retaining response data."""
+    return AccountIdentity(
+        environment=environment,
+        client_id=client_id,
+        binding_state=AccountBindingState.FAILED,
+        failure_reason=reason,
+    )
+
+
 def _modern_identity_from_user(
     user: dict[str, Any],
     *,
@@ -533,18 +545,12 @@ def _modern_identity_from_user(
     """Validate the durable modern ID and normalize optional username."""
     raw_user_id = user.get("userId")
     if not isinstance(raw_user_id, str) or not raw_user_id.strip():
-        return AccountIdentity(
-            environment=environment,
-            client_id=client_id,
-            binding_state=AccountBindingState.FAILED,
-            failure_reason=IdentityFailureReason.MISSING_IDENTIFIER,
+        return _failed_identity(
+            environment, client_id, IdentityFailureReason.MISSING_IDENTIFIER
         )
     if not _is_valid_durable_id(raw_user_id):
-        return AccountIdentity(
-            environment=environment,
-            client_id=client_id,
-            binding_state=AccountBindingState.FAILED,
-            failure_reason=IdentityFailureReason.MALFORMED_RESPONSE,
+        return _failed_identity(
+            environment, client_id, IdentityFailureReason.MALFORMED_RESPONSE
         )
     modern_user_id = raw_user_id.strip()
     raw_username = user.get("username")
@@ -582,11 +588,8 @@ async def async_verify_modern_account_identity(
     retaining any PII fields (email, phone, address, legal name).
     """
     if not access_token or not access_token.strip():
-        return AccountIdentity(
-            environment=environment,
-            client_id=client_id,
-            binding_state=AccountBindingState.FAILED,
-            failure_reason=IdentityFailureReason.AUTH_FAILED,
+        return _failed_identity(
+            environment, client_id, IdentityFailureReason.AUTH_FAILED
         )
 
     endpoints = endpoints_for(environment)
@@ -606,41 +609,24 @@ async def async_verify_modern_account_identity(
             allow_redirects=False,
         ) as resp:
             if resp.status in (401, 403):
-                return AccountIdentity(
-                    environment=environment,
-                    client_id=client_id,
-                    binding_state=AccountBindingState.FAILED,
-                    failure_reason=IdentityFailureReason.AUTH_FAILED,
+                return _failed_identity(
+                    environment, client_id, IdentityFailureReason.AUTH_FAILED
                 )
             if resp.status != 200:
-                return AccountIdentity(
-                    environment=environment,
-                    client_id=client_id,
-                    binding_state=AccountBindingState.FAILED,
-                    failure_reason=IdentityFailureReason.NETWORK_ERROR,
+                return _failed_identity(
+                    environment, client_id, IdentityFailureReason.NETWORK_ERROR
                 )
             payload = await resp.json(content_type=None)
     except TimeoutError:
-        return AccountIdentity(
-            environment=environment,
-            client_id=client_id,
-            binding_state=AccountBindingState.FAILED,
-            failure_reason=IdentityFailureReason.TIMEOUT,
-        )
+        return _failed_identity(environment, client_id, IdentityFailureReason.TIMEOUT)
     except aiohttp.ClientError, json.JSONDecodeError, UnicodeDecodeError:
-        return AccountIdentity(
-            environment=environment,
-            client_id=client_id,
-            binding_state=AccountBindingState.FAILED,
-            failure_reason=IdentityFailureReason.MALFORMED_RESPONSE,
+        return _failed_identity(
+            environment, client_id, IdentityFailureReason.MALFORMED_RESPONSE
         )
 
     if not isinstance(payload, dict):
-        return AccountIdentity(
-            environment=environment,
-            client_id=client_id,
-            binding_state=AccountBindingState.FAILED,
-            failure_reason=IdentityFailureReason.MALFORMED_RESPONSE,
+        return _failed_identity(
+            environment, client_id, IdentityFailureReason.MALFORMED_RESPONSE
         )
 
     return _modern_identity_from_user(
@@ -662,11 +648,8 @@ async def async_verify_graphql_account_identity(
 ) -> AccountIdentity:
     """Verify authenticated eBay account identity via GraphQL ``user`` query."""
     if not access_token or not access_token.strip():
-        return AccountIdentity(
-            environment=environment,
-            client_id=client_id,
-            binding_state=AccountBindingState.FAILED,
-            failure_reason=IdentityFailureReason.AUTH_FAILED,
+        return _failed_identity(
+            environment, client_id, IdentityFailureReason.AUTH_FAILED
         )
     marketplace = marketplace_id_for_site(str(site_id)) or "EBAY_US"
     endpoints = endpoints_for(environment)
@@ -689,41 +672,24 @@ async def async_verify_graphql_account_identity(
             allow_redirects=False,
         ) as resp:
             if resp.status in (401, 403):
-                return AccountIdentity(
-                    environment=environment,
-                    client_id=client_id,
-                    binding_state=AccountBindingState.FAILED,
-                    failure_reason=IdentityFailureReason.AUTH_FAILED,
+                return _failed_identity(
+                    environment, client_id, IdentityFailureReason.AUTH_FAILED
                 )
             if resp.status != 200:
-                return AccountIdentity(
-                    environment=environment,
-                    client_id=client_id,
-                    binding_state=AccountBindingState.FAILED,
-                    failure_reason=IdentityFailureReason.NETWORK_ERROR,
+                return _failed_identity(
+                    environment, client_id, IdentityFailureReason.NETWORK_ERROR
                 )
             payload = await resp.json(content_type=None)
     except TimeoutError:
-        return AccountIdentity(
-            environment=environment,
-            client_id=client_id,
-            binding_state=AccountBindingState.FAILED,
-            failure_reason=IdentityFailureReason.TIMEOUT,
-        )
+        return _failed_identity(environment, client_id, IdentityFailureReason.TIMEOUT)
     except aiohttp.ClientError, json.JSONDecodeError, UnicodeDecodeError:
-        return AccountIdentity(
-            environment=environment,
-            client_id=client_id,
-            binding_state=AccountBindingState.FAILED,
-            failure_reason=IdentityFailureReason.MALFORMED_RESPONSE,
+        return _failed_identity(
+            environment, client_id, IdentityFailureReason.MALFORMED_RESPONSE
         )
 
     if not isinstance(payload, dict):
-        return AccountIdentity(
-            environment=environment,
-            client_id=client_id,
-            binding_state=AccountBindingState.FAILED,
-            failure_reason=IdentityFailureReason.MALFORMED_RESPONSE,
+        return _failed_identity(
+            environment, client_id, IdentityFailureReason.MALFORMED_RESPONSE
         )
     errors = payload.get("errors")
     if errors:
@@ -758,24 +724,18 @@ async def async_verify_graphql_account_identity(
                     if isinstance(val, str) and val.strip().upper() in auth_codes:
                         is_auth_err = True
                         break
-        return AccountIdentity(
-            environment=environment,
-            client_id=client_id,
-            binding_state=AccountBindingState.FAILED,
-            failure_reason=(
-                IdentityFailureReason.AUTH_FAILED
-                if is_auth_err
-                else IdentityFailureReason.MALFORMED_RESPONSE
-            ),
+        return _failed_identity(
+            environment,
+            client_id,
+            IdentityFailureReason.AUTH_FAILED
+            if is_auth_err
+            else IdentityFailureReason.MALFORMED_RESPONSE,
         )
     data = payload.get("data")
     user = data.get("user") if isinstance(data, dict) else None
     if not isinstance(user, dict):
-        return AccountIdentity(
-            environment=environment,
-            client_id=client_id,
-            binding_state=AccountBindingState.FAILED,
-            failure_reason=IdentityFailureReason.MISSING_IDENTIFIER,
+        return _failed_identity(
+            environment, client_id, IdentityFailureReason.MISSING_IDENTIFIER
         )
     return _modern_identity_from_user(
         user,
@@ -818,11 +778,8 @@ async def async_verify_authenticated_account(
                 else parse_scope_set(granted_scopes)
             )
             if SCOPE_IDENTITY_READONLY not in scope_set:
-                return AccountIdentity(
-                    environment=environment,
-                    client_id=client_id,
-                    binding_state=AccountBindingState.FAILED,
-                    failure_reason=IdentityFailureReason.AUTH_FAILED,
+                return _failed_identity(
+                    environment, client_id, IdentityFailureReason.AUTH_FAILED
                 )
         modern_identity = await async_verify_modern_account_identity(
             session,
@@ -865,11 +822,8 @@ async def async_verify_authenticated_account(
     has_legacy_core = CORE_SCOPE in scope_set
 
     if not has_identity_scope and not has_legacy_core:
-        return AccountIdentity(
-            environment=environment,
-            client_id=client_id,
-            binding_state=AccountBindingState.FAILED,
-            failure_reason=IdentityFailureReason.AUTH_FAILED,
+        return _failed_identity(
+            environment, client_id, IdentityFailureReason.AUTH_FAILED
         )
 
     if not has_identity_scope:
@@ -950,11 +904,8 @@ async def _async_verify_trading_get_user(
 ) -> AccountIdentity:
     """Verify authenticated eBay account identity via an explicit, read-only GetUser call."""
     if not access_token or not access_token.strip():
-        return AccountIdentity(
-            environment=environment,
-            client_id=client_id,
-            binding_state=AccountBindingState.FAILED,
-            failure_reason=IdentityFailureReason.AUTH_FAILED,
+        return _failed_identity(
+            environment, client_id, IdentityFailureReason.AUTH_FAILED
         )
 
     endpoints = endpoints_for(environment)
@@ -976,76 +927,50 @@ async def _async_verify_trading_get_user(
             allow_redirects=False,
         ) as resp:
             if resp.status in (401, 403):
-                return AccountIdentity(
-                    environment=environment,
-                    client_id=client_id,
-                    binding_state=AccountBindingState.FAILED,
-                    failure_reason=IdentityFailureReason.AUTH_FAILED,
+                return _failed_identity(
+                    environment, client_id, IdentityFailureReason.AUTH_FAILED
                 )
             if resp.status != 200:
-                return AccountIdentity(
-                    environment=environment,
-                    client_id=client_id,
-                    binding_state=AccountBindingState.FAILED,
-                    failure_reason=IdentityFailureReason.NETWORK_ERROR,
+                return _failed_identity(
+                    environment, client_id, IdentityFailureReason.NETWORK_ERROR
                 )
             content = await resp.read()
     except TimeoutError:
         _LOGGER.warning("Account identity verification timed out")
-        return AccountIdentity(
-            environment=environment,
-            client_id=client_id,
-            binding_state=AccountBindingState.FAILED,
-            failure_reason=IdentityFailureReason.TIMEOUT,
-        )
+        return _failed_identity(environment, client_id, IdentityFailureReason.TIMEOUT)
     except aiohttp.ClientError as err:
         _LOGGER.warning(
             "Account identity verification network error: %s", type(err).__name__
         )
-        return AccountIdentity(
-            environment=environment,
-            client_id=client_id,
-            binding_state=AccountBindingState.FAILED,
-            failure_reason=IdentityFailureReason.NETWORK_ERROR,
+        return _failed_identity(
+            environment, client_id, IdentityFailureReason.NETWORK_ERROR
         )
 
     # Parse and validate response structure fail-closed
     try:
         root = ET.fromstring(content)
     except ET.ParseError:
-        return AccountIdentity(
-            environment=environment,
-            client_id=client_id,
-            binding_state=AccountBindingState.FAILED,
-            failure_reason=IdentityFailureReason.MALFORMED_RESPONSE,
+        return _failed_identity(
+            environment, client_id, IdentityFailureReason.MALFORMED_RESPONSE
         )
 
     # Qualified root check
     expected_root = f"{{{EBAY_XML_NS}}}GetUserResponse"
     if root.tag != expected_root:
-        return AccountIdentity(
-            environment=environment,
-            client_id=client_id,
-            binding_state=AccountBindingState.FAILED,
-            failure_reason=IdentityFailureReason.MALFORMED_RESPONSE,
+        return _failed_identity(
+            environment, client_id, IdentityFailureReason.MALFORMED_RESPONSE
         )
 
     # Ack status check in expected namespace
     ack_elem = root.find(f"{{{EBAY_XML_NS}}}Ack")
     if ack_elem is None or not ack_elem.text:
-        return AccountIdentity(
-            environment=environment,
-            client_id=client_id,
-            binding_state=AccountBindingState.FAILED,
-            failure_reason=IdentityFailureReason.MALFORMED_RESPONSE,
+        return _failed_identity(
+            environment, client_id, IdentityFailureReason.MALFORMED_RESPONSE
         )
     ack = ack_elem.text.strip()
     if ack not in ("Success", "Warning"):
-        return AccountIdentity(
-            environment=environment,
-            client_id=client_id,
-            binding_state=AccountBindingState.FAILED,
-            failure_reason=IdentityFailureReason.MALFORMED_RESPONSE,
+        return _failed_identity(
+            environment, client_id, IdentityFailureReason.MALFORMED_RESPONSE
         )
 
     # Fatal errors check even alongside Ack=Success/Warning
@@ -1062,11 +987,8 @@ async def _async_verify_trading_get_user(
             else ""
         )
         if severity == "error":
-            return AccountIdentity(
-                environment=environment,
-                client_id=client_id,
-                binding_state=AccountBindingState.FAILED,
-                failure_reason=IdentityFailureReason.AUTH_FAILED,
+            return _failed_identity(
+                environment, client_id, IdentityFailureReason.AUTH_FAILED
             )
 
     # Locate direct User element (namespaced or local)
@@ -1074,11 +996,10 @@ async def _async_verify_trading_get_user(
     if not direct_users:
         direct_users = root.findall("User")
     if len(direct_users) != 1:
-        return AccountIdentity(
-            environment=environment,
-            client_id=client_id,
-            binding_state=AccountBindingState.FAILED,
-            failure_reason=IdentityFailureReason.MISSING_IDENTIFIER
+        return _failed_identity(
+            environment,
+            client_id,
+            IdentityFailureReason.MISSING_IDENTIFIER
             if len(direct_users) == 0
             else IdentityFailureReason.MALFORMED_RESPONSE,
         )
@@ -1089,11 +1010,8 @@ async def _async_verify_trading_get_user(
     # wrongly count legitimate GetUser children such as <NewUser>.
     all_users = [e for e in root.iter() if e.tag in (f"{{{EBAY_XML_NS}}}User", "User")]
     if len(all_users) != 1:
-        return AccountIdentity(
-            environment=environment,
-            client_id=client_id,
-            binding_state=AccountBindingState.FAILED,
-            failure_reason=IdentityFailureReason.MALFORMED_RESPONSE,
+        return _failed_identity(
+            environment, client_id, IdentityFailureReason.MALFORMED_RESPONSE
         )
 
     # UserID is required and must be non-empty direct child in expected namespace
@@ -1101,11 +1019,8 @@ async def _async_verify_trading_get_user(
     if userid_elem is None:
         userid_elem = user_elem.find("UserID")
     if userid_elem is None or not userid_elem.text or not userid_elem.text.strip():
-        return AccountIdentity(
-            environment=environment,
-            client_id=client_id,
-            binding_state=AccountBindingState.FAILED,
-            failure_reason=IdentityFailureReason.MISSING_IDENTIFIER,
+        return _failed_identity(
+            environment, client_id, IdentityFailureReason.MISSING_IDENTIFIER
         )
     username = userid_elem.text.strip()
 
@@ -1117,11 +1032,8 @@ async def _async_verify_trading_get_user(
         eias_elem.text.strip() if eias_elem is not None and eias_elem.text else ""
     )
     if eias_elem is not None and eias_elem.text and not _is_valid_durable_id(raw_eias):
-        return AccountIdentity(
-            environment=environment,
-            client_id=client_id,
-            binding_state=AccountBindingState.FAILED,
-            failure_reason=IdentityFailureReason.MALFORMED_RESPONSE,
+        return _failed_identity(
+            environment, client_id, IdentityFailureReason.MALFORMED_RESPONSE
         )
     if raw_eias:
         account_id = raw_eias
