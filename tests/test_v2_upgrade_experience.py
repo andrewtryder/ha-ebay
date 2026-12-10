@@ -90,6 +90,19 @@ from custom_components.ebay.storage import (
 pytestmark = pytest.mark.usefixtures("enable_custom_integrations")
 
 
+def _legacy_client(session: Any, *, client_id: str = "cid") -> EbayApiClient:
+    """Build the common legacy client used in decommission regression cases."""
+    return EbayApiClient(
+        session,
+        environment=ENV_PRODUCTION,
+        client_id=client_id,
+        client_secret="sec",
+        runame="runame",
+        refresh_token="ref",
+        site_id="0",
+    )
+
+
 def _v130_entry_data(
     *,
     scopes: str = join_scopes(
@@ -1055,15 +1068,7 @@ async def test_decommissioned_trading_operation_degrades_independently(
     hass: HomeAssistant,
 ) -> None:
     """Decommissioned GetMyeBayBuying retains prior data and lets GraphQL selling succeed."""
-    client = EbayApiClient(
-        MagicMock(),
-        environment=ENV_PRODUCTION,
-        client_id="cid",
-        client_secret="sec",
-        runame="runame",
-        refresh_token="ref",
-        site_id="0",
-    )
+    client = _legacy_client(MagicMock())
     client._access_token = "tok"
     client._access_token_expires_at = datetime.now(UTC) + timedelta(hours=1)
 
@@ -1241,15 +1246,7 @@ async def test_xml_decommissioned_selling_and_zero_xml_identity_guard() -> None:
     mock_session.post.assert_not_called()
 
     # Decommissioned GetMyeBaySelling marks capability cache and degrades cleanly.
-    client = EbayApiClient(
-        MagicMock(),
-        environment=ENV_PRODUCTION,
-        client_id="cid",
-        client_secret="sec",
-        runame="runame",
-        refresh_token="ref",
-        site_id="0",
-    )
+    client = _legacy_client(MagicMock())
     client._access_token = "tok"
     client._access_token_expires_at = datetime.now(UTC) + timedelta(hours=1)
     previous = _sample_legacy_payload()
@@ -1428,15 +1425,7 @@ async def test_guided_upgrade_validation_and_http_410_decommission_branches(
                 __aexit__=AsyncMock(return_value=None),
             )
         )
-        tclient = EbayApiClient(
-            mock_session,
-            environment=ENV_PRODUCTION,
-            client_id="cid",
-            client_secret="sec",
-            runame="runame",
-            refresh_token="ref",
-            site_id="0",
-        )
+        tclient = _legacy_client(mock_session)
         tclient._access_token = "tok"
         tclient._access_token_expires_at = datetime.now(UTC) + timedelta(hours=1)
         with pytest.raises(EbayTradingOperationUnavailableError):
@@ -1539,15 +1528,7 @@ async def test_trading_error_classification_never_permanently_disables_on_malfor
         sess.post = MagicMock(side_effect=ctxs)
         return sess
 
-    client5 = EbayApiClient(
-        _mock_post([err5_xml, success_xml]),
-        environment=ENV_PRODUCTION,
-        client_id="cid-err5",
-        client_secret="sec",
-        runame="runame",
-        refresh_token="ref",
-        site_id="0",
-    )
+    client5 = _legacy_client(_mock_post([err5_xml, success_xml]), client_id="cid-err5")
     client5._access_token = "tok"
     client5._access_token_expires_at = datetime.now(UTC) + timedelta(hours=1)
 
@@ -1566,14 +1547,8 @@ async def test_trading_error_classification_never_permanently_disables_on_malfor
     assert root_ok.findtext("{urn:ebay:apis:eBLBaseComponents}Ack") == "Success"
 
     # 2. Bare ErrorCode 2 degrades one poll via permanent=False without caching denial, and next poll recovers.
-    client2 = EbayApiClient(
-        _mock_post([err2_bare_xml, success_xml]),
-        environment=ENV_PRODUCTION,
-        client_id="cid-err2",
-        client_secret="sec",
-        runame="runame",
-        refresh_token="ref",
-        site_id="0",
+    client2 = _legacy_client(
+        _mock_post([err2_bare_xml, success_xml]), client_id="cid-err2"
     )
     client2._access_token = "tok"
     client2._access_token_expires_at = datetime.now(UTC) + timedelta(hours=1)
@@ -1614,7 +1589,7 @@ async def test_trading_error_classification_never_permanently_disables_on_malfor
     assert "selling_trading_unavailable" not in payload_recovered["partial_failures"]
 
     # 3. Auth XML ErrorCode 931 raises EbayAuthError without marking denial.
-    client_auth = EbayApiClient(
+    client_auth = _legacy_client(
         _mock_post(
             [
                 '<GetMyeBaySellingResponse xmlns="urn:ebay:apis:eBLBaseComponents">'
@@ -1622,12 +1597,7 @@ async def test_trading_error_classification_never_permanently_disables_on_malfor
                 "</GetMyeBaySellingResponse>"
             ]
         ),
-        environment=ENV_PRODUCTION,
         client_id="cid-auth",
-        client_secret="sec",
-        runame="runame",
-        refresh_token="ref",
-        site_id="0",
     )
     client_auth._access_token = "tok"
     client_auth._access_token_expires_at = datetime.now(UTC) + timedelta(hours=1)
