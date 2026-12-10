@@ -110,21 +110,6 @@ class TradingXmlBuyerProvider:
         )
 
 
-class GraphQLBuyerProvider:
-    """Fetch WatchList and BidList via GraphQL ``userWatchList`` / ``userBiddingActivity``."""
-
-    def __init__(self, client: Any) -> None:
-        self._client = client
-
-    async def async_fetch_watchlist(self) -> tuple[dict[str, dict[str, Any]], bool]:
-        """Fetch watched listings via GraphQL."""
-        return await self._client.async_fetch_modern_watchlist()
-
-    async def async_fetch_bidding(self) -> tuple[dict[str, dict[str, Any]], bool]:
-        """Fetch active auction bids via GraphQL."""
-        return await self._client.async_fetch_modern_bidding()
-
-
 class ScopeAwareBuyerDataProvider:
     """Route buyer WatchList/BidList to GraphQL only when token scopes permit, else Trading XML."""
 
@@ -135,13 +120,11 @@ class ScopeAwareBuyerDataProvider:
         can_use_modern: Callable[..., bool],
         has_legacy_xml: bool,
         trading_provider: TradingXmlBuyerProvider | None = None,
-        graphql_provider: GraphQLBuyerProvider | None = None,
     ) -> None:
         self._client = client
         self._can_use_modern = can_use_modern
         self._has_legacy_xml = has_legacy_xml
         self._trading = trading_provider or TradingXmlBuyerProvider(client)
-        self._graphql = graphql_provider or GraphQLBuyerProvider(client)
 
     async def async_fetch_buying(self) -> BuyerDataResult:
         """Fetch buyer data using GraphQL only when granted scopes allow; else fall back to XML."""
@@ -173,7 +156,7 @@ class ScopeAwareBuyerDataProvider:
         async def fetch_modern(wanted: bool, method: str, section: str):
             if wanted:
                 try:
-                    items, truncated = await getattr(self._graphql, method)()
+                    items, truncated = await getattr(self._client, method)()
                     return items, truncated, "graphql", False
                 except EbayGraphQLPermissionError:
                     if cache is not None:
@@ -191,7 +174,7 @@ class ScopeAwareBuyerDataProvider:
             need_xml_watched,
         ) = await fetch_modern(
             want_modern_watched,
-            "async_fetch_watchlist",
+            "async_fetch_modern_watchlist",
             "watched",
         )
         (
@@ -201,7 +184,7 @@ class ScopeAwareBuyerDataProvider:
             need_xml_bidding,
         ) = await fetch_modern(
             want_modern_bidding,
-            "async_fetch_bidding",
+            "async_fetch_modern_bidding",
             "bidding",
         )
 
