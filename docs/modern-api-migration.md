@@ -14,6 +14,7 @@ All GraphQL operations, input/output types, unions, and OAuth `@authorize` scope
   - **Fail-closed scope gating**: Grants missing `CORE_SCOPE` (`COMPLETE_MODERN`, `PARTIAL_MODERN`, `NO_APPLICABLE_AUTH`) and entries under `modern_only` policy never fall back to Trading XML (enforced at both `SectionFetchMixin` policy resolution and `TradingClientMixin` transport entrypoints). Non-entitlement errors (`HTTP 401`, parse errors, transient `5xx`/network errors) never hide behind XML fallback.
 - **Cutover & rollback safety (`EbayEventMixin`)**:
   - Coordinator payloads track active per-section providers (`section_providers`). Any provider transition (`trading_xml` <-> `graphql`) suppresses disappearance, sale, outbid, offer, and price-drop diff events for that single transition tick while preserving baselines and ending-soon timer deduplication.
+  - Restoring a Home Assistant backup taken before the v2.0.0 update is the supported rollback. Downgrading the integration files after a config entry has completed the modern authorization upgrade is not safe: the entry can contain authorization mode, capability, and identity fields v1.3.0 does not understand. Entries that stay on compatibility mode are not rewritten.
 
 ## Legacy operation retirement ledger
 

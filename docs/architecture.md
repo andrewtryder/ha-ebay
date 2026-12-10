@@ -123,6 +123,10 @@ Polling is split into independent **sections**:
 
 ## 6. Strict Read-Only Safety Guarantee
 
-The `ha-ebay` integration is strictly **read-only**:
-- All GraphQL mutations are prohibited and rejected by the `ListingQuery` allowlist.
-- It **never** places bids, accepts/declines/counters offers, initiates purchases, edits listings, or sends buyer messages.
+The integration monitors an account. It does not place bids, snipe auctions, purchase items, edit watchlists, revise or end listings, accept or decline offers, send messages, leave feedback, ship orders, or contest payment disputes.
+
+- **GraphQL.** Every polling document is an allowlisted `query` in `ListingQuery`. The client rejects any other operation before it is sent. GraphQL uses HTTP POST as its transport; the document is never a mutation. Account identity uses the same kind of `query CurrentUser` document.
+- **REST resources.** Seller, identity, analytics, fulfillment, feedback, message, and Browse calls use HTTP GET. OAuth token exchange and refresh remain POST requests to the token endpoint. No REST resource call uses PUT, PATCH, or DELETE.
+- **Trading XML.** `async_call_trading_api` sends only `GetMyeBayBuying`, `GetMyeBaySelling`, `GetSellerList`, `GetBestOffers`, and `GetUser`. Any other call name, including `GetOrders`, `PlaceOffer`, `AddItem`, and `ReviseItem`, is rejected before a request is sent. Authenticated account checks use the same `GetUser` operation.
+- **Granted scopes are broader than implemented operations.** `https://api.ebay.com/oauth/api_scope` (`api_scope`) is eBay's base scope. Legacy Trading reads need it, and REST Browse `getItem` needs it when buyer enrichment is enabled. eBay can describe that scope more broadly than the five Trading reads and the Browse GET this integration performs. Optional seller scopes `sell.payment.dispute`, `commerce.feedback`, `commerce.message`, and `sell.finances` are the scopes requested for those features; the integration only GETs those resources. It does not request `commerce.feedback.readonly`. Buyer scopes `buy.watchlist.read` and `buy.auction.read` stay optional and are not requested unless the user turns those capabilities on.
+- **Keysets.** Each installation uses that user's eBay Developer Program application. The integration does not share a keyset or broker tokens.

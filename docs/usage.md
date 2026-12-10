@@ -75,7 +75,7 @@ Import-ready blueprints cover several of these flows; see
 ## Known limitations
 
 - Multiple distinct eBay user accounts can share the same developer application keyset; duplicate setups for the same eBay account in the same environment are prevented
-- Read-only: no bids, purchases, listing changes, messages, or shipping actions
+- Read-only: no bids, bid sniping, purchases, watchlist edits, listing changes, offer accept/decline, messages, feedback, or shipping actions. `api_scope` remains the base scope for legacy Trading reads and Browse enrichment; granted consent can be broader than the operations this integration calls. See [architecture](architecture.md#6-strict-read-only-safety-guarantee).
 - Marketplace capabilities differ (for example analytics/traffic report); unsupported
   markets soft-fail without breaking the rest of the integration
 - Per-item sensors are disabled by default to avoid polluting your entity registry and recorder; you can enable individual sensors under the eBay device page or pin item IDs in Options to enable them automatically. Summary sensors provide a clean, capped `items` attribute list (with title, price, bids, end time, and item URL) for Lovelace dashboards. Items outside selection enter a grace period before cleanup (or use the cleanup button to remove them immediately)
