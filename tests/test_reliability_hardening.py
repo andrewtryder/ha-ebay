@@ -1590,52 +1590,18 @@ def test_ebay_auth_error_privacy_and_token_attribute() -> None:
 async def test_tracker_lifecycle_first_refresh_failure_cleans_up() -> None:
     """Coordinator first-refresh failure during async_setup_entry releases tracker cleanly."""
     from custom_components.ebay import async_setup_entry
-    from custom_components.ebay.const import (
-        CONF_CLIENT_ID,
-        CONF_CLIENT_SECRET,
-        CONF_ENVIRONMENT,
-        CONF_OAUTH_SCOPES,
-        CONF_REFRESH_TOKEN,
-        CONF_RUNAME,
-        CONF_SITE_ID,
-        DOMAIN,
-    )
+    from custom_components.ebay.const import DOMAIN
     from homeassistant.exceptions import ConfigEntryNotReady
+    from tests.support.lifecycle import (
+        lifecycle_entry,
+        lifecycle_hass,
+        patched_entry_loads,
+    )
 
-    hass = Mock()
-    hass.data = {}
-    entry = Mock()
-    entry.entry_id = "test_entry_fail_1"
-    entry.data = {
-        CONF_CLIENT_ID: "app_id_fail",
-        CONF_CLIENT_SECRET: "secret",
-        CONF_ENVIRONMENT: "production",
-        CONF_RUNAME: "runame",
-        CONF_REFRESH_TOKEN: "refresh",
-        CONF_SITE_ID: "0",
-        CONF_OAUTH_SCOPES: "https://api.ebay.com/oauth/api_scope",
-    }
-    entry.options = {}
+    hass = lifecycle_hass()
+    entry = lifecycle_entry("test_entry_fail_1", "app_id_fail")
 
-    with (
-        patch("homeassistant.helpers.aiohttp_client.async_get_clientsession"),
-        patch(
-            "custom_components.ebay.storage.async_load_repair_streaks",
-            new=AsyncMock(return_value={}),
-        ),
-        patch(
-            "custom_components.ebay.storage.async_load_ending_soon_fired",
-            new=AsyncMock(return_value=set()),
-        ),
-        patch(
-            "custom_components.ebay.storage.async_load_inactive_item_sensors",
-            new=AsyncMock(return_value={}),
-        ),
-        patch(
-            "custom_components.ebay.coordinator.EbayDataUpdateCoordinator.async_config_entry_first_refresh",
-            side_effect=ConfigEntryNotReady("API down"),
-        ),
-    ):
+    with patched_entry_loads(first_refresh_side_effect=ConfigEntryNotReady("API down")):
         with pytest.raises(ConfigEntryNotReady):
             await async_setup_entry(hass, entry)
 
@@ -1647,50 +1613,18 @@ async def test_tracker_lifecycle_first_refresh_failure_cleans_up() -> None:
 async def test_tracker_lifecycle_platform_setup_failure_cleans_up() -> None:
     """Platform forwarding failure during async_setup_entry releases tracker cleanly."""
     from custom_components.ebay import async_setup_entry
-    from custom_components.ebay.const import (
-        CONF_CLIENT_ID,
-        CONF_CLIENT_SECRET,
-        CONF_ENVIRONMENT,
-        CONF_OAUTH_SCOPES,
-        CONF_REFRESH_TOKEN,
-        CONF_RUNAME,
-        CONF_SITE_ID,
-        DOMAIN,
+    from custom_components.ebay.const import DOMAIN
+    from tests.support.lifecycle import (
+        lifecycle_entry,
+        lifecycle_hass,
+        patched_entry_loads,
     )
 
-    hass = Mock()
-    hass.data = {}
-    entry = Mock()
-    entry.entry_id = "test_entry_fail_2"
-    entry.data = {
-        CONF_CLIENT_ID: "app_id_platform_fail",
-        CONF_CLIENT_SECRET: "secret",
-        CONF_ENVIRONMENT: "production",
-        CONF_RUNAME: "runame",
-        CONF_REFRESH_TOKEN: "refresh",
-        CONF_SITE_ID: "0",
-        CONF_OAUTH_SCOPES: "https://api.ebay.com/oauth/api_scope",
-    }
-    entry.options = {}
+    hass = lifecycle_hass()
+    entry = lifecycle_entry("test_entry_fail_2", "app_id_platform_fail")
 
     with (
-        patch("homeassistant.helpers.aiohttp_client.async_get_clientsession"),
-        patch(
-            "custom_components.ebay.storage.async_load_repair_streaks",
-            new=AsyncMock(return_value={}),
-        ),
-        patch(
-            "custom_components.ebay.storage.async_load_ending_soon_fired",
-            new=AsyncMock(return_value=set()),
-        ),
-        patch(
-            "custom_components.ebay.storage.async_load_inactive_item_sensors",
-            new=AsyncMock(return_value={}),
-        ),
-        patch(
-            "custom_components.ebay.coordinator.EbayDataUpdateCoordinator.async_config_entry_first_refresh",
-            new_callable=AsyncMock,
-        ),
+        patched_entry_loads(),
         patch.object(
             hass.config_entries,
             "async_forward_entry_setups",
@@ -1708,62 +1642,21 @@ async def test_tracker_lifecycle_platform_setup_failure_cleans_up() -> None:
 async def test_tracker_lifecycle_two_entries_same_keyset_one_fails_setup() -> None:
     """Entry 1 succeeds while Entry 2 sharing same keyset fails setup; Entry 1 stays active."""
     from custom_components.ebay import async_setup_entry, async_unload_entry
-    from custom_components.ebay.const import (
-        CONF_CLIENT_ID,
-        CONF_CLIENT_SECRET,
-        CONF_ENVIRONMENT,
-        CONF_OAUTH_SCOPES,
-        CONF_REFRESH_TOKEN,
-        CONF_RUNAME,
-        CONF_SITE_ID,
-        DOMAIN,
-    )
+    from custom_components.ebay.const import DOMAIN
     from homeassistant.exceptions import ConfigEntryNotReady
+    from tests.support.lifecycle import (
+        lifecycle_entry,
+        lifecycle_hass,
+        patched_entry_loads,
+        patched_entry_saves,
+    )
 
-    hass = Mock()
-    hass.data = {}
-    hass.config_entries.async_forward_entry_setups = AsyncMock(return_value=True)
-    hass.config_entries.async_unload_platforms = AsyncMock(return_value=True)
-
-    entry1 = Mock()
-    entry1.entry_id = "entry_1_shared"
-    entry1.data = {
-        CONF_CLIENT_ID: "shared_keyset_app",
-        CONF_CLIENT_SECRET: "secret",
-        CONF_ENVIRONMENT: "production",
-        CONF_RUNAME: "runame",
-        CONF_REFRESH_TOKEN: "refresh",
-        CONF_SITE_ID: "0",
-        CONF_OAUTH_SCOPES: "https://api.ebay.com/oauth/api_scope",
-    }
-    entry1.options = {}
-    entry1.add_update_listener = Mock()
-    entry1.async_on_unload = Mock()
-
-    entry2 = Mock()
-    entry2.entry_id = "entry_2_shared"
+    hass = lifecycle_hass(forward_platforms=True)
+    entry1 = lifecycle_entry("entry_1_shared", "shared_keyset_app", listeners=True)
+    entry2 = lifecycle_entry("entry_2_shared", "shared_keyset_app")
     entry2.data = dict(entry1.data)
-    entry2.options = {}
 
-    with (
-        patch("homeassistant.helpers.aiohttp_client.async_get_clientsession"),
-        patch(
-            "custom_components.ebay.storage.async_load_repair_streaks",
-            new=AsyncMock(return_value={}),
-        ),
-        patch(
-            "custom_components.ebay.storage.async_load_ending_soon_fired",
-            new=AsyncMock(return_value=set()),
-        ),
-        patch(
-            "custom_components.ebay.storage.async_load_inactive_item_sensors",
-            new=AsyncMock(return_value={}),
-        ),
-        patch(
-            "custom_components.ebay.coordinator.EbayDataUpdateCoordinator.async_config_entry_first_refresh",
-            new_callable=AsyncMock,
-        ),
-    ):
+    with patched_entry_loads():
         res1 = await async_setup_entry(hass, entry1)
         assert res1 is True
 
@@ -1773,24 +1666,8 @@ async def test_tracker_lifecycle_two_entries_same_keyset_one_fails_setup() -> No
     assert "entry_1_shared" in trackers[key]["entries"]
 
     # Now Entry 2 attempts setup and fails during first_refresh
-    with (
-        patch("homeassistant.helpers.aiohttp_client.async_get_clientsession"),
-        patch(
-            "custom_components.ebay.storage.async_load_repair_streaks",
-            new=AsyncMock(return_value={}),
-        ),
-        patch(
-            "custom_components.ebay.storage.async_load_ending_soon_fired",
-            new=AsyncMock(return_value=set()),
-        ),
-        patch(
-            "custom_components.ebay.storage.async_load_inactive_item_sensors",
-            new=AsyncMock(return_value={}),
-        ),
-        patch(
-            "custom_components.ebay.coordinator.EbayDataUpdateCoordinator.async_config_entry_first_refresh",
-            side_effect=ConfigEntryNotReady("Rate limit"),
-        ),
+    with patched_entry_loads(
+        first_refresh_side_effect=ConfigEntryNotReady("Rate limit")
     ):
         with pytest.raises(ConfigEntryNotReady):
             await async_setup_entry(hass, entry2)
@@ -1801,20 +1678,7 @@ async def test_tracker_lifecycle_two_entries_same_keyset_one_fails_setup() -> No
     assert trackers[key]["entries"] == {"entry_1_shared"}
 
     # Unload entry1
-    with (
-        patch(
-            "custom_components.ebay.storage.async_save_repair_streaks",
-            new=AsyncMock(),
-        ),
-        patch(
-            "custom_components.ebay.storage.async_save_ending_soon_fired",
-            new=AsyncMock(),
-        ),
-        patch(
-            "custom_components.ebay.storage.async_save_inactive_item_sensors",
-            new=AsyncMock(),
-        ),
-    ):
+    with patched_entry_saves():
         unload_res = await async_unload_entry(hass, entry1)
     assert unload_res is True
     assert len(trackers) == 0
@@ -1824,57 +1688,19 @@ async def test_tracker_lifecycle_two_entries_same_keyset_one_fails_setup() -> No
 async def test_tracker_lifecycle_repeated_reloads_no_leaks() -> None:
     """Repeated reload cycles for a config entry preserve exactly 1 tracker ref count."""
     from custom_components.ebay import async_setup_entry, async_unload_entry
-    from custom_components.ebay.const import (
-        CONF_CLIENT_ID,
-        CONF_CLIENT_SECRET,
-        CONF_ENVIRONMENT,
-        CONF_OAUTH_SCOPES,
-        CONF_REFRESH_TOKEN,
-        CONF_RUNAME,
-        CONF_SITE_ID,
-        DOMAIN,
+    from custom_components.ebay.const import DOMAIN
+    from tests.support.lifecycle import (
+        lifecycle_entry,
+        lifecycle_hass,
+        patched_entry_loads,
+        patched_entry_saves,
     )
 
-    hass = Mock()
-    hass.data = {}
-    hass.config_entries.async_forward_entry_setups = AsyncMock(return_value=True)
-    hass.config_entries.async_unload_platforms = AsyncMock(return_value=True)
-
-    entry = Mock()
-    entry.entry_id = "entry_reload_test"
-    entry.data = {
-        CONF_CLIENT_ID: "reload_keyset_app",
-        CONF_CLIENT_SECRET: "secret",
-        CONF_ENVIRONMENT: "production",
-        CONF_RUNAME: "runame",
-        CONF_REFRESH_TOKEN: "refresh",
-        CONF_SITE_ID: "0",
-        CONF_OAUTH_SCOPES: "https://api.ebay.com/oauth/api_scope",
-    }
-    entry.options = {}
-    entry.add_update_listener = Mock()
-    entry.async_on_unload = Mock()
+    hass = lifecycle_hass(forward_platforms=True)
+    entry = lifecycle_entry("entry_reload_test", "reload_keyset_app", listeners=True)
 
     for _ in range(5):
-        with (
-            patch("homeassistant.helpers.aiohttp_client.async_get_clientsession"),
-            patch(
-                "custom_components.ebay.storage.async_load_repair_streaks",
-                new=AsyncMock(return_value={}),
-            ),
-            patch(
-                "custom_components.ebay.storage.async_load_ending_soon_fired",
-                new=AsyncMock(return_value=set()),
-            ),
-            patch(
-                "custom_components.ebay.storage.async_load_inactive_item_sensors",
-                new=AsyncMock(return_value={}),
-            ),
-            patch(
-                "custom_components.ebay.coordinator.EbayDataUpdateCoordinator.async_config_entry_first_refresh",
-                new_callable=AsyncMock,
-            ),
-        ):
+        with patched_entry_loads():
             assert await async_setup_entry(hass, entry) is True
 
         trackers = hass.data[DOMAIN]["rate_limit_trackers"]
@@ -1882,19 +1708,6 @@ async def test_tracker_lifecycle_repeated_reloads_no_leaks() -> None:
         assert trackers[key]["ref_count"] == 1
         assert trackers[key]["entries"] == {"entry_reload_test"}
 
-        with (
-            patch(
-                "custom_components.ebay.storage.async_save_repair_streaks",
-                new=AsyncMock(),
-            ),
-            patch(
-                "custom_components.ebay.storage.async_save_ending_soon_fired",
-                new=AsyncMock(),
-            ),
-            patch(
-                "custom_components.ebay.storage.async_save_inactive_item_sensors",
-                new=AsyncMock(),
-            ),
-        ):
+        with patched_entry_saves():
             assert await async_unload_entry(hass, entry) is True
         assert len(trackers) == 0

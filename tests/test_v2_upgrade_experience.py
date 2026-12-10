@@ -26,6 +26,7 @@ from custom_components.ebay.account_identity import (
 from custom_components.ebay.api import EbayApiClient
 from tests.support.v2_upgrade import (
     legacy_client as _legacy_client,
+    legacy_dual_identity as _legacy_dual_identity,
     sample_legacy_payload as _sample_legacy_payload,
     v130_entry_data as _v130_entry_data,
     v130_options as _v130_options,
@@ -275,17 +276,7 @@ async def test_guided_seller_only_upgrade_reuses_credentials_and_bridges_identit
     assert SCOPE_BUY_WATCHLIST_READ not in reauth_flow._requested_scopes
     assert SCOPE_BUY_AUCTION_READ not in reauth_flow._requested_scopes
 
-    dual_identity = AccountIdentity(
-        environment=ENV_PRODUCTION,
-        client_id="v130-client-id",
-        account_id="EIAS-LEGACY-1",
-        identifier_type=AccountIdentifierType.EIASTOKEN,
-        username="legacy_seller",
-        binding_state=AccountBindingState.VERIFIED,
-        provenance=AccountIdentityProvenance.DUAL_VERIFIED,
-        eias_token="EIAS-LEGACY-1",
-        modern_user_id="MOD-USER-99",
-    )
+    dual_identity = _legacy_dual_identity()
     granted = join_scopes(
         [
             CORE_SCOPE,
@@ -406,17 +397,7 @@ async def test_unsupported_buyer_scope_retry_and_partial_grant_loop_prevention(
     assert SCOPE_SELL_LISTING_READ in flow._requested_scopes
 
     # Simulate partial grant: requested listings + offers, eBay grants listings only
-    dual_identity = AccountIdentity(
-        environment=ENV_PRODUCTION,
-        client_id="v130-client-id",
-        account_id="EIAS-LEGACY-1",
-        identifier_type=AccountIdentifierType.EIASTOKEN,
-        username="legacy_seller",
-        binding_state=AccountBindingState.VERIFIED,
-        provenance=AccountIdentityProvenance.DUAL_VERIFIED,
-        eias_token="EIAS-LEGACY-1",
-        modern_user_id="MOD-USER-99",
-    )
+    dual_identity = _legacy_dual_identity()
     partial_granted = join_scopes(
         [CORE_SCOPE, SCOPE_IDENTITY_READONLY, SCOPE_SELL_LISTING_READ]
     )
@@ -1480,17 +1461,7 @@ async def test_partial_grant_preserves_rest_permissions_and_blocks_incomplete_mo
         CONF_MODERN_CAPABILITIES: "modern_only_missing_required_capabilities"
     }
 
-    dual_identity = AccountIdentity(
-        environment=ENV_PRODUCTION,
-        client_id="v130-client-id",
-        account_id="EIAS-LEGACY-1",
-        identifier_type=AccountIdentifierType.EIASTOKEN,
-        username="legacy_seller",
-        binding_state=AccountBindingState.VERIFIED,
-        provenance=AccountIdentityProvenance.DUAL_VERIFIED,
-        eias_token="EIAS-LEGACY-1",
-        modern_user_id="MOD-USER-99",
-    )
+    dual_identity = _legacy_dual_identity()
 
     # 2. Dropping an already-enabled optional REST permission (e.g. sell.analytics.readonly) aborts safely.
     drop_rest_flow = EbayConfigFlow()
@@ -2410,17 +2381,7 @@ async def test_budget_tracker_windows_and_partial_grant_edge_branches(
         },
     )
     entry.add_to_hass(hass)
-    dual_identity = AccountIdentity(
-        environment=ENV_PRODUCTION,
-        client_id="v130-client-id",
-        account_id="EIAS-LEGACY-1",
-        identifier_type=AccountIdentifierType.EIASTOKEN,
-        username="legacy_seller",
-        binding_state=AccountBindingState.VERIFIED,
-        provenance=AccountIdentityProvenance.DUAL_VERIFIED,
-        eias_token="EIAS-LEGACY-1",
-        modern_user_id="MOD-USER-99",
-    )
+    dual_identity = _legacy_dual_identity()
 
     # 1. Missing commit in reauth_partial_grant / confirm_partial_grant aborts cleanly
     empty_flow = EbayConfigFlow()

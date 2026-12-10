@@ -5,6 +5,12 @@ from __future__ import annotations
 from datetime import datetime, timedelta, UTC
 from typing import Any
 
+from custom_components.ebay.account_identity import (
+    AccountBindingState,
+    AccountIdentifierType,
+    AccountIdentity,
+    AccountIdentityProvenance,
+)
 from custom_components.ebay.api import EbayApiClient
 from custom_components.ebay.clients.scopes import (
     CORE_SCOPE,
@@ -34,6 +40,21 @@ from custom_components.ebay.const import (
     ENTITY_MODE_DETAILED,
     ENV_PRODUCTION,
 )
+
+
+def legacy_dual_identity() -> AccountIdentity:
+    """Return the verified legacy seller used by partial-grant reauth cases."""
+    return AccountIdentity(
+        environment=ENV_PRODUCTION,
+        client_id="v130-client-id",
+        account_id="EIAS-LEGACY-1",
+        identifier_type=AccountIdentifierType.EIASTOKEN,
+        username="legacy_seller",
+        binding_state=AccountBindingState.VERIFIED,
+        provenance=AccountIdentityProvenance.DUAL_VERIFIED,
+        eias_token="EIAS-LEGACY-1",
+        modern_user_id="MOD-USER-99",
+    )
 
 
 def legacy_client(session: Any, *, client_id: str = "cid") -> EbayApiClient:
