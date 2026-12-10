@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from custom_components.ebay.api import EbayApiClient, EbayError
+from custom_components.ebay.clients.errors import EbayParseError
 from custom_components.ebay.const import (
     SECTION_FEEDBACK,
     SECTION_FULFILLMENT,
@@ -139,6 +140,62 @@ def test_fulfillment_only_refresh_updates_orders() -> None:
     assert SECTION_FULFILLMENT in payload["section_last_fetched"]
     assert SECTION_FULFILLMENT in payload["section_last_success"]
     assert SECTION_FULFILLMENT in payload["section_last_attempt"]
+
+
+def test_malformed_orders_keep_last_good_summary() -> None:
+    """An unreadable order page does not replace the previous order counts."""
+    previous_ops = empty_seller_ops()
+    previous_ops["orders"] = {
+        "awaiting_shipment": 3,
+        "shipping_today": 1,
+        "overdue": 0,
+        "shipped": 2,
+        "partially_fulfilled": 0,
+        "by_id": {"kept": {"order_id": "kept", "awaiting_shipment": True}},
+    }
+    previous = {
+        "watched": {},
+        "bidding": {},
+        "selling": {},
+        "seller_ops": previous_ops,
+        "selling_classification": {},
+        "summary": {},
+        "partial_failures": [],
+        "truncated_collections": {},
+        "api_warnings": [],
+        "section_last_fetched": {},
+        "section_last_attempt": {},
+        "section_last_success": {},
+    }
+    client = _client()
+    client.async_fetch_orders = AsyncMock(
+        side_effect=EbayParseError("eBay order response was incomplete")
+    )
+    client.async_fetch_payment_disputes = AsyncMock(
+        return_value=({"open_count": 0, "by_id": {}}, False)
+    )
+
+    async def run() -> dict[str, Any]:
+        return await client.async_fetch_sections(
+            {SECTION_FULFILLMENT},
+            previous=previous,
+            buying_enabled=False,
+            selling_enabled=False,
+            analytics_enabled=False,
+            fulfillment_enabled=True,
+            ending_soon_threshold_seconds=3600,
+            granted_scopes=(
+                "https://api.ebay.com/oauth/api_scope "
+                "https://api.ebay.com/oauth/api_scope/sell.fulfillment.readonly "
+                "https://api.ebay.com/oauth/api_scope/sell.payment.dispute"
+            ),
+        )
+
+    payload = asyncio.run(run())
+    assert payload["seller_ops"]["orders"]["awaiting_shipment"] == 3
+    assert "kept" in payload["seller_ops"]["orders"]["by_id"]
+    assert "orders" in payload["partial_failures"]
+    assert SECTION_FULFILLMENT not in payload["section_last_success"]
 
 
 def test_seller_standards_soft_fail_does_not_stamp_success() -> None:

@@ -344,6 +344,137 @@ def test_parse_failed_and_returned_payouts() -> None:
     assert payout_sum["payout_count"] == 2
 
 
+def test_normalize_order_malformed_line_items_keep_valid_order() -> None:
+    """Junk rows and a single object must not drop a real order or its listing."""
+    now = datetime(2026, 7, 11, 15, 0, tzinfo=UTC)
+    ship_by = (now - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    order = normalize_order(
+        {
+            "orderId": "order-4",
+            "orderPaymentStatus": "PAID",
+            "orderFulfillmentStatus": "NOT_STARTED",
+            "lineItems": [
+                "not-a-line",
+                None,
+                {"lineItem": {"legacyItemId": "444", "title": "Kept"}},
+                {
+                    "legacyItemId": "444",
+                    "title": "Kept",
+                    "lineItemFulfillmentInstructions": "not-a-dict",
+                },
+                {
+                    "legacyItemId": "445",
+                    "title": "Later",
+                    "lineItemFulfillmentInstructions": {"shipByDate": ship_by},
+                },
+            ],
+            "shippingFulfillments": {"nope": 1},
+        },
+        now=now,
+    )
+    assert order["order_id"] == "order-4"
+    assert order["item_id"] == "444"
+    assert order["listing_ids"] == ["444", "445"]
+    assert order["awaiting_shipment"] is True
+    assert order["overdue"] is True
+    assert order["_line_items_unreadable"] is False
+    summary = summarize_orders([order])
+    assert summary["awaiting_shipment"] == 1
+    assert "_line_items_unreadable" not in summary["by_id"]["order-4"]
+
+    single = normalize_order(
+        {
+            "orderId": "order-5",
+            "orderPaymentStatus": "PAID",
+            "orderFulfillmentStatus": "FULFILLED",
+            "lineItems": {"legacyItemId": "555", "title": "Single object"},
+        }
+    )
+    assert single["item_id"] == "555"
+    assert single["shipped"] is True
+    assert single["listing_ids"] == ["555"]
+
+
+def test_normalize_order_nested_fulfillment_recovers_listing_and_tracking() -> None:
+    """A nested fulfillment object still yields the listing id and tracking."""
+    order = normalize_order(
+        {
+            "orderId": "order-6",
+            "orderPaymentStatus": "PAID",
+            "orderFulfillmentStatus": "FULFILLED",
+            "shippingFulfillments": {
+                "shippingFulfillment": {
+                    "shippingStep": {"shipmentTrackingNumber": "1ZNEST"},
+                    "lineItems": {
+                        "lineItem": {
+                            "legacyItemId": "666",
+                            "title": "Nested",
+                            "shipmentTrackingNumber": "1ZNEST",
+                        }
+                    },
+                }
+            },
+        }
+    )
+    assert order["item_id"] == "666"
+    assert order["listing_ids"] == ["666"]
+    assert order["has_tracking"] is True
+    assert order["shipped"] is True
+    assert order["_line_items_unreadable"] is False
+
+
+def test_normalize_order_unreadable_line_items_do_not_invent_a_listing() -> None:
+    """Present but unreadable line items keep the order and flag incomplete evidence."""
+    order = normalize_order(
+        {
+            "orderId": "order-7",
+            "orderPaymentStatus": "PAID",
+            "orderFulfillmentStatus": "NOT_STARTED",
+            "lineItems": "not-a-collection",
+        }
+    )
+    assert order["order_id"] == "order-7"
+    assert order["listing_ids"] == []
+    assert order["awaiting_shipment"] is True
+    assert order["_line_items_unreadable"] is True
+    assert normalize_order("not-an-order")["order_id"] == ""
+
+
+def test_order_page_records_reject_incomplete_collections() -> None:
+    from custom_components.ebay.seller_ops import order_page_records
+
+    records, incomplete = order_page_records(
+        {"orders": [{"orderId": "ok", "lineItems": []}, "junk"], "total": 2}
+    )
+    assert records == []
+    assert incomplete is True
+    empty, empty_incomplete = order_page_records({"orders": [], "total": 0})
+    assert empty == []
+    assert empty_incomplete is False
+    missing, missing_incomplete = order_page_records({})
+    assert missing == []
+    assert missing_incomplete is True
+    null_orders, null_incomplete = order_page_records({"orders": None, "total": 0})
+    assert null_orders == []
+    assert null_incomplete is False
+    null_open, null_open_incomplete = order_page_records({"orders": None, "total": 2})
+    assert null_open == []
+    assert null_open_incomplete is True
+    blank_row, blank_incomplete = order_page_records(
+        {"orders": [{"note": "not-an-order"}], "total": 1}
+    )
+    assert blank_row == []
+    assert blank_incomplete is True
+    single, single_incomplete = order_page_records(
+        {
+            "orders": {"orderId": "only", "lineItems": {"legacyItemId": "777"}},
+            "total": 1,
+        }
+    )
+    assert single_incomplete is False
+    assert single[0]["orderId"] == "only"
+
+
 def test_normalize_order_title_and_nested_tracking() -> None:
     long_title = "T" * 130
     order = normalize_order(

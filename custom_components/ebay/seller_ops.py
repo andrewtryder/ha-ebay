@@ -130,11 +130,147 @@ def encode_creation_date_filter(start: datetime, end: datetime) -> str:
     return f"creationdate:[{start_text}..{end_text}]"
 
 
+_ORDER_RECORD_KEYS = frozenset(
+    {
+        "orderId",
+        "legacyOrderId",
+        "orderPaymentStatus",
+        "orderFulfillmentStatus",
+        "lineItems",
+        "creationDate",
+        "cancelStatus",
+        "shippingFulfillments",
+        "fulfillmentStartInstructions",
+    }
+)
+_LINE_ITEM_RECORD_KEYS = frozenset(
+    {
+        "legacyItemId",
+        "listingId",
+        "lineItemId",
+        "sku",
+        "title",
+        "lineItemFulfillmentInstructions",
+        "shipmentTrackingNumber",
+    }
+)
+_FULFILLMENT_RECORD_KEYS = frozenset(
+    {
+        "shipmentTrackingNumber",
+        "shippingCarrierCode",
+        "fulfillmentId",
+        "shippedDate",
+        "shippingStep",
+        "lineItems",
+    }
+)
+
+
+def _has_record_keys(record: dict[str, Any], keys: frozenset[str]) -> bool:
+    return any(key in record for key in keys)
+
+
+def _unwrap_records(value: Any, keys: frozenset[str]) -> list[dict[str, Any]]:
+    """Return dict records from a list, one object, or a single nested wrapper."""
+    if isinstance(value, list):
+        records: list[dict[str, Any]] = []
+        for item in value:
+            if isinstance(item, dict):
+                if _has_record_keys(item, keys):
+                    records.append(item)
+                else:
+                    records.extend(_unwrap_records(item, keys))
+        return records
+    if isinstance(value, dict):
+        if _has_record_keys(value, keys):
+            return [value]
+        nested: list[dict[str, Any]] = []
+        for child in value.values():
+            if isinstance(child, dict | list):
+                nested.extend(_unwrap_records(child, keys))
+        return nested
+    return []
+
+
+def _collection_records(
+    value: Any, keys: frozenset[str]
+) -> tuple[list[dict[str, Any]], bool]:
+    """Return records and whether a present collection could not be read."""
+    if value is None or value in ("", {}, []):
+        return [], False
+    if isinstance(value, dict | list):
+        records = _unwrap_records(value, keys)
+        if not records:
+            return [], True
+        return records, False
+    return [], True
+
+
+def order_page_records(payload: Any) -> tuple[list[dict[str, Any]], bool]:
+    """Return order dicts from one Fulfillment page.
+
+    The second value is True when the page is incomplete or malformed. Callers
+    must keep the last good order summary instead of publishing an empty one.
+    """
+    if not isinstance(payload, dict) or "orders" not in payload:
+        return [], True
+    orders = payload.get("orders")
+    if orders is None:
+        if payload.get("total") in (0, "0"):
+            return [], False
+        return [], True
+    if isinstance(orders, list):
+        if not orders:
+            return [], False
+        records: list[dict[str, Any]] = []
+        for item in orders:
+            if not isinstance(item, dict):
+                return [], True
+            found = _unwrap_records(item, _ORDER_RECORD_KEYS)
+            if not found:
+                return [], True
+            records.extend(found)
+        return records, False
+    records, unreadable = _collection_records(orders, _ORDER_RECORD_KEYS)
+    if unreadable:
+        return [], True
+    return records, False
+
+
+def _listing_id_from_line(line: dict[str, Any]) -> str:
+    return str(line.get("legacyItemId") or line.get("listingId") or "").strip()
+
+
+def _append_listing_id(
+    listing_ids: list[str], seen: set[str], line: dict[str, Any]
+) -> None:
+    lid = _listing_id_from_line(line)
+    if lid and lid not in seen:
+        seen.add(lid)
+        listing_ids.append(lid)
+
+
+def _tracking_on_fulfillment(fulfillment: dict[str, Any]) -> bool:
+    if fulfillment.get("shipmentTrackingNumber"):
+        return True
+    step = fulfillment.get("shippingStep")
+    if isinstance(step, dict) and step.get("shipmentTrackingNumber"):
+        return True
+    nested, _unreadable = _collection_records(
+        fulfillment.get("lineItems"), _LINE_ITEM_RECORD_KEYS
+    )
+    return any(line.get("shipmentTrackingNumber") for line in nested)
+
+
 def normalize_order(
     raw: dict[str, Any], *, now: datetime | None = None
 ) -> dict[str, Any]:
     """Normalize one Fulfillment API order into a safe summary record."""
     now = now or datetime.now(UTC)
+    if not isinstance(raw, dict):
+        blank = _empty_normalized_order()
+        blank["_line_items_unreadable"] = True
+        return blank
     order_id = str(raw.get("orderId") or "")
     payment_status = str(raw.get("orderPaymentStatus") or "")
     fulfillment_status = str(raw.get("orderFulfillmentStatus") or "")
@@ -145,17 +281,29 @@ def normalize_order(
         else ""
     )
     cancel_status = cancel_state or None
-    line_items = raw.get("lineItems") or []
+    primary_lines, primary_unreadable = _collection_records(
+        raw.get("lineItems"), _LINE_ITEM_RECORD_KEYS
+    )
+    fulfillments, fulfillment_unreadable = _collection_records(
+        raw.get("shippingFulfillments"), _FULFILLMENT_RECORD_KEYS
+    )
+    start_instructions, start_unreadable = _collection_records(
+        raw.get("fulfillmentStartInstructions"), _FULFILLMENT_RECORD_KEYS
+    )
+    extra_lines: list[dict[str, Any]] = []
+    extra_unreadable = False
+    for fulfillment in (*fulfillments, *start_instructions):
+        nested, nested_unreadable = _collection_records(
+            fulfillment.get("lineItems"), _LINE_ITEM_RECORD_KEYS
+        )
+        extra_lines.extend(nested)
+        extra_unreadable = extra_unreadable or nested_unreadable
+    line_items = primary_lines or extra_lines
     first_item = line_items[0] if line_items else {}
     listing_ids: list[str] = []
     seen_listing_ids: set[str] = set()
-    for line in line_items:
-        if not isinstance(line, dict):
-            continue
-        lid = str(line.get("legacyItemId") or line.get("listingId") or "").strip()
-        if lid and lid not in seen_listing_ids:
-            seen_listing_ids.add(lid)
-            listing_ids.append(lid)
+    for line in (*primary_lines, *extra_lines):
+        _append_listing_id(listing_ids, seen_listing_ids, line)
     listing_id = str(
         first_item.get("legacyItemId")
         or first_item.get("listingId")
@@ -169,21 +317,22 @@ def normalize_order(
     ship_by: datetime | None = None
     for line in line_items:
         instructions = line.get("lineItemFulfillmentInstructions") or {}
+        if not isinstance(instructions, dict):
+            continue
         candidate = _parse_ebay_datetime(instructions.get("shipByDate"))
         if candidate and (ship_by is None or candidate < ship_by):
             ship_by = candidate
 
-    has_tracking = False
-    for fulfillment in raw.get("shippingFulfillments") or []:
-        if fulfillment.get("shipmentTrackingNumber"):
-            has_tracking = True
-            break
-        for line in fulfillment.get("lineItems") or []:
-            if line.get("shipmentTrackingNumber"):
-                has_tracking = True
-                break
-        if has_tracking:
-            break
+    has_tracking = any(
+        _tracking_on_fulfillment(fulfillment)
+        for fulfillment in (*fulfillments, *start_instructions)
+    )
+    line_items_unreadable = not listing_ids and (
+        primary_unreadable
+        or fulfillment_unreadable
+        or start_unreadable
+        or extra_unreadable
+    )
 
     shipped = fulfillment_status == "FULFILLED"
     partial = fulfillment_status == "IN_PROGRESS"
@@ -222,12 +371,43 @@ def normalize_order(
         "partially_fulfilled": partial,
         "shipped": shipped,
         "paid": payment_status == "PAID",
+        "_line_items_unreadable": line_items_unreadable,
+    }
+
+
+def _empty_normalized_order() -> dict[str, Any]:
+    """Return an order record that callers drop because it has no id."""
+    return {
+        "order_id": "",
+        "item_id": None,
+        "listing_id": None,
+        "listing_ids": [],
+        "title": None,
+        "payment_status": "",
+        "fulfillment_status": "",
+        "cancel_status": None,
+        "creation_date": None,
+        "ship_by": None,
+        "has_tracking": False,
+        "awaiting_shipment": False,
+        "shipping_today": False,
+        "overdue": False,
+        "due_soon": False,
+        "partially_fulfilled": False,
+        "shipped": False,
+        "paid": False,
+        "_line_items_unreadable": False,
     }
 
 
 def summarize_orders(orders: list[dict[str, Any]]) -> dict[str, Any]:
     """Aggregate normalized orders into counts and an id map."""
-    by_id = {order["order_id"]: order for order in orders if order.get("order_id")}
+    cleaned: list[dict[str, Any]] = []
+    for order in orders:
+        item = dict(order)
+        item.pop("_line_items_unreadable", None)
+        cleaned.append(item)
+    by_id = {order["order_id"]: order for order in cleaned if order.get("order_id")}
     return {
         "awaiting_shipment": sum(
             1 for o in by_id.values() if o.get("awaiting_shipment")

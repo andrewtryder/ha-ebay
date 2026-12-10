@@ -40,6 +40,7 @@ from ..seller_ops import (
     normalize_conversation,
     normalize_dispute,
     normalize_order,
+    order_page_records,
     parse_account_privileges,
     parse_awaiting_feedback_count,
     parse_customer_service_metric,
@@ -58,7 +59,7 @@ from ..seller_ops import (
     utc_month_bounds,
     utc_rolling_days_bounds,
 )
-from .errors import EbayAuthError, EbayError, EbayPartialFailure
+from .errors import EbayAuthError, EbayError, EbayParseError, EbayPartialFailure
 from .scopes import CORE_SCOPE, SCOPE_IDENTITY_READONLY, has_legacy_xml_authorization
 
 _LOGGER = logging.getLogger(__name__)
@@ -177,6 +178,7 @@ class RestApisClientMixin:
         ]
         merged: dict[str, dict[str, Any]] = {}
         truncated = False
+        evidence_incomplete = False
         for filter_value in filters:
             offset = 0
             page = 0
@@ -191,21 +193,36 @@ class RestApisClientMixin:
                     },
                     partial_category="orders",
                 )
-                orders = payload.get("orders") or []
-                for raw in orders:
+                records, incomplete = order_page_records(payload)
+                if incomplete:
+                    raise EbayParseError("eBay order response was incomplete")
+                parsed_ids = 0
+                for raw in records:
                     normalized = normalize_order(raw, now=now)
-                    if normalized.get("order_id"):
-                        merged[normalized["order_id"]] = normalized
+                    if normalized.pop("_line_items_unreadable", False):
+                        evidence_incomplete = True
+                    order_id = normalized.get("order_id")
+                    if order_id:
+                        merged[str(order_id)] = normalized
+                        parsed_ids += 1
+                if records and parsed_ids == 0:
+                    raise EbayParseError("eBay order response was incomplete")
+                orders_field = payload.get("orders")
+                page_len = (
+                    len(orders_field)
+                    if isinstance(orders_field, list)
+                    else len(records)
+                )
                 offset += ORDERS_PAGE_LIMIT
-                if not orders:
+                if page_len == 0:
                     break
                 if _offset_past_total(offset, payload):
                     break
-                if payload.get("total") is None and len(orders) < ORDERS_PAGE_LIMIT:
+                if payload.get("total") is None and page_len < ORDERS_PAGE_LIMIT:
                     break
             else:
                 truncated = True
-        return summarize_orders(list(merged.values())), truncated
+        return summarize_orders(list(merged.values())), truncated or evidence_incomplete
 
     async def async_fetch_payment_disputes(self) -> tuple[dict[str, Any], bool]:
         """Fetch open payment dispute summaries."""

@@ -15,6 +15,7 @@ from custom_components.ebay.api import EbayApiClient
 from custom_components.ebay.clients.errors import (
     EbayApiError,
     EbayAuthError,
+    EbayParseError,
     EbayPartialFailure,
     build_api_failure,
     classify_rest_status,
@@ -309,9 +310,38 @@ def test_fetch_orders_and_disputes() -> None:
     orders, truncated = asyncio.run(client.async_fetch_orders())
     assert truncated is False
     assert orders["awaiting_shipment"] == 1
+    assert orders["by_id"]["o1"]["item_id"] == "1"
     disputes, d_truncated = asyncio.run(client.async_fetch_payment_disputes())
     assert d_truncated is False
     assert disputes["open_count"] == 1
+
+
+def test_fetch_orders_malformed_page_does_not_return_zero_counts() -> None:
+    """A junk order collection fails closed instead of publishing an empty summary."""
+    client = _client([_Response(json_payload={"orders": "not-a-list", "total": 3})])
+    with pytest.raises(EbayParseError):
+        asyncio.run(client.async_fetch_orders())
+
+    nested = _client(
+        [
+            _Response(
+                json_payload={
+                    "orders": {
+                        "orderId": "nested-1",
+                        "orderPaymentStatus": "PAID",
+                        "orderFulfillmentStatus": "NOT_STARTED",
+                        "lineItems": {"legacyItemId": "42", "title": "Nested line"},
+                    },
+                    "total": 1,
+                }
+            ),
+            _Response(json_payload={"orders": [], "total": 0}),
+        ]
+    )
+    orders, truncated = asyncio.run(nested.async_fetch_orders())
+    assert truncated is False
+    assert orders["awaiting_shipment"] == 1
+    assert orders["by_id"]["nested-1"]["listing_ids"] == ["42"]
 
 
 def test_fetch_standards_feedback_messages() -> None:
