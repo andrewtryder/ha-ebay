@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
 
 # Trading Site ID → Sell marketplace ID. Locale variants share a marketplace
 # and select language via Accept-Language (see SITE_ID_TO_ACCEPT_LANGUAGE).
@@ -154,23 +153,3 @@ def capability_supported(site_id: str, capability: str) -> bool:
     """Return whether ``capability`` is supported for the site."""
     caps = capabilities_for_site(site_id)
     return bool(getattr(caps, capability, False))
-
-
-def marketplace_matrix_rows() -> list[dict[str, Any]]:
-    """Return Site ID × marketplace × capability rows for tests."""
-    rows: list[dict[str, Any]] = []
-    for site_id, marketplace in SITE_ID_TO_MARKETPLACE.items():
-        caps = capabilities_for_marketplace(marketplace)
-        rows.append(
-            {
-                "site_id": site_id,
-                "marketplace": marketplace,
-                "accept_language": accept_language_for_site(site_id),
-                "seller_standards": caps.seller_standards,
-                "customer_service_metrics": caps.customer_service_metrics,
-                "traffic_report": caps.traffic_report,
-                "finances": caps.finances,
-                "account_privileges": caps.account_privileges,
-            }
-        )
-    return rows
