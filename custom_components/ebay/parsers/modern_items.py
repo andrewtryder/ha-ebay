@@ -347,6 +347,32 @@ def normalize_modern_selling_listing(
     }
 
 
+def _buyer_metadata(
+    item: dict[str, Any], item_id: str, browse_detail: dict[str, Any] | None
+) -> tuple[int | None, str | None, str | None]:
+    """Extract metadata shared by watched and bidding items."""
+    bid_count = _item_bid_count(item)
+    if bid_count is None and isinstance(browse_detail, dict):
+        bid_count = _to_int(browse_detail.get("bidCount"))
+
+    raw_title = browse_detail.get("title") if isinstance(browse_detail, dict) else None
+    title = (
+        str(raw_title).strip()
+        if isinstance(raw_title, str) and raw_title.strip()
+        else None
+    )
+    raw_url = (
+        browse_detail.get("itemWebUrl") if isinstance(browse_detail, dict) else None
+    )
+    url = (
+        str(raw_url).strip()
+        if isinstance(raw_url, str) and raw_url.strip()
+        else _listing_url(item_id)
+    )
+
+    return bid_count, title, url
+
+
 def normalize_modern_watched_item(
     entry: dict[str, Any],
     *,
@@ -379,9 +405,7 @@ def normalize_modern_watched_item(
         end_time = parse_ebay_time(browse_detail.get("itemEndDate"))
     seconds_left = _seconds_left(end_time, now)
 
-    bid_count = _item_bid_count(item)
-    if bid_count is None and isinstance(browse_detail, dict):
-        bid_count = _to_int(browse_detail.get("bidCount"))
+    bid_count, title, url = _buyer_metadata(item, item_id, browse_detail)
 
     listing_type = _browse_listing_type(browse_detail)
     if listing_type is None:
@@ -391,21 +415,6 @@ def normalize_modern_watched_item(
             pricing = item["itemTerms"].get("pricingTerms")
             if isinstance(pricing, dict) and pricing.get("fixedPrice") is not None:
                 listing_type = "FixedPriceItem"
-
-    raw_title = browse_detail.get("title") if isinstance(browse_detail, dict) else None
-    title = (
-        str(raw_title).strip()
-        if isinstance(raw_title, str) and raw_title.strip()
-        else None
-    )
-    raw_url = (
-        browse_detail.get("itemWebUrl") if isinstance(browse_detail, dict) else None
-    )
-    url = (
-        str(raw_url).strip()
-        if isinstance(raw_url, str) and raw_url.strip()
-        else _listing_url(item_id)
-    )
 
     return {
         "kind": "watched",
@@ -491,24 +500,7 @@ def normalize_modern_bidding_item(
             elif status_upper == "OUTBID":
                 winning = False
 
-    bid_count = _item_bid_count(item)
-    if bid_count is None and isinstance(browse_detail, dict):
-        bid_count = _to_int(browse_detail.get("bidCount"))
-
-    raw_title = browse_detail.get("title") if isinstance(browse_detail, dict) else None
-    title = (
-        str(raw_title).strip()
-        if isinstance(raw_title, str) and raw_title.strip()
-        else None
-    )
-    raw_url = (
-        browse_detail.get("itemWebUrl") if isinstance(browse_detail, dict) else None
-    )
-    url = (
-        str(raw_url).strip()
-        if isinstance(raw_url, str) and raw_url.strip()
-        else _listing_url(item_id)
-    )
+    bid_count, title, url = _buyer_metadata(item, item_id, browse_detail)
 
     return {
         "kind": "bidding",
