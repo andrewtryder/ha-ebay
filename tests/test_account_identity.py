@@ -1378,10 +1378,13 @@ async def test_reauth_legitimate_username_rename_succeeds(
 
 
 @pytest.mark.asyncio
-async def test_reauth_fails_closed_legacy_userid_only_entry_untouched(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    "candidate_type", [AccountIdentifierType.USER_ID, AccountIdentifierType.EIASTOKEN]
+)
+async def test_reauth_fails_closed_legacy_userid_entry_untouched(
+    monkeypatch: pytest.MonkeyPatch, candidate_type: AccountIdentifierType
 ) -> None:
-    """Legacy entry with only UserID fallback aborts reauth account_unverifiable and leaves entry untouched."""
+    """A legacy UserID-only entry cannot be rebound using either identity type."""
     legacy_entry = Mock()
     legacy_entry.entry_id = "entry-legacy-reauth"
     legacy_entry.unique_id = "production:client-id"
@@ -1403,16 +1406,29 @@ async def test_reauth_fails_closed_legacy_userid_only_entry_untouched(
         "entry_id": legacy_entry.entry_id,
     }
     flow._data = _flow_data()
-
-    # Reauth grant returns only USER_ID even with matching username
-    userid_identity = AccountIdentity(
-        account_id="legacy_seller",
+    candidate = AccountIdentity(
+        account_id=(
+            "legacy_seller"
+            if candidate_type == AccountIdentifierType.USER_ID
+            else "eias_new_candidate"
+        ),
         username="legacy_seller",
-        identifier_type=AccountIdentifierType.USER_ID,
+        identifier_type=candidate_type,
         binding_state=AccountBindingState.VERIFIED,
     )
     monkeypatch.setattr(flow, "_get_reauth_entry", lambda: legacy_entry)
-    _mock_identity_verification(monkeypatch, userid_identity)
+    _mock_identity_verification(monkeypatch, candidate)
+    if candidate_type == AccountIdentifierType.EIASTOKEN:
+        prior = AccountIdentity(
+            account_id="legacy_seller",
+            username="legacy_seller",
+            identifier_type=AccountIdentifierType.USER_ID,
+            binding_state=AccountBindingState.VERIFIED,
+        )
+        monkeypatch.setattr(
+            "custom_components.ebay.config_flow.async_verify_entry_existing_identity",
+            AsyncMock(return_value=prior),
+        )
 
     res = await flow.async_oauth_create_entry(
         _oauth_result("candidate_acc", "candidate_ref")
@@ -1420,74 +1436,6 @@ async def test_reauth_fails_closed_legacy_userid_only_entry_untouched(
 
     assert res["type"] == "abort"
     assert res["reason"] == "account_unverifiable"
-    # Strict immutability verification: entry remains completely untouched
-    assert legacy_entry.data == orig_data
-    assert legacy_entry.title == "eBay (legacy_seller)"
-    assert legacy_entry.options == orig_options
-    assert legacy_entry.data["token"]["refresh_token"] == "orig_ref"
-
-
-@pytest.mark.asyncio
-async def test_reauth_fails_closed_legacy_entry_candidate_eias_untouched(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Legacy entry with only UserID attempting reauth with EIASToken aborts account_unverifiable and leaves entry untouched."""
-    legacy_entry = Mock()
-    legacy_entry.entry_id = "entry-legacy-reauth"
-    legacy_entry.unique_id = "production:client-id"
-    legacy_entry.title = "eBay (legacy_seller)"
-    orig_data = {
-        CONF_ENVIRONMENT: "production",
-        CONF_CLIENT_ID: "client-id",
-        CONF_ACCOUNT_USERNAME: "legacy_seller",
-        "token": {"access_token": "orig_acc", "refresh_token": "orig_ref"},
-    }
-    legacy_entry.data = dict(orig_data)
-    orig_options = {"feedbacks": True}
-    legacy_entry.options = dict(orig_options)
-
-    flow = EbayConfigFlow()
-    flow.hass = Mock()
-    flow.context = {
-        "source": config_entries.SOURCE_REAUTH,
-        "entry_id": legacy_entry.entry_id,
-    }
-    flow._data = _flow_data()
-
-    # Reauth grant returns EIASToken, but prior legacy identity only has UserID fallback
-    candidate_eias_identity = AccountIdentity(
-        account_id="eias_new_candidate",
-        username="legacy_seller",
-        identifier_type=AccountIdentifierType.EIASTOKEN,
-        binding_state=AccountBindingState.VERIFIED,
-    )
-    prior_userid_identity = AccountIdentity(
-        account_id="legacy_seller",
-        username="legacy_seller",
-        identifier_type=AccountIdentifierType.USER_ID,
-        binding_state=AccountBindingState.VERIFIED,
-    )
-    monkeypatch.setattr(flow, "_get_reauth_entry", lambda: legacy_entry)
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_verify_authenticated_account",
-        AsyncMock(return_value=candidate_eias_identity),
-    )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_verify_entry_existing_identity",
-        AsyncMock(return_value=prior_userid_identity),
-    )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_get_clientsession",
-        lambda hass: Mock(),
-    )
-
-    res = await flow.async_oauth_create_entry(
-        _oauth_result("candidate_acc", "candidate_ref")
-    )
-
-    assert res["type"] == "abort"
-    assert res["reason"] == "account_unverifiable"
-    # Strict immutability verification: entry remains completely untouched
     assert legacy_entry.data == orig_data
     assert legacy_entry.title == "eBay (legacy_seller)"
     assert legacy_entry.options == orig_options
