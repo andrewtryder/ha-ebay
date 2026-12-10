@@ -22,6 +22,7 @@ from .api import (
     EbayError,
 )
 from .clients.errors import API_WARNINGS_STATE_ATTR_MAX
+from .clients.scopes import resolve_effective_granted_scopes
 from .parsers.xml import _duration_ms
 from .sections import enabled_sections_for_options
 from .const import (
@@ -411,7 +412,10 @@ class EbayDataUpdateCoordinator(EbayEventMixin, DataUpdateCoordinator[dict[str, 
                 "account_privileges_enabled": account_privileges_enabled,
                 "finances_enabled": finances_enabled,
                 "ending_soon_threshold_seconds": self.ending_soon_threshold_seconds,
-                "granted_scopes": self.entry.data.get(CONF_OAUTH_SCOPES),
+                "granted_scopes": resolve_effective_granted_scopes(
+                    self.entry.data.get(CONF_OAUTH_SCOPES),
+                    self.entry.data.get("token"),
+                ),
                 "sections": due_sections,
                 "previous": self.data,
             }

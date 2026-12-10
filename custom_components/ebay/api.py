@@ -9,6 +9,7 @@ from typing import Any
 
 import aiohttp
 
+from .clients.buyer_provider import BuyerDataProvider
 from .clients.capabilities import ApiCapabilityCache
 from .clients.endpoints import endpoints_for
 from .clients.errors import (
@@ -77,6 +78,7 @@ class EbayApiClient(
         rate_limit_tracker: Any | None = None,
         retry_policy: Any | None = None,
         allow_trading_xml: bool = True,
+        buyer_provider: BuyerDataProvider | None = None,
     ) -> None:
         self._session = session
         self._oauth_session = oauth_session
@@ -112,6 +114,8 @@ class EbayApiClient(
         self._granted_scopes_snapshot: set[str] | None = None
         self._enabled_modern_capabilities: list[str] | None = None
         self._modern_refresh_budget: dict[str, Any] | None = None
+        self._token_response_scopes: set[str] | None = None
+        self._buyer_provider: BuyerDataProvider | None = buyer_provider
 
     def get_modern_api_diagnostics(self) -> dict[str, Any]:
         """Return sanitized modern GraphQL/REST capability and cooldown diagnostics."""

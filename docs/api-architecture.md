@@ -52,14 +52,15 @@ This document details the architectural design, API transport layer, capability-
 
 ## 2. Provider Routing & Compatibility Layer
 
-`SectionFetchMixin` selects the provider for each section/sub-collection independently using `ApiCapabilityCache`:
+`SectionFetchMixin` selects the provider for each seller/identity operation independently using `ApiCapabilityCache`, while `ScopeAwareBuyerDataProvider` (`clients/buyer_provider.py`) isolates buyer watchlist/bidding (`GetMyeBayBuying` vs. optional GraphQL `userWatchList` / `userBiddingActivity`). In v2.0.0, **API modernization is intentionally distinct from complete Trading XML retirement**:
 
-1. **Modern GraphQL + REST (Preferred when enabled, authorized & entitled)**:
-   - Controlled explicitly by `auth_mode` (`legacy`, `dual`, `modern_only`), `modern_api_enabled`, granular `modern_capabilities`, and `ApiCapabilityCache`: dual-mode grants respect `modern_api_enabled = False` cleanly, whereas `modern_only` requires `modern_api_enabled = True` and never falls back to Trading XML.
+1. **Modern GraphQL + REST (Preferred for authorized & verified seller/identity operations)**:
+   - Controlled explicitly by `auth_mode` (`dual` [Recommended], `legacy`, `modern_only`), `modern_api_enabled`, granular `modern_capabilities` (seller-only by default; restricted buyer GraphQL capabilities are optional and off by default), and `ApiCapabilityCache`.
    - Requires the exact read-only OAuth scope for the operation, a supported eBay marketplace (`X-EBAY-C-MARKETPLACE-ID`), and no prior permanent `HTTP 403` / `FORBIDDEN` denial recorded for that account.
-   - Grants lacking `CORE_SCOPE` (`COMPLETE_MODERN`, `PARTIAL_MODERN`, `NO_APPLICABLE_AUTH`) execute **zero Trading XML calls** across polling, feedback username resolution, and identity checks.
-2. **Trading XML Compatibility Fallback (`TradingClientMixin`)**:
-   - Retained for existing installations carrying only `https://api.ebay.com/oauth/api_scope`, for operations where an application receives `HTTP 403` entitlement denial from eBay's GraphQL gateway, and for lifetime view counts (`GetSellerList.HitCount`, which is not exposed in `eBay_Graph.graphqls`).
+   - Buyer GraphQL (`userWatchList`, `userBiddingActivity`) is activated independently **only** when the token response explicitly grants `buy.watchlist.read` / `buy.auction.read` (no eBay Application Growth Check is required for ordinary use).
+   - `modern_only` mode enforces **zero Trading XML calls** and requires explicit user confirmation before disabling existing buying functionality or seller XML telemetry; grants missing `CORE_SCOPE` (`COMPLETE_MODERN`, `PARTIAL_MODERN`, `NO_APPLICABLE_AUTH`) also execute zero Trading XML calls.
+2. **Trading XML Compatibility Layer (`TradingClientMixin` & `TradingXmlBuyerProvider`)**:
+   - Retained for existing v1.3.0 installations in `legacy` mode, for buyer watchlist/bidding (`GetMyeBayBuying`) via `TradingXmlBuyerProvider` for users without restricted buyer GraphQL permissions, for operations where an application receives `HTTP 403` entitlement denial from eBay's GraphQL gateway, and for unresolved seller telemetry (`GetSellerList.HitCount` lifetime view counts, which are not exposed in `eBay_Graph.graphqls`) until explicit retirement decisions are made.
    - Non-permission errors (`HTTP 401`, malformed payloads, transient `5xx` or timeouts) never trigger silent XML fallback.
 
 ---

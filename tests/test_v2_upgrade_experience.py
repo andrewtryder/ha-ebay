@@ -1644,7 +1644,8 @@ async def test_partial_grant_preserves_rest_permissions_and_blocks_incomplete_mo
     hass: HomeAssistant,
 ) -> None:
     """Partial grants cannot drop optional REST scopes, force incomplete modern_only, or auto-promote legacy."""
-    # 1. Options flow & adjust_capabilities reject modern_only missing required enabled capabilities.
+    # 1. Options flow & adjust_capabilities accept seller-only modern_only (turning off buying)
+    # and reject modern_only when required selling listings or partial buyer pair is missing.
     entry = MockConfigEntry(
         domain=DOMAIN,
         entry_id="partial_guard_1",
@@ -1657,23 +1658,43 @@ async def test_partial_grant_preserves_rest_permissions_and_blocks_incomplete_mo
 
     opt_flow = EbayOptionsFlow(entry)
     opt_flow.hass = hass
-    bad_opt = await opt_flow.async_step_api_authorization(
+    seller_only_opt = await opt_flow.async_step_api_authorization(
+        {
+            CONF_AUTH_MODE: AUTH_MODE_MODERN_ONLY,
+            CONF_MODERN_CAPABILITIES: [MODERN_CAPABILITY_LISTINGS],
+        }
+    )
+    assert seller_only_opt["type"] == "menu"
+    assert seller_only_opt["step_id"] == "confirm_modern_only"
+    assert opt_flow._draft is not None
+    assert opt_flow._draft["buying_enabled"] is True
+
+    confirmed_opt = await opt_flow.async_step_confirm_modern_only_apply()
+    assert confirmed_opt["type"] == "menu"
+    assert confirmed_opt["step_id"] == "init"
+    assert opt_flow._draft["buying_enabled"] is False
+
+    # Partial buyer capability (only watchlist without bidding) or missing listings is rejected.
+    opt_flow_bad = EbayOptionsFlow(entry)
+    opt_flow_bad.hass = hass
+    bad_opt = await opt_flow_bad.async_step_api_authorization(
         {
             CONF_AUTH_MODE: AUTH_MODE_MODERN_ONLY,
             CONF_MODERN_CAPABILITIES: [
-                MODERN_CAPABILITY_LISTINGS
-            ],  # missing buying watchlist/bidding
+                MODERN_CAPABILITY_LISTINGS,
+                "watchlist",
+            ],  # partial buyer pair
         }
     )
     assert bad_opt["errors"] == {
         CONF_MODERN_CAPABILITIES: "modern_only_missing_required_capabilities"
     }
-    bad_gen = await opt_flow.async_step_general(
+    bad_gen = await opt_flow_bad.async_step_general(
         {
             CONF_POLL_INTERVAL: 15,
             CONF_AUTH_MODE: AUTH_MODE_MODERN_ONLY,
             CONF_MODERN_API_ENABLED: True,
-            CONF_MODERN_CAPABILITIES: [MODERN_CAPABILITY_LISTINGS],
+            CONF_MODERN_CAPABILITIES: [MODERN_CAPABILITY_OFFERS],  # missing listings
         }
     )
     assert bad_gen["errors"] == {
@@ -1690,7 +1711,7 @@ async def test_partial_grant_preserves_rest_permissions_and_blocks_incomplete_mo
     bad_adj = await adj_flow.async_step_adjust_capabilities(
         {
             CONF_AUTH_MODE: AUTH_MODE_MODERN_ONLY,
-            CONF_MODERN_CAPABILITIES: [MODERN_CAPABILITY_LISTINGS],
+            CONF_MODERN_CAPABILITIES: [MODERN_CAPABILITY_OFFERS],  # missing listings
         }
     )
     assert bad_adj["errors"] == {

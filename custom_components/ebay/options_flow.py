@@ -10,17 +10,22 @@ import voluptuous as vol
 
 from .clients.scopes import (
     CORE_SCOPE,
+    default_modern_capabilities_for_grant,
+    format_modern_only_loss_summary,
+    has_buyer_modern_scopes,
     has_core_scope,
     has_modern_core_scopes,
     infer_auth_mode,
     missing_required_modern_capabilities,
     missing_scopes_for_options,
+    modern_only_disables_buying,
+    modern_only_lost_functionality,
     normalize_modern_capabilities,
     parse_scope_set,
+    resolve_effective_granted_scopes,
 )
 from .const import (
     ALLOWED_PER_ITEM_CAPS,
-    ALL_MODERN_CAPABILITIES,
     AUTH_MODE_DUAL,
     AUTH_MODE_LEGACY,
     AUTH_MODE_MODERN_ONLY,
@@ -75,14 +80,19 @@ OPTIONS_MENU = [
 _MISSING_SCOPE_NOTE = "Reauthorization will be required when you save."
 
 _AUTH_MODE_LABELS: dict[str, str] = {
+    AUTH_MODE_DUAL: (
+        "Modern API upgrade — Recommended (Modern APIs + Trading XML for watchlist/bidding)"
+    ),
     AUTH_MODE_LEGACY: "Compatibility mode (Legacy Trading XML)",
-    AUTH_MODE_DUAL: "Modern API upgrade (Modern APIs + Trading XML fallback)",
-    AUTH_MODE_MODERN_ONLY: "Modern APIs only (GraphQL & REST, zero Trading XML)",
+    AUTH_MODE_MODERN_ONLY: (
+        "Modern APIs only (GraphQL & REST, zero Trading XML; "
+        "requires confirmation if features are lost)"
+    ),
 }
 
 _CAPABILITY_LABELS: dict[str, str] = {
-    "watchlist": "Buyer: Watchlist (buy.watchlist.read)",
-    "bidding": "Buyer: Bidding activity (buy.auction.read)",
+    "watchlist": "Buyer (optional, requires eBay Growth Check): Watchlist (buy.watchlist.read)",
+    "bidding": "Buyer (optional, requires eBay Growth Check): Bidding activity (buy.auction.read)",
     "listings": "Seller: Active & ended listings (sell.listing.read)",
     "offers": "Seller: Best offers / negotiations (sell.offer.read)",
     "orders": "Seller: Orders (sell.order.read)",
@@ -96,6 +106,7 @@ class EbayOptionsFlow(config_entries.OptionsFlow):
     def __init__(self, config_entry: config_entries.ConfigEntry | None = None) -> None:
         self._explicit_config_entry = config_entry
         self._draft: dict[str, Any] | None = None
+        self._pending_modern_only: dict[str, Any] | None = None
 
     @property
     def _config_entry(self) -> config_entries.ConfigEntry:
@@ -118,7 +129,10 @@ class EbayOptionsFlow(config_entries.OptionsFlow):
                 )
             except ValueError:
                 merged[CONF_PINNED_ITEM_PRICE_TARGETS] = []
-            granted = self._config_entry.data.get(CONF_OAUTH_SCOPES)
+            granted = resolve_effective_granted_scopes(
+                self._config_entry.data.get(CONF_OAUTH_SCOPES),
+                self._config_entry.data.get("token"),
+            )
             if (
                 CONF_AUTH_MODE not in merged
                 or merged.get(CONF_AUTH_MODE) not in AUTH_MODES
@@ -142,7 +156,10 @@ class EbayOptionsFlow(config_entries.OptionsFlow):
     def _missing_scope_note(self, *feature_keys: str) -> str:
         """Return a reauth hint when draft-enabled features lack granted scopes."""
         draft = self._ensure_draft()
-        granted = self._config_entry.data.get(CONF_OAUTH_SCOPES)
+        granted = resolve_effective_granted_scopes(
+            self._config_entry.data.get(CONF_OAUTH_SCOPES),
+            self._config_entry.data.get("token"),
+        )
         missing = missing_scopes_for_options(
             granted, draft, auth_mode=draft.get(CONF_AUTH_MODE)
         )
@@ -187,7 +204,10 @@ class EbayOptionsFlow(config_entries.OptionsFlow):
 
     def _auth_status_placeholders(self, draft: dict[str, Any]) -> dict[str, str]:
         """Return non-secret authorization mode, scope, and denial placeholders."""
-        granted_raw = self._config_entry.data.get(CONF_OAUTH_SCOPES)
+        granted_raw = resolve_effective_granted_scopes(
+            self._config_entry.data.get(CONF_OAUTH_SCOPES),
+            self._config_entry.data.get("token"),
+        )
         current_mode_key = infer_auth_mode(granted_raw, self._config_entry.options)
         current_mode = _AUTH_MODE_LABELS.get(current_mode_key, current_mode_key)
 
@@ -237,6 +257,11 @@ class EbayOptionsFlow(config_entries.OptionsFlow):
     ) -> config_entries.ConfigFlowResult:
         """Guided API authorization mode and modern capability upgrade step."""
         draft = self._ensure_draft()
+        granted = resolve_effective_granted_scopes(
+            self._config_entry.data.get(CONF_OAUTH_SCOPES),
+            self._config_entry.data.get("token"),
+        )
+        default_caps = default_modern_capabilities_for_grant(granted)
         errors: dict[str, str] = {}
         if user_input is not None:
             candidate = {**draft, **user_input}
@@ -246,16 +271,14 @@ class EbayOptionsFlow(config_entries.OptionsFlow):
                     user_input.get(CONF_MODERN_CAPABILITIES)
                 )
                 candidate[CONF_MODERN_CAPABILITIES] = (
-                    caps if caps is not None else list(ALL_MODERN_CAPABILITIES)
+                    caps if caps is not None else list(default_caps)
                 )
             else:
                 existing_caps = normalize_modern_capabilities(
                     candidate.get(CONF_MODERN_CAPABILITIES)
                 )
                 candidate[CONF_MODERN_CAPABILITIES] = (
-                    existing_caps
-                    if existing_caps is not None
-                    else list(ALL_MODERN_CAPABILITIES)
+                    existing_caps if existing_caps is not None else list(default_caps)
                 )
 
             if auth_mode not in AUTH_MODES:
@@ -264,21 +287,36 @@ class EbayOptionsFlow(config_entries.OptionsFlow):
                 candidate[CONF_AUTH_MODE] = auth_mode
                 candidate[CONF_MODERN_API_ENABLED] = auth_mode != AUTH_MODE_LEGACY
                 if auth_mode == AUTH_MODE_MODERN_ONLY:
-                    if not candidate[CONF_MODERN_CAPABILITIES] and (
+                    selected_caps = candidate[CONF_MODERN_CAPABILITIES]
+                    if not selected_caps and (
                         bool(candidate.get(CONF_BUYING_ENABLED, True))
                         or bool(candidate.get(CONF_SELLING_ENABLED, True))
                     ):
                         errors[CONF_MODERN_CAPABILITIES] = (
                             "modern_capabilities_required"
                         )
-                    elif missing_required_modern_capabilities(
-                        candidate, candidate[CONF_MODERN_CAPABILITIES]
-                    ):
+                    elif missing_required_modern_capabilities(candidate, selected_caps):
                         errors[CONF_MODERN_CAPABILITIES] = (
                             "modern_only_missing_required_capabilities"
                         )
 
             if not errors:
+                if auth_mode == AUTH_MODE_MODERN_ONLY:
+                    current_mode = infer_auth_mode(granted, self._config_entry.options)
+                    previous_mode = str(draft.get(CONF_AUTH_MODE) or current_mode)
+                    losses = modern_only_lost_functionality(
+                        candidate,
+                        candidate[CONF_MODERN_CAPABILITIES],
+                        granted_scopes=granted,
+                        previous_auth_mode=previous_mode,
+                    )
+                    if losses:
+                        self._pending_modern_only = {
+                            "candidate": candidate,
+                            "losses": losses,
+                            "current_mode": current_mode,
+                        }
+                        return await self.async_step_confirm_modern_only()
                 draft.update(candidate)
                 return await self.async_step_init()
             draft_for_form = candidate
@@ -287,7 +325,7 @@ class EbayOptionsFlow(config_entries.OptionsFlow):
 
         return self.async_show_form(
             step_id="api_authorization",
-            data_schema=_schema_api_authorization(draft_for_form),
+            data_schema=_schema_api_authorization(draft_for_form, granted=granted),
             errors=errors,
             description_placeholders=self._auth_status_placeholders(draft_for_form),
         )
@@ -297,6 +335,11 @@ class EbayOptionsFlow(config_entries.OptionsFlow):
     ) -> config_entries.ConfigFlowResult:
         """Edit general polling and modern API options."""
         draft = self._ensure_draft()
+        granted = resolve_effective_granted_scopes(
+            self._config_entry.data.get(CONF_OAUTH_SCOPES),
+            self._config_entry.data.get("token"),
+        )
+        default_caps = default_modern_capabilities_for_grant(granted)
         errors: dict[str, str] = {}
         if user_input is not None:
             candidate = {**draft, **user_input}
@@ -305,7 +348,7 @@ class EbayOptionsFlow(config_entries.OptionsFlow):
                     user_input.get(CONF_MODERN_CAPABILITIES)
                 )
                 candidate[CONF_MODERN_CAPABILITIES] = (
-                    caps if caps is not None else list(ALL_MODERN_CAPABILITIES)
+                    caps if caps is not None else list(default_caps)
                 )
             # If user toggled modern_api_enabled on without touching auth_mode,
             # promote legacy -> dual so existing opt-in callers transition cleanly.
@@ -332,19 +375,39 @@ class EbayOptionsFlow(config_entries.OptionsFlow):
                 selected_caps = normalize_modern_capabilities(
                     candidate.get(CONF_MODERN_CAPABILITIES)
                 )
-                if selected_caps is not None:
-                    if not selected_caps and (
-                        bool(candidate.get(CONF_BUYING_ENABLED, True))
-                        or bool(candidate.get(CONF_SELLING_ENABLED, True))
-                    ):
-                        errors[CONF_MODERN_CAPABILITIES] = (
-                            "modern_capabilities_required"
-                        )
-                    elif missing_required_modern_capabilities(candidate, selected_caps):
-                        errors[CONF_MODERN_CAPABILITIES] = (
-                            "modern_only_missing_required_capabilities"
-                        )
+                if selected_caps is None:
+                    selected_caps = list(default_caps)
+                if not selected_caps and (
+                    bool(candidate.get(CONF_BUYING_ENABLED, True))
+                    or bool(candidate.get(CONF_SELLING_ENABLED, True))
+                ):
+                    errors[CONF_MODERN_CAPABILITIES] = "modern_capabilities_required"
+                elif missing_required_modern_capabilities(candidate, selected_caps):
+                    errors[CONF_MODERN_CAPABILITIES] = (
+                        "modern_only_missing_required_capabilities"
+                    )
             if not errors:
+                if auth_mode == AUTH_MODE_MODERN_ONLY:
+                    selected_caps = normalize_modern_capabilities(
+                        candidate.get(CONF_MODERN_CAPABILITIES)
+                    )
+                    if selected_caps is None:
+                        selected_caps = list(default_caps)
+                    current_mode = infer_auth_mode(granted, self._config_entry.options)
+                    previous_mode = str(draft.get(CONF_AUTH_MODE) or current_mode)
+                    losses = modern_only_lost_functionality(
+                        candidate,
+                        selected_caps,
+                        granted_scopes=granted,
+                        previous_auth_mode=previous_mode,
+                    )
+                    if losses:
+                        self._pending_modern_only = {
+                            "candidate": candidate,
+                            "losses": losses,
+                            "current_mode": current_mode,
+                        }
+                        return await self.async_step_confirm_modern_only()
                 draft.update(candidate)
                 return await self.async_step_init()
             draft_for_form = candidate
@@ -352,7 +415,7 @@ class EbayOptionsFlow(config_entries.OptionsFlow):
             draft_for_form = draft
         return self.async_show_form(
             step_id="general",
-            data_schema=_schema_general(draft_for_form),
+            data_schema=_schema_general(draft_for_form, granted=granted),
             errors=errors,
             description_placeholders={
                 "missing_scope_note": self._missing_scope_note(
@@ -362,6 +425,71 @@ class EbayOptionsFlow(config_entries.OptionsFlow):
                 ),
             },
         )
+
+    async def async_step_confirm_modern_only(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        """Require explicit confirmation before entering modern-only mode with feature loss."""
+        _ = user_input
+        pending = self._pending_modern_only
+        if pending is None:
+            return await self.async_step_init()
+        return self.async_show_menu(
+            step_id="confirm_modern_only",
+            menu_options=[
+                "confirm_modern_only_keep_dual",
+                "confirm_modern_only_apply",
+                "confirm_modern_only_cancel",
+            ],
+            description_placeholders={
+                "current_mode": _AUTH_MODE_LABELS.get(
+                    str(pending["current_mode"]), str(pending["current_mode"])
+                ),
+                "lost_functionality_summary": format_modern_only_loss_summary(
+                    pending["losses"]
+                ),
+            },
+        )
+
+    async def async_step_confirm_modern_only_apply(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        """Confirm switching to modern-only mode and apply any confirmed feature reductions."""
+        _ = user_input
+        pending = self._pending_modern_only
+        self._pending_modern_only = None
+        if pending is None:
+            return await self.async_step_init()
+        draft = self._ensure_draft()
+        candidate = dict(pending["candidate"])
+        if "buying" in pending["losses"]:
+            candidate[CONF_BUYING_ENABLED] = False
+        draft.update(candidate)
+        return await self.async_step_init()
+
+    async def async_step_confirm_modern_only_keep_dual(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        """Use the recommended Modern API upgrade (dual) mode instead, preserving buying."""
+        _ = user_input
+        pending = self._pending_modern_only
+        self._pending_modern_only = None
+        if pending is None:
+            return await self.async_step_init()
+        draft = self._ensure_draft()
+        candidate = dict(pending["candidate"])
+        candidate[CONF_AUTH_MODE] = AUTH_MODE_DUAL
+        candidate[CONF_MODERN_API_ENABLED] = True
+        draft.update(candidate)
+        return await self.async_step_init()
+
+    async def async_step_confirm_modern_only_cancel(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        """Cancel the mode switch and preserve existing draft settings untouched."""
+        _ = user_input
+        self._pending_modern_only = None
+        return await self.async_step_init()
 
     async def async_step_buying_alerts(
         self, user_input: dict[str, Any] | None = None
@@ -383,6 +511,23 @@ class EbayOptionsFlow(config_entries.OptionsFlow):
                 for key, value in validate_price_options(candidate_for_validate).items()
                 if key != CONF_PINNED_ITEM_PRICE_TARGETS
             }
+            if (
+                bool(candidate.get(CONF_BUYING_ENABLED))
+                and draft.get(CONF_AUTH_MODE) == AUTH_MODE_MODERN_ONLY
+            ):
+                granted = resolve_effective_granted_scopes(
+                    self._config_entry.data.get(CONF_OAUTH_SCOPES),
+                    self._config_entry.data.get("token"),
+                )
+                selected_caps = normalize_modern_capabilities(
+                    draft.get(CONF_MODERN_CAPABILITIES)
+                )
+                if modern_only_disables_buying(selected_caps) and not (
+                    granted is not None and has_buyer_modern_scopes(granted)
+                ):
+                    errors[CONF_BUYING_ENABLED] = (
+                        "modern_only_buying_requires_growth_check"
+                    )
             if not errors:
                 draft.update(user_input)
                 draft[CONF_PINNED_ITEM_PRICE_TARGETS] = normalize_price_targets(
@@ -620,7 +765,10 @@ class EbayOptionsFlow(config_entries.OptionsFlow):
         if not draft.get(CONF_SELLING_ENABLED):
             draft[CONF_ANALYTICS_ENABLED] = False
 
-        granted = self._config_entry.data.get(CONF_OAUTH_SCOPES)
+        granted = resolve_effective_granted_scopes(
+            self._config_entry.data.get(CONF_OAUTH_SCOPES),
+            self._config_entry.data.get("token"),
+        )
         if missing_scopes_for_options(
             granted, draft, auth_mode=draft.get(CONF_AUTH_MODE)
         ):
@@ -662,10 +810,11 @@ class EbayOptionsFlow(config_entries.OptionsFlow):
 
 
 def _auth_mode_select_options() -> list[selector.SelectOptionDict]:
-    """Return understandable authorization mode options."""
+    """Return understandable authorization mode options, recommended path first."""
+    ordered = (AUTH_MODE_DUAL, AUTH_MODE_LEGACY, AUTH_MODE_MODERN_ONLY)
     return [
         selector.SelectOptionDict(value=mode, label=_AUTH_MODE_LABELS[mode])
-        for mode in AUTH_MODES
+        for mode in ordered
     ]
 
 
@@ -673,15 +822,17 @@ def _modern_capability_select_options() -> list[selector.SelectOptionDict]:
     """Return modern GraphQL capability select options."""
     return [
         selector.SelectOptionDict(value=cap, label=_CAPABILITY_LABELS.get(cap, cap))
-        for cap in ALL_MODERN_CAPABILITIES
+        for cap in _CAPABILITY_LABELS
     ]
 
 
-def _schema_api_authorization(options: dict[str, Any]) -> vol.Schema:
+def _schema_api_authorization(
+    options: dict[str, Any], *, granted: str | None = None
+) -> vol.Schema:
     """Build the guided API authorization upgrade schema."""
     current_caps = normalize_modern_capabilities(options.get(CONF_MODERN_CAPABILITIES))
     if current_caps is None:
-        current_caps = list(ALL_MODERN_CAPABILITIES)
+        current_caps = default_modern_capabilities_for_grant(granted)
     current_mode = str(options.get(CONF_AUTH_MODE) or AUTH_MODE_LEGACY)
     if current_mode not in AUTH_MODES:
         current_mode = AUTH_MODE_LEGACY
@@ -714,11 +865,13 @@ def _schema_api_authorization(options: dict[str, Any]) -> vol.Schema:
     )
 
 
-def _schema_general(options: dict[str, Any]) -> vol.Schema:
+def _schema_general(
+    options: dict[str, Any], *, granted: str | None = None
+) -> vol.Schema:
     """Build the General options schema."""
     current_caps = normalize_modern_capabilities(options.get(CONF_MODERN_CAPABILITIES))
     if current_caps is None:
-        current_caps = list(ALL_MODERN_CAPABILITIES)
+        current_caps = default_modern_capabilities_for_grant(granted)
     current_mode = str(options.get(CONF_AUTH_MODE) or AUTH_MODE_LEGACY)
     if current_mode not in AUTH_MODES:
         current_mode = AUTH_MODE_LEGACY

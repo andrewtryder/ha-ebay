@@ -334,3 +334,27 @@ def test_async_get_options_flow_uses_modern_zero_arg_options_flow() -> None:
     hass.config_entries.async_get_known_entry.assert_called_once_with(
         "entry_modern_options"
     )
+
+
+def test_confirm_modern_only_translations_present_in_config_and_options(
+    strings_json: dict[str, Any],
+) -> None:
+    """confirm_modern_only menu steps must have localized labels and descriptions."""
+    cfg_step = strings_json["config"]["step"]["confirm_modern_only"]
+    assert set(cfg_step["menu_options"]) == {
+        "confirm_modern_only_use_dual",
+        "confirm_modern_only_continue",
+        "confirm_modern_only_back",
+    }
+    assert set(cfg_step["menu_option_descriptions"]) == set(cfg_step["menu_options"])
+    assert "{lost_functionality_summary}" in cfg_step["description"]
+
+    opt_step = strings_json["options"]["step"]["confirm_modern_only"]
+    assert set(opt_step["menu_options"]) == {
+        "confirm_modern_only_keep_dual",
+        "confirm_modern_only_apply",
+        "confirm_modern_only_cancel",
+    }
+    assert set(opt_step["menu_option_descriptions"]) == set(opt_step["menu_options"])
+    assert "{current_mode}" in opt_step["description"]
+    assert "{lost_functionality_summary}" in opt_step["description"]

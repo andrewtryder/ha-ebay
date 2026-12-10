@@ -13,6 +13,7 @@ from ..const import (
     AUTH_MODE_MODERN_ONLY,
     AUTH_MODES,
     ALL_MODERN_CAPABILITIES,
+    BUYER_MODERN_CAPABILITIES,
     CONF_ANALYTICS_ENABLED,
     CONF_AUTH_MODE,
     CONF_BROWSE_ENRICHMENT_ENABLED,
@@ -20,6 +21,7 @@ from ..const import (
     CONF_MODERN_API_ENABLED,
     CONF_MODERN_CAPABILITIES,
     CONF_SELLING_ENABLED,
+    DEFAULT_MODERN_CAPABILITIES,
     MODERN_CAPABILITY_BIDDING,
     MODERN_CAPABILITY_COMMITMENTS,
     MODERN_CAPABILITY_LISTINGS,
@@ -50,6 +52,18 @@ SCOPE_FEEDBACK = "https://api.ebay.com/oauth/api_scope/commerce.feedback"
 SCOPE_MESSAGE = "https://api.ebay.com/oauth/api_scope/commerce.message"
 SCOPE_ACCOUNT_READONLY = "https://api.ebay.com/oauth/api_scope/sell.account.readonly"
 SCOPE_FINANCES = "https://api.ebay.com/oauth/api_scope/sell.finances"
+
+BUYER_MODERN_READ_SCOPES = (
+    SCOPE_BUY_WATCHLIST_READ,
+    SCOPE_BUY_AUCTION_READ,
+)
+
+SELLER_MODERN_READ_SCOPES = (
+    SCOPE_SELL_LISTING_READ,
+    SCOPE_SELL_OFFER_READ,
+    SCOPE_SELL_ORDER_READ,
+    SCOPE_SELL_COMMITMENT_READ,
+)
 
 MODERN_READ_SCOPES = (
     SCOPE_IDENTITY_READONLY,
@@ -154,10 +168,12 @@ def normalize_modern_capabilities(raw: Any) -> list[str] | None:
 
 def required_modern_capabilities_for_enabled_features(
     options: Mapping[str, Any],
+    *,
+    include_buyer: bool = False,
 ) -> list[str]:
     """Return modern capabilities required for enabled core Buying/Selling features."""
     required: list[str] = []
-    if bool(options.get(CONF_BUYING_ENABLED, True)):
+    if include_buyer and bool(options.get(CONF_BUYING_ENABLED, True)):
         required.extend((MODERN_CAPABILITY_WATCHLIST, MODERN_CAPABILITY_BIDDING))
     if bool(options.get(CONF_SELLING_ENABLED, True)):
         required.append(MODERN_CAPABILITY_LISTINGS)
@@ -168,15 +184,129 @@ def missing_required_modern_capabilities(
     options: Mapping[str, Any],
     capabilities: Iterable[str] | None,
 ) -> list[str]:
-    """Return required modern capabilities missing from ``capabilities``."""
+    """Return required modern capabilities missing from ``capabilities``.
+
+    Buyer capabilities (``watchlist`` and ``bidding``) are optional and off by
+    default because they require an eBay Application Growth Check per keyset.
+    When neither buyer capability is selected, seller-only ``modern_only``
+    configurations are valid (and turn off buying entities); if only one buyer
+    capability is selected while Buying is enabled, the missing pair is flagged.
+    """
     if capabilities is None:
         return []
     selected = set(capabilities)
+    buying_enabled = bool(options.get(CONF_BUYING_ENABLED, True))
+    partial_buyer = buying_enabled and bool(selected & set(BUYER_MODERN_CAPABILITIES))
     return [
         cap
-        for cap in required_modern_capabilities_for_enabled_features(options)
+        for cap in required_modern_capabilities_for_enabled_features(
+            options, include_buyer=partial_buyer
+        )
         if cap not in selected
     ]
+
+
+def modern_only_disables_buying(
+    capabilities_or_scopes: Iterable[str] | str | None,
+) -> bool:
+    """Return True when modern-only mode lacks both buyer capabilities/scopes."""
+    if capabilities_or_scopes is None:
+        return True
+    if isinstance(capabilities_or_scopes, str):
+        items = parse_scope_set(capabilities_or_scopes)
+        return not (
+            SCOPE_BUY_WATCHLIST_READ in items and SCOPE_BUY_AUCTION_READ in items
+        )
+    items = {str(item).strip() for item in capabilities_or_scopes}
+    if any(scope in items for scope in BUYER_MODERN_READ_SCOPES):
+        return not (
+            SCOPE_BUY_WATCHLIST_READ in items and SCOPE_BUY_AUCTION_READ in items
+        )
+    return not (
+        MODERN_CAPABILITY_WATCHLIST in items and MODERN_CAPABILITY_BIDDING in items
+    )
+
+
+def default_modern_capabilities_for_grant(
+    granted: str | set[str] | None,
+) -> list[str]:
+    """Return default modern capabilities for a grant without forcing buyer scopes.
+
+    Ordinary setups default to seller-only capabilities so restricted buyer
+    GraphQL scopes (requiring an Application Growth Check) are never requested
+    unless explicitly opted in. If the grant already includes buyer scopes,
+    preserve them in the default selection.
+    """
+    selected = set(DEFAULT_MODERN_CAPABILITIES)
+    granted_set = granted if isinstance(granted, set) else parse_scope_set(granted)
+    if SCOPE_BUY_WATCHLIST_READ in granted_set:
+        selected.add(MODERN_CAPABILITY_WATCHLIST)
+    if SCOPE_BUY_AUCTION_READ in granted_set:
+        selected.add(MODERN_CAPABILITY_BIDDING)
+    return [cap for cap in ALL_MODERN_CAPABILITIES if cap in selected]
+
+
+def modern_only_lost_functionality(
+    options: Mapping[str, Any],
+    capabilities: Iterable[str] | None = None,
+    *,
+    granted_scopes: str | set[str] | None = None,
+    previous_auth_mode: str | None = None,
+) -> list[str]:
+    """Return ordered functionality keys lost when entering ``modern_only`` mode."""
+    losses: list[str] = []
+    if bool(options.get(CONF_BUYING_ENABLED, True)):
+        buying_lost = (
+            modern_only_disables_buying(capabilities)
+            if capabilities is not None
+            else not has_buyer_modern_scopes(granted_scopes)
+        )
+        if buying_lost:
+            losses.append("buying")
+    if (
+        bool(options.get(CONF_SELLING_ENABLED, True))
+        and previous_auth_mode != AUTH_MODE_MODERN_ONLY
+    ):
+        losses.append("seller_xml_telemetry")
+    return losses
+
+
+def format_modern_only_loss_summary(losses: Iterable[str]) -> str:
+    """Format a user-facing summary of features lost when entering modern-only mode."""
+    messages: list[str] = []
+    for loss in losses:
+        if loss == "buying":
+            messages.append(
+                "- **Watchlist and bidding (`buying_enabled`) will be turned off** "
+                "(eBay restricts `buy.watchlist.read` and `buy.auction.read` unless "
+                "your developer keyset has an approved eBay Application Growth Check)."
+            )
+        elif loss == "seller_xml_telemetry":
+            messages.append(
+                "- **Legacy seller Trading XML telemetry will be disabled**, including "
+                "lifetime listing `views` (`GetSellerList.HitCount`) and automatic "
+                "Trading XML fallback (30-day rolling views remain available via "
+                "Sell Analytics if enabled)."
+            )
+    return "\n".join(messages)
+
+
+def has_buyer_modern_scopes(scopes: str | set[str] | None) -> bool:
+    """Return True when both restricted buyer GraphQL scopes are granted."""
+    granted = scopes if isinstance(scopes, set) else parse_scope_set(scopes)
+    return SCOPE_BUY_WATCHLIST_READ in granted and SCOPE_BUY_AUCTION_READ in granted
+
+
+def resolve_effective_granted_scopes(
+    stored_scopes: str | None,
+    token: Mapping[str, Any] | None = None,
+) -> str | None:
+    """Resolve effective granted scopes, preferring scopes from the token response."""
+    if isinstance(token, Mapping):
+        returned = token.get("scope")
+        if isinstance(returned, str) and returned.strip():
+            return join_scopes(parse_scope_set(returned))
+    return stored_scopes
 
 
 def lost_enabled_rest_module_scopes(
@@ -217,16 +347,21 @@ def lost_enabled_rest_module_scopes(
 
 
 def modern_scopes_for_options(options: Mapping[str, Any]) -> list[str]:
-    """Return read-only modern GraphQL/Identity scopes for enabled options and capabilities."""
+    """Return read-only modern GraphQL/Identity scopes for enabled options and capabilities.
+
+    Restricted buyer scopes (``buy.watchlist.read``, ``buy.auction.read``) are
+    optional and off by default; they are requested only when explicitly enabled
+    in ``CONF_MODERN_CAPABILITIES``.
+    """
     scopes: list[str] = [SCOPE_IDENTITY_READONLY]
     caps = normalize_modern_capabilities(options.get(CONF_MODERN_CAPABILITIES))
     buying_enabled = bool(options.get(CONF_BUYING_ENABLED, True))
     selling_enabled = bool(options.get(CONF_SELLING_ENABLED, True))
 
-    if buying_enabled:
-        if caps is None or MODERN_CAPABILITY_WATCHLIST in caps:
+    if buying_enabled and caps is not None:
+        if MODERN_CAPABILITY_WATCHLIST in caps:
             scopes.append(SCOPE_BUY_WATCHLIST_READ)
-        if caps is None or MODERN_CAPABILITY_BIDDING in caps:
+        if MODERN_CAPABILITY_BIDDING in caps:
             scopes.append(SCOPE_BUY_AUCTION_READ)
     if selling_enabled:
         if caps is None or MODERN_CAPABILITY_LISTINGS in caps:
@@ -303,6 +438,13 @@ def classify_grant_authorization(
     if not has_any_modern:
         return AuthorizationState.NO_APPLICABLE_AUTH
     required = set(modern_scopes_for_options(options or {}))
+    if (
+        options
+        and options.get(CONF_MODERN_CAPABILITIES) is None
+        and not bool(options.get(CONF_SELLING_ENABLED, True))
+        and bool(options.get(CONF_BUYING_ENABLED, True))
+    ):
+        required.update(BUYER_MODERN_READ_SCOPES)
     if SCOPE_IDENTITY_READONLY in granted_set and required.issubset(granted_set):
         return AuthorizationState.COMPLETE_MODERN
     return AuthorizationState.PARTIAL_MODERN
@@ -498,6 +640,7 @@ def missing_scopes_for_options(
     options: Mapping[str, Any],
     *,
     auth_mode: str | None = None,
+    include_optional_buyer: bool = True,
 ) -> dict[str, list[str]]:
     """Return enabled modules whose required scopes are not all granted."""
     granted_set = granted if isinstance(granted, set) else parse_scope_set(granted)
@@ -519,6 +662,7 @@ def missing_scopes_for_options(
             scope
             for scope in modern_scopes_for_options(options)
             if scope not in granted_set
+            and (include_optional_buyer or scope not in BUYER_MODERN_READ_SCOPES)
         ]
         if absent_modern:
             missing[CONF_MODERN_API_ENABLED] = absent_modern

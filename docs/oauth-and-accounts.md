@@ -90,11 +90,11 @@ When a new account is added or reauthorized:
 
 ### Authorization Modes & Modern Capabilities
 `ha-ebay` supports three explicit OAuth authorization modes selectable during setup and **Configure -> API authorization & modern upgrade** (or **General**):
-1. **Compatibility mode (`legacy`)**: Requests `https://api.ebay.com/oauth/api_scope` plus optional REST scopes; runs all core polling on Trading XML.
-2. **Modern API upgrade (`dual`)**: Requests `api_scope` alongside `commerce.identity.readonly` and selected modern GraphQL scopes, enabling safe `modern_api_enabled` opt-in, automatic Trading XML fallback on `HTTP 403` / `FORBIDDEN`, and seamless rollback.
-3. **Modern APIs only (`modern_only`)**: Requests `commerce.identity.readonly` plus granular `modern_capabilities` (`watchlist`, `bidding`, `listings`, `offers`, `orders`, `commitments`) — optionally retaining `api_scope` solely for REST Browse `getItem` title/image enrichment when `browse_enrichment_enabled` is enabled — locks `modern_api_enabled = True`, enforces **zero Trading XML calls** across polling, fallback, feedback lookup, identity verification, and manual refresh even when `api_scope` is present, and suppresses legacy-scope repair warnings.
+1. **Modern API upgrade — Recommended (`dual`)**: Requests `api_scope` alongside `commerce.identity.readonly` and selected modern GraphQL scopes (seller capabilities by default), preferring modern GraphQL/REST for identity and verified seller operations while keeping watchlist and bidding on Trading XML via `BuyerDataProvider` (unless optional buyer scopes are granted in the token) and preserving Trading XML fallback for unresolved seller telemetry (`GetSellerList` lifetime views) and `HTTP 403` / `FORBIDDEN` denials. **Ordinary use does not require an eBay Application Growth Check.**
+2. **Compatibility mode (`legacy`)**: Requests `https://api.ebay.com/oauth/api_scope` plus optional REST scopes; runs all core polling on Trading XML.
+3. **Modern APIs only (`modern_only`)**: Requests `commerce.identity.readonly` plus granular `modern_capabilities` (defaulting to seller capabilities `listings`, `offers`, `orders`, `commitments`) — optionally retaining `api_scope` solely for REST Browse `getItem` enrichment when `browse_enrichment_enabled` is enabled — locks `modern_api_enabled = True`, and enforces **zero Trading XML calls**. `ha-ebay` **never automatically disables existing buying functionality**: entering `modern_only` requires **explicit user confirmation** whenever buying (without Growth-Check buyer scopes `buy.watchlist.read`, `buy.auction.read`) or legacy seller XML telemetry would be lost.
 
-Existing v1.3.0 installations retain compatibility mode with zero forced reauthorization. Dual-verified accounts (`EIASToken` + `modern_user_id`) can transition to `modern_only` (zero-XML) with or without `api_scope` while preserving their existing Home Assistant config entry IDs, entity unique IDs, dashboards, automations, and recorder history.
+Existing v1.3.0 installations retain compatibility mode with zero forced reauthorization and can upgrade to **Modern API upgrade (Recommended)** (`dual`) or transition to `modern_only` while preserving their existing Home Assistant config entry IDs, entity unique IDs, dashboards, automations, and recorder history.
 
 ### Guided Existing-User Upgrade & Partial-Grant Recovery
 1. Open **Settings -> Devices & Services -> eBay -> Configure -> API authorization & modern upgrade**.
@@ -111,7 +111,7 @@ Existing v1.3.0 installations retain compatibility mode with zero forced reautho
 2. Click **User Tokens** -> **Get a Token from eBay via Your Application** and inspect the available user scopes.
 3. Confirm whether these modern scopes appear for your keyset:
    - Identity & Seller: `commerce.identity.readonly`, `sell.listing.read`, `sell.offer.read`, `sell.order.read`, `sell.commitment.read`, `sell.fulfillment.readonly`, `sell.analytics.readonly`
-   - Buyer GraphQL (may require eBay Developer Technical Support entitlement): `buy.watchlist.read`, `buy.auction.read`
+   - Buyer GraphQL (optional, off by default; requires an eBay Application Growth Check per keyset): `buy.watchlist.read`, `buy.auction.read`
 4. If required scopes are missing or return `HTTP 403` / `invalid_scope`, open an eBay Developer Technical Support ticket from your Developer Portal referencing your App ID (never share your Cert ID or tokens) and request enablement of the specific read-only scopes needed.
 
 ---

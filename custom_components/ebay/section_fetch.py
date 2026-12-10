@@ -6,6 +6,7 @@ per-API HTTP on client mixins under ``clients/``.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 import logging
 import time
 from datetime import datetime, UTC
@@ -13,6 +14,7 @@ from typing import Any
 
 import aiohttp
 
+from .clients.buyer_provider import ScopeAwareBuyerDataProvider
 from .clients.errors import (
     EbayAuthError,
     EbayError,
@@ -23,8 +25,6 @@ from .clients.errors import (
 )
 from .clients.graphql import ListingQuery
 from .clients.scopes import (
-    SCOPE_BUY_AUCTION_READ,
-    SCOPE_BUY_WATCHLIST_READ,
     SCOPE_FULFILLMENT_READONLY,
     SCOPE_SELL_COMMITMENT_READ,
     SCOPE_SELL_LISTING_READ,
@@ -33,6 +33,7 @@ from .clients.scopes import (
     missing_scopes_for_options,
     normalize_modern_capabilities,
     parse_scope_set,
+    resolve_effective_granted_scopes,
     resolve_provider_policy,
 )
 from .const import (
@@ -49,12 +50,10 @@ from .const import (
     CONF_MODERN_CAPABILITIES,
     CONF_SELLER_STANDARDS_ENABLED,
     CONF_SELLING_ENABLED,
-    MODERN_CAPABILITY_BIDDING,
     MODERN_CAPABILITY_COMMITMENTS,
     MODERN_CAPABILITY_LISTINGS,
     MODERN_CAPABILITY_OFFERS,
     MODERN_CAPABILITY_ORDERS,
-    MODERN_CAPABILITY_WATCHLIST,
     SECTION_ACCOUNT_PRIVILEGES,
     SECTION_ANALYTICS,
     SECTION_BUYING,
@@ -71,7 +70,6 @@ from .parsers.xml import _duration_ms
 from .parsers.trading_builders import (
     BEST_OFFERS_CALL_NAME,
     BEST_OFFERS_MAX_PAGES,
-    READ_ONLY_CALL_NAME,
     SELLER_LIST_CALL_NAME,
     SELLING_CALL_NAME,
     SOLD_UNSOLD_DURATION_DAYS,
@@ -373,11 +371,25 @@ class SectionFetchMixin:
         if browse_enrichment_enabled is not None:
             feature_options[CONF_BROWSE_ENRICHMENT_ENABLED] = browse_enrichment_enabled
 
-        if granted_scopes is not None:
-            granted_set = parse_scope_set(granted_scopes)
+        oauth_session = getattr(self, "_oauth_session", None)
+        oauth_token = (
+            getattr(oauth_session, "token", None) if oauth_session is not None else None
+        )
+        token_response_scopes = getattr(self, "_token_response_scopes", None)
+        effective_granted = resolve_effective_granted_scopes(
+            granted_scopes,
+            oauth_token if isinstance(oauth_token, Mapping) else None,
+        )
+        if effective_granted is not None:
+            granted_set = parse_scope_set(effective_granted)
             self._granted_scopes = set(granted_set)
             self._granted_scopes_explicit = True
             grant_for_classification: str | set[str] | None = granted_set
+        elif isinstance(token_response_scopes, set) and token_response_scopes:
+            granted_set = set(token_response_scopes)
+            self._granted_scopes = set(granted_set)
+            self._granted_scopes_explicit = True
+            grant_for_classification = granted_set
         else:
             granted_set = set(getattr(self, "_granted_scopes", set()) or set())
             self._granted_scopes_explicit = False
@@ -403,7 +415,10 @@ class SectionFetchMixin:
         if allow_modern:
             feature_options[CONF_MODERN_API_ENABLED] = True
         missing_by_feature = missing_scopes_for_options(
-            grant_for_classification, feature_options, auth_mode=policy.auth_mode
+            grant_for_classification,
+            feature_options,
+            auth_mode=policy.auth_mode,
+            include_optional_buyer=not has_legacy_xml,
         )
         missing_scope_features = sorted(missing_by_feature)
 
@@ -547,173 +562,25 @@ class SectionFetchMixin:
         )
 
         if SECTION_BUYING in sections and buying_enabled:
-            want_modern_watched = _can_use_modern(
-                ListingQuery.USER_WATCH_LIST.value,
-                (SCOPE_BUY_WATCHLIST_READ,),
-                capability=MODERN_CAPABILITY_WATCHLIST,
-            )
-            want_modern_bidding = _can_use_modern(
-                ListingQuery.USER_BIDDING_ACTIVITY.value,
-                (SCOPE_BUY_AUCTION_READ,),
-                capability=MODERN_CAPABILITY_BIDDING,
-            )
-            fetched_watched: dict[str, dict[str, Any]] = {}
-            fetched_bidding: dict[str, dict[str, Any]] = {}
-            watched_truncated = False
-            bidding_truncated = False
-            need_xml_watched = False
-            need_xml_bidding = False
-
-            if not want_modern_watched and not want_modern_bidding:
-                if has_legacy_xml:
-                    buying_denied = (
-                        capability_cache is not None
-                        and capability_cache.is_denied(
-                            f"trading:{READ_ONLY_CALL_NAME}",
-                            environment=env_name,
-                            site_id=self.site_id,
-                        )
-                    )
-                    if buying_denied:
-                        watched_truncated = True
-                        bidding_truncated = True
-                        partial_failures.append("buying_trading_unavailable")
-                        section_providers["watched"] = "unavailable"
-                        section_providers["bidding"] = "unavailable"
-                    else:
-                        try:
-                            (
-                                fetched_watched,
-                                fetched_bidding,
-                                watched_truncated,
-                                bidding_truncated,
-                            ) = await self._fetch_buying_pages()
-                            section_providers["watched"] = "trading_xml"
-                            section_providers["bidding"] = "trading_xml"
-                        except EbayTradingOperationUnavailableError as exc:
-                            _LOGGER.debug(
-                                "Trading GetMyeBayBuying unavailable error=%s",
-                                _safe_exception_context(exc),
-                            )
-                            if capability_cache is not None:
-                                reason = getattr(
-                                    exc, "reason", "operation_decommissioned"
-                                )
-                                capability_cache.fallback_reasons["watched"] = reason
-                                capability_cache.fallback_reasons["bidding"] = reason
-                            watched_truncated = True
-                            bidding_truncated = True
-                            partial_failures.append("buying_trading_unavailable")
-                            section_providers["watched"] = "unavailable"
-                            section_providers["bidding"] = "unavailable"
-                else:
-                    watched_truncated = True
-                    bidding_truncated = True
-                    partial_failures.append("buying_missing_scope")
-                    section_providers["watched"] = "unavailable"
-                    section_providers["bidding"] = "unavailable"
-            else:
-                if want_modern_watched:
-                    try:
-                        (
-                            fetched_watched,
-                            watched_truncated,
-                        ) = await self.async_fetch_modern_watchlist()
-                        section_providers["watched"] = "graphql"
-                    except EbayGraphQLPermissionError:
-                        if capability_cache is not None:
-                            capability_cache.fallback_reasons["watched"] = (
-                                "permission_denied"
-                            )
-                        if not has_legacy_xml:
-                            raise
-                        need_xml_watched = True
-                elif has_legacy_xml:
-                    need_xml_watched = True
-                else:
-                    watched_truncated = True
-                    section_providers["watched"] = "unavailable"
-
-                if want_modern_bidding:
-                    try:
-                        (
-                            fetched_bidding,
-                            bidding_truncated,
-                        ) = await self.async_fetch_modern_bidding()
-                        section_providers["bidding"] = "graphql"
-                    except EbayGraphQLPermissionError:
-                        if capability_cache is not None:
-                            capability_cache.fallback_reasons["bidding"] = (
-                                "permission_denied"
-                            )
-                        if not has_legacy_xml:
-                            raise
-                        need_xml_bidding = True
-                elif has_legacy_xml:
-                    need_xml_bidding = True
-                else:
-                    bidding_truncated = True
-                    section_providers["bidding"] = "unavailable"
-
-                if need_xml_watched or need_xml_bidding:
-                    buying_denied = (
-                        capability_cache is not None
-                        and capability_cache.is_denied(
-                            f"trading:{READ_ONLY_CALL_NAME}",
-                            environment=env_name,
-                            site_id=self.site_id,
-                        )
-                    )
-                    if buying_denied:
-                        if need_xml_watched:
-                            watched_truncated = True
-                            section_providers["watched"] = "unavailable"
-                        if need_xml_bidding:
-                            bidding_truncated = True
-                            section_providers["bidding"] = "unavailable"
-                        if "buying_trading_unavailable" not in partial_failures:
-                            partial_failures.append("buying_trading_unavailable")
-                    else:
-                        try:
-                            (
-                                xml_watched,
-                                xml_bidding,
-                                xml_watched_trunc,
-                                xml_bidding_trunc,
-                            ) = await self._fetch_buying_pages()
-                            if need_xml_watched:
-                                fetched_watched = xml_watched
-                                watched_truncated = xml_watched_trunc
-                                section_providers["watched"] = "trading_xml"
-                            if need_xml_bidding:
-                                fetched_bidding = xml_bidding
-                                bidding_truncated = xml_bidding_trunc
-                                section_providers["bidding"] = "trading_xml"
-                        except EbayTradingOperationUnavailableError as exc:
-                            _LOGGER.debug(
-                                "Trading GetMyeBayBuying fallback unavailable error=%s",
-                                _safe_exception_context(exc),
-                            )
-                            if capability_cache is not None:
-                                reason = getattr(
-                                    exc, "reason", "operation_decommissioned"
-                                )
-                                if need_xml_watched:
-                                    capability_cache.fallback_reasons["watched"] = (
-                                        reason
-                                    )
-                                if need_xml_bidding:
-                                    capability_cache.fallback_reasons["bidding"] = (
-                                        reason
-                                    )
-                            if need_xml_watched:
-                                watched_truncated = True
-                                section_providers["watched"] = "unavailable"
-                            if need_xml_bidding:
-                                bidding_truncated = True
-                                section_providers["bidding"] = "unavailable"
-                            if "buying_trading_unavailable" not in partial_failures:
-                                partial_failures.append("buying_trading_unavailable")
+            buyer_provider = getattr(self, "_buyer_provider", None)
+            if buyer_provider is None:
+                buyer_provider = ScopeAwareBuyerDataProvider(
+                    self,
+                    can_use_modern=_can_use_modern,
+                    has_legacy_xml=has_legacy_xml,
+                )
+            buyer_result = await buyer_provider.async_fetch_buying()
+            fetched_watched = buyer_result.watched
+            fetched_bidding = buyer_result.bidding
+            watched_truncated = buyer_result.watched_truncated
+            bidding_truncated = buyer_result.bidding_truncated
+            if buyer_result.watched_provider:
+                section_providers["watched"] = buyer_result.watched_provider
+            if buyer_result.bidding_provider:
+                section_providers["bidding"] = buyer_result.bidding_provider
+            for failure in buyer_result.partial_failures:
+                if failure not in partial_failures:
+                    partial_failures.append(failure)
 
             stabilize_estimated_end_times(fetched_watched, base.get("watched"))
             stabilize_estimated_end_times(fetched_bidding, base.get("bidding"))

@@ -1,6 +1,6 @@
 # eBay API modernization
 
-`ha-ebay` prefers modern eBay JSON (GraphQL and REST) APIs wherever documented contracts, OAuth scopes, and application entitlements are satisfied. Explicit `modern_only` mode enforces a strict zero-XML runtime policy (even when `api_scope` is retained solely for REST Browse buyer enrichment), while `dual` mode preserves Trading XML strictly as a capability-gated compatibility fallback until live production retirement gates pass.
+`ha-ebay` v2.0.0 uses a **hybrid GraphQL/REST/XML architecture** that prefers modern eBay JSON (GraphQL and REST) APIs wherever documented contracts, OAuth scopes, and application entitlements are verified. **API modernization is distinct from complete Trading XML retirement**: **Modern API upgrade (`dual`)** is the recommended migration path — it serves identity and verified seller operations over modern GraphQL/REST while retaining the isolated Trading XML buyer provider (`BuyerDataProvider` in `clients/buyer_provider.py`) and unresolved seller XML telemetry (`GetSellerList` lifetime views) without requiring an eBay Application Growth Check. Explicit `modern_only` mode enforces a strict zero-XML runtime policy and requires explicit user confirmation before disabling existing buying functionality or seller XML telemetry when restricted buyer GraphQL scopes (`buy.watchlist.read`, `buy.auction.read`) are not granted.
 
 ## Verified operation mapping
 

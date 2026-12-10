@@ -81,14 +81,8 @@ Import-ready blueprints cover several of these flows; see
 - Per-item sensors are disabled by default to avoid polluting your entity registry and recorder; you can enable individual sensors under the eBay device page or pin item IDs in Options to enable them automatically. Summary sensors provide a clean, capped `items` attribute list (with title, price, bids, end time, and item URL) for Lovelace dashboards. Items outside selection enter a grace period before cleanup (or use the cleanup button to remove them immediately)
 - Recent activity on event entities is memory-only and resets on restart or reload
 - Optional features need matching OAuth scopes; enabling them triggers reauthorization
-- **GraphQL Watchlist is experimental and blocked (`FORBIDDEN`):**
-  - Live authenticated testing of eBay's modern GraphQL endpoint confirmed that while the
-    `userWatchList` query schema was accepted, the resolver returned `FORBIDDEN`.
-  - The exact required OAuth scope or developer application entitlement is still unknown.
-    `buy.watchlist.read` remains an unverified candidate, not a confirmed requirement.
-  - Production Watchlist monitoring still uses Trading XML (`GetMyeBayBuying`) and remains
-    fully operational.
-  - Existing users should **not** delete/re-add the integration or attempt reauthorization to
-    troubleshoot this experimental GraphQL limitation.
-  - Detailed architectural findings and API contracts are documented in
-    **[docs/api-architecture.md](api-architecture.md)**.
+- **Hybrid GraphQL/REST/XML API architecture (`v2.0.0`):**
+  - **Recommended path (`Modern API upgrade` / `dual`):** Uses modern GraphQL and REST APIs for account identity and verified seller operations while keeping buyer watchlist/bidding (`GetMyeBayBuying`) behind `BuyerDataProvider` (`TradingXmlBuyerProvider`) and retaining XML compatibility for unresolved seller telemetry (`GetSellerList` lifetime views).
+  - **No Application Growth Check required for ordinary use:** Buyer GraphQL scopes (`buy.watchlist.read`, `buy.auction.read`) are optional and off by default because eBay restricts them per keyset via an Application Growth Check. They are activated independently only if your token explicitly grants them.
+  - **No silent buying disablement:** Existing buying functionality is preserved across upgrades; switching to zero-XML `modern_only` mode requires explicit confirmation if buying or legacy seller XML telemetry would be lost.
+  - Detailed architectural findings, API contracts, and deferred XML retirement gates are documented in **[docs/api-architecture.md](api-architecture.md)** and **[docs/modern-api-migration.md](modern-api-migration.md)**.

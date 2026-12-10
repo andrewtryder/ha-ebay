@@ -460,13 +460,29 @@ def test_modern_scopes_and_options_upgrade_helpers() -> None:
         "https://api.ebay.com/oauth/api_scope/commerce.feedback"
     )
 
-    # Default scopes_for_options unchanged unless CONF_MODERN_API_ENABLED is set
+    from custom_components.ebay.const import (
+        CONF_MODERN_CAPABILITIES,
+        MODERN_CAPABILITY_WATCHLIST,
+    )
+
+    # Default scopes_for_options unchanged unless CONF_MODERN_API_ENABLED is set,
+    # and optional buyer scopes remain off unless explicitly opted in.
     assert scopes_for_options({CONF_BUYING_ENABLED: True}) == CORE_SCOPE
+    default_upgraded = scopes_for_options(
+        {
+            CONF_BUYING_ENABLED: True,
+            CONF_SELLING_ENABLED: False,
+            CONF_MODERN_API_ENABLED: True,
+        }
+    )
+    assert SCOPE_IDENTITY_READONLY in default_upgraded
+    assert SCOPE_BUY_WATCHLIST_READ not in default_upgraded
     upgraded = scopes_for_options(
         {
             CONF_BUYING_ENABLED: True,
             CONF_SELLING_ENABLED: False,
             CONF_MODERN_API_ENABLED: True,
+            CONF_MODERN_CAPABILITIES: [MODERN_CAPABILITY_WATCHLIST],
         }
     )
     assert SCOPE_IDENTITY_READONLY in upgraded
@@ -688,6 +704,9 @@ def test_modern_only_and_dual_auth_modes_and_impossible_config_guards(
             }
         )
     )
+    assert step_res["type"] == "menu"
+    assert step_res["step_id"] == "confirm_modern_only"
+    step_res = asyncio.run(flow.async_step_confirm_modern_only_continue())
     assert step_res["type"] == "create_entry" or step_res["step_id"] == "auth"
     assert flow._data[CONF_AUTH_MODE] == AUTH_MODE_MODERN_ONLY
     assert flow._scopes_for_authorization() == scopes_for_options(
@@ -726,6 +745,7 @@ def test_modern_only_and_dual_auth_modes_and_impossible_config_guards(
     assert created["data"][CONF_AUTH_MODE] == AUTH_MODE_MODERN_ONLY
     assert created["options"][CONF_AUTH_MODE] == AUTH_MODE_MODERN_ONLY
     assert created["options"][CONF_MODERN_API_ENABLED] is True
+    assert created["options"][CONF_BUYING_ENABLED] is True
 
     # Partial modern_only setup missing required enabled capabilities aborts with insufficient_scopes
     partial_flow = EbayConfigFlow()
@@ -1020,10 +1040,10 @@ def test_dual_verified_account_transitions_to_zero_xml_retaining_core_scope_for_
     )
     entry.add_to_hass(hass)
 
-    # 1. Transition via Options flow to modern_only + browse_enrichment_enabled with zero forced reauth
+    # 1. Transition via Options flow to modern_only + browse_enrichment_enabled with explicit confirmation
     opt_flow = EbayOptionsFlow(entry)
     opt_flow.hass = hass
-    asyncio.run(
+    confirm_step = asyncio.run(
         opt_flow.async_step_general(
             {
                 CONF_AUTH_MODE: AUTH_MODE_MODERN_ONLY,
@@ -1032,6 +1052,9 @@ def test_dual_verified_account_transitions_to_zero_xml_retaining_core_scope_for_
             }
         )
     )
+    assert confirm_step["type"] == "menu"
+    assert confirm_step["step_id"] == "confirm_modern_only"
+    asyncio.run(opt_flow.async_step_confirm_modern_only_apply())
     with patch.object(
         hass.config_entries.flow, "async_init", AsyncMock()
     ) as reauth_init:
@@ -1040,6 +1063,7 @@ def test_dual_verified_account_transitions_to_zero_xml_retaining_core_scope_for_
     assert saved["type"] == "create_entry"
     assert saved["data"][CONF_AUTH_MODE] == AUTH_MODE_MODERN_ONLY
     assert saved["data"][CONF_BROWSE_ENRICHMENT_ENABLED] is True
+    assert saved["data"][CONF_BUYING_ENABLED] is True
     assert entry.unique_id == "production:EIAS-DURABLE-100"
 
     # 2. async_setup_entry honors modern_only + CORE_SCOPE and configures allow_trading_xml=False

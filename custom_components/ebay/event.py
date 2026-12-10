@@ -13,6 +13,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import (
     BIDDING_EVENT_TYPES,
+    CONF_BUYING_ENABLED,
     DOMAIN,
     SELLER_OPS_EVENT_TYPES,
     SELLING_EVENT_TYPES,
@@ -29,6 +30,7 @@ class EbayEventEntityDescription(EventEntityDescription):
     """Describe an eBay event entity."""
 
     kind: str
+    requires_buying: bool = False
 
 
 EVENTS = [
@@ -43,12 +45,14 @@ EVENTS = [
         translation_key="watching_activity",
         kind="watching",
         event_types=WATCHING_EVENT_TYPES,
+        requires_buying=True,
     ),
     EbayEventEntityDescription(
         key="bidding_activity",
         translation_key="bidding_activity",
         kind="bidding",
         event_types=BIDDING_EVENT_TYPES,
+        requires_buying=True,
     ),
     EbayEventEntityDescription(
         key="seller_ops_activity",
@@ -92,6 +96,17 @@ class EbayActivityEvent(CoordinatorEntity[EbayDataUpdateCoordinator], EventEntit
             "name": "eBay",
         }
         self._unsubscribe_event_callback: CALLBACK_TYPE | None = None
+
+    @property
+    def available(self) -> bool:
+        """Return False when the related buying section is disabled."""
+        if not super().available:
+            return False
+        if self.entity_description.requires_buying and not self.coordinator.options.get(
+            CONF_BUYING_ENABLED, True
+        ):
+            return False
+        return True
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:

@@ -120,6 +120,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         has_any_supported_core_scope,
         has_core_scope,
         has_modern_core_scopes,
+        resolve_effective_granted_scopes,
     )
     from .coordinator import EbayDataUpdateCoordinator
     from .storage import (
@@ -128,7 +129,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         async_load_repair_streaks,
     )
 
-    granted_scopes = entry.data.get(CONF_OAUTH_SCOPES)
+    granted_scopes = resolve_effective_granted_scopes(
+        entry.data.get(CONF_OAUTH_SCOPES),
+        entry.data.get("token"),
+    )
     options = {**DEFAULT_OPTIONS, **entry.options}
     effective_auth_mode = options.get(CONF_AUTH_MODE) or entry.data.get(CONF_AUTH_MODE)
     if effective_auth_mode == AUTH_MODE_MODERN_ONLY:

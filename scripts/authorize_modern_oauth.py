@@ -80,10 +80,12 @@ SELLER_AVAILABLE_SCOPES: tuple[str, ...] = (
     SCOPE_ANALYTICS_READONLY,
 )
 
-BUYER_PENDING_SCOPES: tuple[str, ...] = (
+BUYER_OPTIONAL_SCOPES: tuple[str, ...] = (
     SCOPE_BUY_WATCHLIST_READ,
     SCOPE_BUY_AUCTION_READ,
 )
+# Backward-compatible alias retained for scripts/tests.
+BUYER_PENDING_SCOPES = BUYER_OPTIONAL_SCOPES
 
 DEFAULT_SOURCE_ENV = Path(".env")
 DEFAULT_STATE_FILE = Path(".env.modern-test.state")
@@ -708,7 +710,10 @@ def main(argv: list[str] | None = None) -> int:
     prep.add_argument(
         "--include-buyer-scopes",
         action="store_true",
-        help="Include buy.watchlist.read and buy.auction.read (only after eBay approval).",
+        help=(
+            "Include optional buy.watchlist.read and buy.auction.read scopes "
+            "(off by default; requires an eBay Application Growth Check per keyset)."
+        ),
     )
 
     exch = sub.add_parser(

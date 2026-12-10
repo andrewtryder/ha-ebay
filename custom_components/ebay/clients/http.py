@@ -35,6 +35,7 @@ from .errors import (
     classify_rest_status,
     map_rest_failure_category,
 )
+from .scopes import parse_scope_set
 from .resilience import (
     BoundedRetryPolicy,
     EndpointFamily,
@@ -165,8 +166,11 @@ class RestClientMixin:
         return datetime.now(UTC) + TOKEN_REFRESH_MARGIN >= self._access_token_expires_at
 
     def _store_access_token(self, payload: dict[str, Any]) -> None:
-        """Cache an access token and its expiry."""
+        """Cache an access token, its expiry, and any token-response scopes."""
         self._access_token = payload["access_token"]
+        returned_scope = payload.get("scope")
+        if isinstance(returned_scope, str) and returned_scope.strip():
+            self._token_response_scopes = parse_scope_set(returned_scope)
         expires_in = _to_int(payload.get("expires_in"))
         if expires_in is None:
             self._access_token_expires_at = datetime.now(UTC)

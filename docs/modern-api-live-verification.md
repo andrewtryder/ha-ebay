@@ -25,9 +25,9 @@ Before running live parity tests on an eBay keyset:
    - **Base scope (Trading XML & REST Browse `getItem`)**: `https://api.ebay.com/oauth/api_scope`
      *(Note: Runtime `ha-ebay` decouples OAuth scope possession from provider selection — `modern_only` mode can retain `api_scope` solely for REST Browse enrichment while blocking 100% of Trading XML calls. Live **parity** comparison requires `api_scope` to fetch the XML baseline alongside modern APIs.)*
    - **Account identity (REST & GraphQL)**: `https://api.ebay.com/oauth/api_scope/commerce.identity.readonly`
-   - **Buyer GraphQL**:
-     - `https://api.ebay.com/oauth/api_scope/buy.watchlist.read`
-     - `https://api.ebay.com/oauth/api_scope/buy.auction.read`
+   - **Buyer GraphQL (optional, off by default)**:
+     - `https://api.ebay.com/oauth/api_scope/buy.watchlist.read` *(requires eBay Application Growth Check per keyset)*
+     - `https://api.ebay.com/oauth/api_scope/buy.auction.read` *(requires eBay Application Growth Check per keyset)*
    - **Seller GraphQL**:
      - `https://api.ebay.com/oauth/api_scope/sell.listing.read`
      - `https://api.ebay.com/oauth/api_scope/sell.offer.read`
@@ -45,9 +45,8 @@ Before running live parity tests on an eBay keyset:
 For isolated local live verification (keeping test credentials strictly separate from `.env` and from any running Home Assistant instance), use [`scripts/authorize_modern_oauth.py`](../scripts/authorize_modern_oauth.py):
 
 ```bash
-# Phase A (current): prepare consent URL with the 8 available seller/identity/REST scopes
-# (explicitly excludes buy.watchlist.read and buy.auction.read pending ticket 261209-000016;
-# requires EBAY_CALLBACK_URL in .env or --expected-callback-url for origin verification)
+# Standard (8 available seller/identity/REST scopes; excludes restricted buyer scopes):
+# requires EBAY_CALLBACK_URL in .env or --expected-callback-url for origin verification
 uv run --locked python scripts/authorize_modern_oauth.py prepare
 
 # Open the generated consent URL from .parity_reports/consent_url.local.txt in your browser,
@@ -58,7 +57,7 @@ uv run --locked python scripts/authorize_modern_oauth.py exchange
 
 # After consent, verify that your existing running Home Assistant instance continues operating normally.
 
-# Phase B (after eBay approves ticket 261209-000016): include buyer scopes
+# Optional (only for keysets with an approved eBay Application Growth Check for buyer scopes):
 uv run --locked python scripts/authorize_modern_oauth.py prepare --include-buyer-scopes
 ```
 
@@ -94,7 +93,7 @@ Sandbox accounts are safe for protocol/schema validation, but typically lack rea
 Live production execution is **strictly opt-in** and fails with exit code `2` unless `--allow-production` (or `EBAY_ALLOW_PRODUCTION=1`) is explicitly passed. All requests issued by `validate_modern_parity.py` are strictly read-only (`GET` REST calls, read-only GraphQL queries, read-only Trading XML reads).
 
 ```bash
-# Seller + identity parity + individual API probes (before ticket 261209-000016 approval)
+# Seller + identity parity + individual API probes (8 granted-scope features)
 uv run --locked python scripts/validate_modern_parity.py \
   --env-file .env.modern-test \
   --environment production \
@@ -102,7 +101,7 @@ uv run --locked python scripts/validate_modern_parity.py \
   --operations identity,selling,sold_unsold,active_offers,views \
   --probe-apis
 
-# Full production parity suite (after buyer scopes are approved; shows unmet waivers unless approved)
+# Full production parity suite (only if keyset has Growth Check approval for buyer scopes)
 uv run --locked python scripts/validate_modern_parity.py \
   --env-file .env.modern-test \
   --environment production \
@@ -238,9 +237,9 @@ The CLI prints a single sanitized JSON object containing zero tokens, client sec
 | `lifetime_views` | Waives unsupported `views.lifetime_views` (`GetSellerList.HitCount` has no modern lifetime equivalent; 30-day Sell Analytics is semantically distinct). |
 | `buyer_metadata_without_browse` | Waives buyer `watched`/`bidding` `title` requirement only if maintainer explicitly approves titleless buyer listings without Browse `getItem`. |
 
-### Per-Operation XML Retirement Gates
+### Per-Operation XML Retirement Gates (Post-v2.0.0 Deferral)
 
-No Trading XML operation may be deleted from `custom_components/ebay/` until its individual production gate reaches `xml_retirement_ready: true` on authorized maintainer accounts:
+`ha-ebay` v2.0.0 accepts the hybrid GraphQL/REST/XML architecture (**Modern API upgrade / `dual`** recommended; API modernization is distinct from complete Trading XML retirement). No remaining Trading XML operation may be deleted from `custom_components/ebay/` until its individual production gate reaches `xml_retirement_ready: true` and explicit maintainer telemetry/retirement decisions are approved:
 
 | Trading XML Operation | `--operations` Target | Required Live Evidence & Waiver Before Deletion |
 |---|---|---|

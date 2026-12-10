@@ -1111,11 +1111,21 @@ def test_zero_xml_policy_with_core_scope_retained_for_browse_and_manual_refresh(
     from custom_components.ebay.parsers.payload import summarize_payload
 
     # 1. Scope & policy decoupling: CORE_SCOPE + modern_only -> zero XML, REST Browse enabled
+    from custom_components.ebay.const import (
+        CONF_MODERN_CAPABILITIES,
+        MODERN_CAPABILITY_BIDDING,
+        MODERN_CAPABILITY_WATCHLIST,
+    )
+
     requested = scopes_for_options(
         {
             CONF_BUYING_ENABLED: True,
             CONF_SELLING_ENABLED: False,
             CONF_BROWSE_ENRICHMENT_ENABLED: True,
+            CONF_MODERN_CAPABILITIES: [
+                MODERN_CAPABILITY_WATCHLIST,
+                MODERN_CAPABILITY_BIDDING,
+            ],
         },
         auth_mode=AUTH_MODE_MODERN_ONLY,
     )

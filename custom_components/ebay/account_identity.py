@@ -22,7 +22,12 @@ from homeassistant.config_entries import ConfigEntry
 
 from .clients.endpoints import endpoints_for
 from .clients.http import basic_auth_header as _basic_auth_header
-from .clients.scopes import CORE_SCOPE, SCOPE_IDENTITY_READONLY, parse_scope_set
+from .clients.scopes import (
+    CORE_SCOPE,
+    SCOPE_IDENTITY_READONLY,
+    parse_scope_set,
+    resolve_effective_granted_scopes,
+)
 from .clients.trading import COMPATIBILITY_LEVEL
 from .marketplace import accept_language_for_site, marketplace_id_for_site
 from .const import (
@@ -1178,7 +1183,9 @@ async def async_verify_entry_existing_identity(
         )
 
     access_token = token.get("access_token")
-    entry_scopes = entry_data.get(CONF_OAUTH_SCOPES)
+    entry_scopes = resolve_effective_granted_scopes(
+        entry_data.get(CONF_OAUTH_SCOPES), token
+    )
     entry_options = getattr(entry, "options", {}) or {}
     entry_auth_mode = entry_options.get(CONF_AUTH_MODE) or entry_data.get(
         CONF_AUTH_MODE
