@@ -60,6 +60,20 @@ def _flow_data(**overrides: Any) -> dict[str, Any]:
     return data
 
 
+def _oauth_result(
+    access_token: str = "tok", refresh_token: str = "ref"
+) -> dict[str, Any]:
+    """Return a fresh OAuth result for onboarding and reauthorization tests."""
+    return {
+        "auth_implementation": "ebay:production:client-id",
+        "token": {
+            "access_token": access_token,
+            "refresh_token": refresh_token,
+            "expires_in": 7200,
+        },
+    }
+
+
 def _get_user_response_xml(
     user_id: str = "testuser",
     eias_token: str | None = "eias-token-123",
@@ -789,16 +803,7 @@ async def test_case_d_legacy_entry_duplicate_check(
     )
     monkeypatch.setattr(flow, "_async_current_entries", lambda: [legacy_entry])
 
-    res = await flow.async_oauth_create_entry(
-        {
-            "auth_implementation": "ebay:production:client-id",
-            "token": {
-                "access_token": "tok",
-                "refresh_token": "ref",
-                "expires_in": 7200,
-            },
-        }
-    )
+    res = await flow.async_oauth_create_entry(_oauth_result())
 
     assert res["type"] == "abort"
     assert res["reason"] == "account_ambiguous"
@@ -844,16 +849,7 @@ async def test_case_d_unbound_legacy_with_verified_matching_eias_aborts_duplicat
     )
     monkeypatch.setattr(flow, "_async_current_entries", lambda: [legacy_entry])
 
-    res = await flow.async_oauth_create_entry(
-        {
-            "auth_implementation": "ebay:production:client-id",
-            "token": {
-                "access_token": "tok",
-                "refresh_token": "ref",
-                "expires_in": 7200,
-            },
-        }
-    )
+    res = await flow.async_oauth_create_entry(_oauth_result())
 
     assert res["type"] == "abort"
     assert res["reason"] == "already_configured"
@@ -956,16 +952,7 @@ async def test_case_d_stored_verified_userid_entry_aborts_ambiguous(
     )
     monkeypatch.setattr(flow, "_async_current_entries", lambda: [existing_entry])
 
-    res = await flow.async_oauth_create_entry(
-        {
-            "auth_implementation": "ebay:production:client-id",
-            "token": {
-                "access_token": "tok",
-                "refresh_token": "ref",
-                "expires_in": 7200,
-            },
-        }
-    )
+    res = await flow.async_oauth_create_entry(_oauth_result())
 
     assert res["type"] == "abort"
     assert res["reason"] == "account_ambiguous"
@@ -995,16 +982,7 @@ async def test_case_e_unverifiable_identity_aborts_fail_closed(
         lambda hass: Mock(),
     )
 
-    res = await flow.async_oauth_create_entry(
-        {
-            "auth_implementation": "ebay:production:client-id",
-            "token": {
-                "access_token": "tok",
-                "refresh_token": "ref",
-                "expires_in": 7200,
-            },
-        }
-    )
+    res = await flow.async_oauth_create_entry(_oauth_result())
 
     assert res["type"] == "abort"
     assert res["reason"] == "account_unverifiable"
@@ -1060,16 +1038,7 @@ async def test_reauth_blocks_account_switching_by_account_id(
         lambda hass: Mock(),
     )
 
-    res = await flow.async_oauth_create_entry(
-        {
-            "auth_implementation": "ebay:production:client-id",
-            "token": {
-                "access_token": "tok",
-                "refresh_token": "ref",
-                "expires_in": 7200,
-            },
-        }
-    )
+    res = await flow.async_oauth_create_entry(_oauth_result())
 
     assert res["type"] == "abort"
     assert res["reason"] == "account_mismatch"
@@ -1129,16 +1098,7 @@ async def test_reauth_blocks_account_switching_by_username(
         lambda hass: Mock(),
     )
 
-    res = await flow.async_oauth_create_entry(
-        {
-            "auth_implementation": "ebay:production:client-id",
-            "token": {
-                "access_token": "tok",
-                "refresh_token": "ref",
-                "expires_in": 7200,
-            },
-        }
-    )
+    res = await flow.async_oauth_create_entry(_oauth_result())
 
     assert res["type"] == "abort"
     assert res["reason"] == "account_mismatch"
@@ -1198,16 +1158,7 @@ async def test_reauth_legacy_unbound_entry_unverifiable_fails_closed(
         lambda hass: Mock(),
     )
 
-    res = await flow.async_oauth_create_entry(
-        {
-            "auth_implementation": "ebay:production:client-id",
-            "token": {
-                "access_token": "tok",
-                "refresh_token": "ref",
-                "expires_in": 7200,
-            },
-        }
-    )
+    res = await flow.async_oauth_create_entry(_oauth_result())
 
     assert res["type"] == "abort"
     assert res["reason"] == "account_unverifiable"
@@ -1249,16 +1200,7 @@ async def test_reauth_fails_closed_when_identity_unverifiable(
         lambda hass: Mock(),
     )
 
-    res = await flow.async_oauth_create_entry(
-        {
-            "auth_implementation": "ebay:production:client-id",
-            "token": {
-                "access_token": "tok",
-                "refresh_token": "ref",
-                "expires_in": 7200,
-            },
-        }
-    )
+    res = await flow.async_oauth_create_entry(_oauth_result())
 
     assert res["type"] == "abort"
     assert res["reason"] == "cannot_connect"
@@ -1480,16 +1422,7 @@ async def test_reauth_legitimate_username_rename_succeeds(
 
     monkeypatch.setattr(flow, "async_update_and_abort", _mock_update_and_abort)
 
-    res = await flow.async_oauth_create_entry(
-        {
-            "auth_implementation": "ebay:production:client-id",
-            "token": {
-                "access_token": "new_acc",
-                "refresh_token": "new_ref",
-                "expires_in": 7200,
-            },
-        }
-    )
+    res = await flow.async_oauth_create_entry(_oauth_result("new_acc", "new_ref"))
 
     assert res["type"] == "abort"
     assert res["reason"] == "reauth_successful"
@@ -1546,14 +1479,7 @@ async def test_reauth_fails_closed_legacy_userid_only_entry_untouched(
     )
 
     res = await flow.async_oauth_create_entry(
-        {
-            "auth_implementation": "ebay:production:client-id",
-            "token": {
-                "access_token": "candidate_acc",
-                "refresh_token": "candidate_ref",
-                "expires_in": 7200,
-            },
-        }
+        _oauth_result("candidate_acc", "candidate_ref")
     )
 
     assert res["type"] == "abort"
@@ -1620,14 +1546,7 @@ async def test_reauth_fails_closed_legacy_entry_candidate_eias_untouched(
     )
 
     res = await flow.async_oauth_create_entry(
-        {
-            "auth_implementation": "ebay:production:client-id",
-            "token": {
-                "access_token": "candidate_acc",
-                "refresh_token": "candidate_ref",
-                "expires_in": 7200,
-            },
-        }
+        _oauth_result("candidate_acc", "candidate_ref")
     )
 
     assert res["type"] == "abort"
@@ -1692,14 +1611,7 @@ async def test_reauth_fails_closed_candidate_userid_only_untouched(
     )
 
     res = await flow.async_oauth_create_entry(
-        {
-            "auth_implementation": "ebay:production:client-id",
-            "token": {
-                "access_token": "candidate_acc",
-                "refresh_token": "candidate_ref",
-                "expires_in": 7200,
-            },
-        }
+        _oauth_result("candidate_acc", "candidate_ref")
     )
 
     assert res["type"] == "abort"
@@ -1764,14 +1676,7 @@ async def test_reauth_failure_injection_account_mismatch_untouched(
     )
 
     res = await flow.async_oauth_create_entry(
-        {
-            "auth_implementation": "ebay:production:client-id",
-            "token": {
-                "access_token": "mismatch_acc",
-                "refresh_token": "mismatch_ref",
-                "expires_in": 7200,
-            },
-        }
+        _oauth_result("mismatch_acc", "mismatch_ref")
     )
 
     assert res["type"] == "abort"
@@ -1836,16 +1741,7 @@ async def test_reauth_failure_injection_network_failure_untouched(
         lambda hass: Mock(),
     )
 
-    res = await flow.async_oauth_create_entry(
-        {
-            "auth_implementation": "ebay:production:client-id",
-            "token": {
-                "access_token": "new_acc",
-                "refresh_token": "new_ref",
-                "expires_in": 7200,
-            },
-        }
-    )
+    res = await flow.async_oauth_create_entry(_oauth_result("new_acc", "new_ref"))
 
     assert res["type"] == "abort"
     assert res["reason"] == "cannot_connect"
@@ -1881,16 +1777,7 @@ async def test_new_onboarding_blocks_userid_fallback_without_eias(
         lambda hass: Mock(),
     )
 
-    res = await flow.async_oauth_create_entry(
-        {
-            "auth_implementation": "ebay:production:client-id",
-            "token": {
-                "access_token": "tok",
-                "refresh_token": "ref",
-                "expires_in": 7200,
-            },
-        }
-    )
+    res = await flow.async_oauth_create_entry(_oauth_result())
 
     assert res["type"] == "abort"
     assert res["reason"] == "account_unverifiable"
@@ -1925,16 +1812,7 @@ async def test_privacy_opaque_userid_omits_username_from_title(
     monkeypatch.setattr(flow, "async_set_unique_id", AsyncMock())
     monkeypatch.setattr(flow, "_abort_if_unique_id_configured", lambda: None)
 
-    res = await flow.async_oauth_create_entry(
-        {
-            "auth_implementation": "ebay:production:client-id",
-            "token": {
-                "access_token": "tok",
-                "refresh_token": "ref",
-                "expires_in": 7200,
-            },
-        }
-    )
+    res = await flow.async_oauth_create_entry(_oauth_result())
 
     assert res["type"] == "create_entry"
     assert res["title"] == "eBay"
@@ -1992,16 +1870,7 @@ async def test_privacy_zero_raw_identifiers_in_logs(
     )
 
     caplog.clear()
-    res = await flow.async_oauth_create_entry(
-        {
-            "auth_implementation": "ebay:production:client-id",
-            "token": {
-                "access_token": "tok",
-                "refresh_token": "ref",
-                "expires_in": 7200,
-            },
-        }
-    )
+    res = await flow.async_oauth_create_entry(_oauth_result())
 
     assert res["type"] == "abort"
     assert res["reason"] == "account_mismatch"
