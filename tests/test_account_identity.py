@@ -74,6 +74,19 @@ def _oauth_result(
     }
 
 
+def _mock_identity_verification(
+    monkeypatch: pytest.MonkeyPatch, identity: AccountIdentity
+) -> None:
+    monkeypatch.setattr(
+        "custom_components.ebay.config_flow.async_verify_authenticated_account",
+        AsyncMock(return_value=identity),
+    )
+    monkeypatch.setattr(
+        "custom_components.ebay.config_flow.async_get_clientsession",
+        lambda hass: Mock(),
+    )
+
+
 def _get_user_response_xml(
     user_id: str = "testuser",
     eias_token: str | None = "eias-token-123",
@@ -572,14 +585,7 @@ async def test_case_a_same_app_different_accounts_both_configured(
         identifier_type=AccountIdentifierType.EIASTOKEN,
         provenance=AccountIdentityProvenance.AUTHENTICATED_GET_USER,
     )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_verify_authenticated_account",
-        AsyncMock(return_value=identity1),
-    )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_get_clientsession",
-        lambda hass: Mock(),
-    )
+    _mock_identity_verification(monkeypatch, identity1)
     monkeypatch.setattr(flow1, "_async_current_entries", lambda: [])
     created_unique_ids1: list[str] = []
     monkeypatch.setattr(
@@ -681,14 +687,7 @@ async def test_case_b_same_app_same_account_aborts_duplicate(
     flow.flow_id = "flow-dup"
     flow._data = _flow_data(client_id="shared-app-id")
 
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_verify_authenticated_account",
-        AsyncMock(return_value=identity),
-    )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_get_clientsession",
-        lambda hass: Mock(),
-    )
+    _mock_identity_verification(monkeypatch, identity)
     monkeypatch.setattr(flow, "_async_current_entries", lambda: [existing_entry])
 
     res = await flow.async_oauth_create_entry(
@@ -742,14 +741,7 @@ async def test_case_c_different_app_same_account_aborts_duplicate(
         identifier_type=AccountIdentifierType.EIASTOKEN,
         binding_state=AccountBindingState.VERIFIED,
     )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_verify_authenticated_account",
-        AsyncMock(return_value=identity_from_app_b),
-    )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_get_clientsession",
-        lambda hass: Mock(),
-    )
+    _mock_identity_verification(monkeypatch, identity_from_app_b)
     monkeypatch.setattr(flow, "_async_current_entries", lambda: [existing_entry])
 
     res = await flow.async_oauth_create_entry(
@@ -793,14 +785,7 @@ async def test_case_d_legacy_entry_duplicate_check(
         identifier_type=AccountIdentifierType.EIASTOKEN,
         binding_state=AccountBindingState.VERIFIED,
     )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_verify_authenticated_account",
-        AsyncMock(return_value=identity),
-    )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_get_clientsession",
-        lambda hass: Mock(),
-    )
+    _mock_identity_verification(monkeypatch, identity)
     monkeypatch.setattr(flow, "_async_current_entries", lambda: [legacy_entry])
 
     res = await flow.async_oauth_create_entry(_oauth_result())
@@ -881,14 +866,7 @@ async def test_case_d_cross_app_unbound_legacy_ambiguity(
         identifier_type=AccountIdentifierType.EIASTOKEN,
         binding_state=AccountBindingState.VERIFIED,
     )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_verify_authenticated_account",
-        AsyncMock(return_value=identity_b),
-    )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_get_clientsession",
-        lambda hass: Mock(),
-    )
+    _mock_identity_verification(monkeypatch, identity_b)
     monkeypatch.setattr(flow, "_async_current_entries", lambda: [legacy_entry])
 
     res = await flow.async_oauth_create_entry(
@@ -942,14 +920,7 @@ async def test_case_d_stored_verified_userid_entry_aborts_ambiguous(
         identifier_type=AccountIdentifierType.EIASTOKEN,
         binding_state=AccountBindingState.VERIFIED,
     )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_verify_authenticated_account",
-        AsyncMock(return_value=candidate_identity),
-    )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_get_clientsession",
-        lambda hass: Mock(),
-    )
+    _mock_identity_verification(monkeypatch, candidate_identity)
     monkeypatch.setattr(flow, "_async_current_entries", lambda: [existing_entry])
 
     res = await flow.async_oauth_create_entry(_oauth_result())
@@ -973,14 +944,7 @@ async def test_case_e_unverifiable_identity_aborts_fail_closed(
     flow.hass = Mock()
     flow._data = _flow_data()
 
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_verify_authenticated_account",
-        AsyncMock(return_value=unverifiable_identity),
-    )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_get_clientsession",
-        lambda hass: Mock(),
-    )
+    _mock_identity_verification(monkeypatch, unverifiable_identity)
 
     res = await flow.async_oauth_create_entry(_oauth_result())
 
@@ -1029,14 +993,7 @@ async def test_reauth_blocks_account_switching_by_account_id(
         binding_state=AccountBindingState.VERIFIED,
     )
     monkeypatch.setattr(flow, "_get_reauth_entry", lambda: entry)
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_verify_authenticated_account",
-        AsyncMock(return_value=different_identity),
-    )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_get_clientsession",
-        lambda hass: Mock(),
-    )
+    _mock_identity_verification(monkeypatch, different_identity)
 
     res = await flow.async_oauth_create_entry(_oauth_result())
 
@@ -1191,14 +1148,7 @@ async def test_reauth_fails_closed_when_identity_unverifiable(
         failure_reason=IdentityFailureReason.TIMEOUT,
     )
     monkeypatch.setattr(flow, "_get_reauth_entry", lambda: entry)
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_verify_authenticated_account",
-        AsyncMock(return_value=failed_identity),
-    )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_get_clientsession",
-        lambda hass: Mock(),
-    )
+    _mock_identity_verification(monkeypatch, failed_identity)
 
     res = await flow.async_oauth_create_entry(_oauth_result())
 
@@ -1405,14 +1355,7 @@ async def test_reauth_legitimate_username_rename_succeeds(
         binding_state=AccountBindingState.VERIFIED,
     )
     monkeypatch.setattr(flow, "_get_reauth_entry", lambda: entry)
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_verify_authenticated_account",
-        AsyncMock(return_value=renamed_identity),
-    )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_get_clientsession",
-        lambda hass: Mock(),
-    )
+    _mock_identity_verification(monkeypatch, renamed_identity)
     update_and_abort_calls: dict[str, Any] = {}
 
     def _mock_update_and_abort(ent: Any, **kwargs: Any) -> dict[str, Any]:
@@ -1469,14 +1412,7 @@ async def test_reauth_fails_closed_legacy_userid_only_entry_untouched(
         binding_state=AccountBindingState.VERIFIED,
     )
     monkeypatch.setattr(flow, "_get_reauth_entry", lambda: legacy_entry)
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_verify_authenticated_account",
-        AsyncMock(return_value=userid_identity),
-    )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_get_clientsession",
-        lambda hass: Mock(),
-    )
+    _mock_identity_verification(monkeypatch, userid_identity)
 
     res = await flow.async_oauth_create_entry(
         _oauth_result("candidate_acc", "candidate_ref")
@@ -1601,14 +1537,7 @@ async def test_reauth_fails_closed_candidate_userid_only_untouched(
         binding_state=AccountBindingState.VERIFIED,
     )
     monkeypatch.setattr(flow, "_get_reauth_entry", lambda: entry)
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_verify_authenticated_account",
-        AsyncMock(return_value=userid_identity),
-    )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_get_clientsession",
-        lambda hass: Mock(),
-    )
+    _mock_identity_verification(monkeypatch, userid_identity)
 
     res = await flow.async_oauth_create_entry(
         _oauth_result("candidate_acc", "candidate_ref")
@@ -1666,14 +1595,7 @@ async def test_reauth_failure_injection_account_mismatch_untouched(
         binding_state=AccountBindingState.VERIFIED,
     )
     monkeypatch.setattr(flow, "_get_reauth_entry", lambda: entry)
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_verify_authenticated_account",
-        AsyncMock(return_value=mismatched_identity),
-    )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_get_clientsession",
-        lambda hass: Mock(),
-    )
+    _mock_identity_verification(monkeypatch, mismatched_identity)
 
     res = await flow.async_oauth_create_entry(
         _oauth_result("mismatch_acc", "mismatch_ref")
@@ -1732,14 +1654,7 @@ async def test_reauth_failure_injection_network_failure_untouched(
         failure_reason=IdentityFailureReason.NETWORK_ERROR,
     )
     monkeypatch.setattr(flow, "_get_reauth_entry", lambda: entry)
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_verify_authenticated_account",
-        AsyncMock(return_value=failed_identity),
-    )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_get_clientsession",
-        lambda hass: Mock(),
-    )
+    _mock_identity_verification(monkeypatch, failed_identity)
 
     res = await flow.async_oauth_create_entry(_oauth_result("new_acc", "new_ref"))
 
@@ -1768,14 +1683,7 @@ async def test_new_onboarding_blocks_userid_fallback_without_eias(
     flow.hass = Mock()
     flow._data = _flow_data()
 
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_verify_authenticated_account",
-        AsyncMock(return_value=userid_identity),
-    )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_get_clientsession",
-        lambda hass: Mock(),
-    )
+    _mock_identity_verification(monkeypatch, userid_identity)
 
     res = await flow.async_oauth_create_entry(_oauth_result())
 
@@ -1800,14 +1708,7 @@ async def test_privacy_opaque_userid_omits_username_from_title(
     flow.hass = Mock()
     flow._data = _flow_data()
 
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_verify_authenticated_account",
-        AsyncMock(return_value=identity),
-    )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_get_clientsession",
-        lambda hass: Mock(),
-    )
+    _mock_identity_verification(monkeypatch, identity)
     monkeypatch.setattr(flow, "_async_current_entries", lambda: [])
     monkeypatch.setattr(flow, "async_set_unique_id", AsyncMock())
     monkeypatch.setattr(flow, "_abort_if_unique_id_configured", lambda: None)
@@ -1860,14 +1761,7 @@ async def test_privacy_zero_raw_identifiers_in_logs(
         binding_state=AccountBindingState.VERIFIED,
     )
     monkeypatch.setattr(flow, "_get_reauth_entry", lambda: entry)
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_verify_authenticated_account",
-        AsyncMock(return_value=mismatched_identity),
-    )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_get_clientsession",
-        lambda hass: Mock(),
-    )
+    _mock_identity_verification(monkeypatch, mismatched_identity)
 
     caplog.clear()
     res = await flow.async_oauth_create_entry(_oauth_result())
@@ -2206,14 +2100,7 @@ async def test_simultaneous_multi_account_integration_lifecycle(
     monkeypatch.setattr(flow1, "_abort_if_unique_id_configured", lambda: None)
     monkeypatch.setattr(flow1, "_async_current_entries", lambda: [])
 
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_verify_authenticated_account",
-        AsyncMock(return_value=identity1),
-    )
-    monkeypatch.setattr(
-        "custom_components.ebay.config_flow.async_get_clientsession",
-        lambda hass: Mock(),
-    )
+    _mock_identity_verification(monkeypatch, identity1)
 
     res1 = await flow1.async_oauth_create_entry(
         {
