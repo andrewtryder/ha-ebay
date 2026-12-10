@@ -1356,7 +1356,7 @@ async def test_trading_401_valid_by_expiry_forces_refresh_and_replays() -> None:
 
     client._session.post = Mock(side_effect=_mock_post)
 
-    root = await client.async_call_trading_api("GetOrders", "<GetOrdersRequest/>")
+    root = await client.async_call_trading_api("GetUser", "<GetOrdersRequest/>")
     assert root.tag.endswith("GetOrdersResponse")
     assert len(mock_impl.refresh_calls) == 1
     assert mock_impl.refresh_calls[0]["access_token"] == "tok_401"
@@ -1396,7 +1396,7 @@ async def test_trading_auth_ack_failure_forces_refresh_and_replays() -> None:
 
     client._session.post = Mock(side_effect=_mock_post)
 
-    root = await client.async_call_trading_api("GetOrders", "<GetOrdersRequest/>")
+    root = await client.async_call_trading_api("GetUser", "<GetOrdersRequest/>")
     assert root.tag.endswith("GetOrdersResponse")
     assert len(mock_impl.refresh_calls) == 1
     assert mock_impl.refresh_calls[0]["access_token"] == "tok_ack_fail"
@@ -1504,7 +1504,7 @@ async def test_trading_401_reauth_failure_triggers_reauth_and_halts() -> None:
     )
 
     with pytest.raises(EbayAuthError, match="OAuth token refresh failed"):
-        await client.async_call_trading_api("GetOrders", "<GetOrdersRequest/>")
+        await client.async_call_trading_api("GetUser", "<GetOrdersRequest/>")
 
     # Endpoint called only once
     assert client._session.post.call_count == 1
@@ -1533,7 +1533,7 @@ async def test_http_403_never_triggers_refresh_in_rest_or_trading() -> None:
         return_value=_FakeContext(_FakeResponse(status=403, text="Forbidden"))
     )
     with pytest.raises(EbayApiError) as exc_info:
-        await client.async_call_trading_api("GetOrders", "<GetOrdersRequest/>")
+        await client.async_call_trading_api("GetUser", "<GetOrdersRequest/>")
     assert exc_info.value.status == 403
     assert len(mock_impl.refresh_calls) == 0
     assert client._session.post.call_count == 1
@@ -1565,7 +1565,7 @@ async def test_401_on_exhausted_attempt_budget_halts_without_refresh() -> None:
         return_value=_FakeContext(_FakeResponse(status=401, text="Unauthorized"))
     )
     with pytest.raises(EbayAuthError):
-        await client.async_call_trading_api("GetOrders", "<GetOrdersRequest/>")
+        await client.async_call_trading_api("GetUser", "<GetOrdersRequest/>")
     assert len(mock_impl.refresh_calls) == 0
     assert client._session.post.call_count == 1
 

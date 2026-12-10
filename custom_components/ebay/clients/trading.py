@@ -13,6 +13,8 @@ import aiohttp
 from ..const import COMPATIBILITY_LEVEL
 from ..parsers.payload import _dict_by_item_id
 from ..parsers.trading_builders import (
+    BEST_OFFERS_CALL_NAME,
+    GET_USER_CALL_NAME,
     READ_ONLY_CALL_NAME,
     SELLER_LIST_CALL_NAME,
     SELLING_CALL_NAME,
@@ -51,6 +53,25 @@ from .resilience import (
 
 _LOGGER = logging.getLogger(__name__)
 
+TRADING_READ_ONLY_CALLS = frozenset(
+    {
+        READ_ONLY_CALL_NAME,
+        SELLING_CALL_NAME,
+        SELLER_LIST_CALL_NAME,
+        BEST_OFFERS_CALL_NAME,
+        GET_USER_CALL_NAME,
+    }
+)
+
+
+def ensure_read_only_trading_call(call_name: str) -> None:
+    """Reject Trading calls that are not explicit read operations."""
+    if call_name not in TRADING_READ_ONLY_CALLS:
+        raise EbayApiError(
+            f"eBay Trading API call {call_name} is not an allowlisted read operation",
+            status=403,
+        )
+
 
 class TradingClientMixin:
     """Trading API calls and buying/selling page fetchers."""
@@ -69,6 +90,7 @@ class TradingClientMixin:
 
     async def async_call_trading_api(self, call_name: str, xml_body: str) -> ET.Element:
         """Call a read-only Trading API operation with bounded retries and token refresh."""
+        ensure_read_only_trading_call(call_name)
         if getattr(self, "_allow_trading_xml", True) is False:
             raise EbayApiError(
                 f"eBay Trading API call {call_name} blocked by zero-XML runtime policy",
@@ -148,6 +170,7 @@ class TradingClientMixin:
         self, call_name: str, xml_body: str, deadline: float | None = None
     ) -> ET.Element:
         """Call a Trading API operation once."""
+        ensure_read_only_trading_call(call_name)
         if getattr(self, "_allow_trading_xml", True) is False:
             raise EbayApiError(
                 f"eBay Trading API call {call_name} blocked by zero-XML runtime policy",

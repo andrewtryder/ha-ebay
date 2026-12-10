@@ -221,6 +221,16 @@ def test_graphql_rate_limit_is_operation_scoped() -> None:
     assert client._session.post.call_count == 2
 
 
+def test_graphql_documents_are_queries_not_mutations() -> None:
+    from custom_components.ebay.clients.graphql_queries import ListingQuery, _QUERIES
+
+    assert set(_QUERIES) == set(ListingQuery)
+    for operation, document in _QUERIES.items():
+        stripped = document.strip()
+        assert stripped.startswith("query "), operation.value
+        assert "mutation" not in document.lower()
+
+
 def test_graphql_rejects_unlisted_query() -> None:
     client = _client()
     with pytest.raises(ValueError, match="Unsupported GraphQL operation"):

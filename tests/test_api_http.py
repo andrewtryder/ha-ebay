@@ -270,6 +270,15 @@ def test_optional_failure_debug_log_includes_safe_exception_context(
     assert "Ack='Failure'" not in caplog.text
 
 
+def test_trading_api_rejects_calls_outside_the_read_allowlist() -> None:
+    session = Mock()
+    client = _client(session)
+    for call_name in ("PlaceOffer", "AddItem", "ReviseItem", "GetOrders", "EndItem"):
+        with pytest.raises(EbayApiError, match="allowlisted read"):
+            asyncio.run(client.async_call_trading_api(call_name, "<xml/>"))
+    session.post.assert_not_called()
+
+
 def test_trading_api_ack_warning_extracts_sanitized_warnings() -> None:
     xml = f"""
     <GetMyeBayBuyingResponse xmlns="{EBAY_XML_NS}">

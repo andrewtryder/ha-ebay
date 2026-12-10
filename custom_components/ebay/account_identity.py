@@ -42,7 +42,7 @@ from .const import (
     CONF_SITE_ID,
     EBAY_XML_NS,
 )
-from .parsers.trading_builders import build_get_user_xml
+from .parsers.trading_builders import GET_USER_CALL_NAME, build_get_user_xml
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -905,7 +905,7 @@ async def _async_verify_trading_get_user(
     headers = {
         "Content-Type": "text/xml;charset=UTF-8",
         "X-EBAY-API-COMPATIBILITY-LEVEL": COMPATIBILITY_LEVEL,
-        "X-EBAY-API-CALL-NAME": "GetUser",
+        "X-EBAY-API-CALL-NAME": GET_USER_CALL_NAME,
         "X-EBAY-API-SITEID": str(site_id),
         "X-EBAY-API-IAF-TOKEN": access_token.strip(),
     }
