@@ -15,7 +15,7 @@ from .marketplace import (
 from .marketplace import (
     marketplace_id_for_site as marketplace_id_for_site,  # noqa: PLC0414
 )
-from .parsers.xml import parse_ebay_time
+from .parsers.xml import parse_ebay_time as _parse_ebay_datetime
 
 SHIPMENT_DUE_SOON_HOURS = 24
 ORDERS_LOOKBACK_DAYS = 30
@@ -25,7 +25,6 @@ DISPUTES_PAGE_LIMIT = 50
 DISPUTES_MAX_PAGES = 5
 CONVERSATIONS_PAGE_LIMIT = 25
 CONVERSATIONS_MAX_PAGES = 5
-FEEDBACK_RECENT_LOOKBACK_DAYS = 30
 FEEDBACK_ITEMS_PAGE_LIMIT = 50
 FEEDBACK_ITEMS_MAX_PAGES = 4
 FEEDBACK_RECENT_IDS_MAX = 200
@@ -111,10 +110,6 @@ def empty_seller_ops() -> dict[str, Any]:
             "monthly_payout_total": None,
         },
     }
-
-
-def _parse_ebay_datetime(value: Any) -> datetime | None:
-    return parse_ebay_time(value)
 
 
 def _date_only_utc(value: datetime) -> datetime:
