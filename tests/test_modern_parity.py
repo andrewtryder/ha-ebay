@@ -1554,3 +1554,74 @@ def test_run_live_parity_executes_probes_while_session_is_open(tmp_path) -> None
     assert code == EXIT_PASS
     assert session_states == [False]
     assert report["individual_api_access"] == {"rest_identity": {"status": "PASS"}}
+
+
+async def test_individual_probes_handle_missing_scopes_and_empty_data() -> None:
+    """Unavailable scopes do not invoke APIs; empty datasets stay inconclusive."""
+    from unittest.mock import AsyncMock, MagicMock
+
+    from custom_components.ebay.clients.scopes import SCOPE_SELL_LISTING_READ
+    from scripts.validate_modern_parity import _run_individual_api_probes
+
+    client = MagicMock()
+    client.async_fetch_modern_selling_listings = AsyncMock(return_value=({}, False))
+    client.async_fetch_modern_listing = AsyncMock()
+    probes = await _run_individual_api_probes(
+        client,
+        MagicMock(),
+        environment="production",
+        site_id="0",
+        access_token="secret-token",
+        client_id="secret-client",
+        granted_scopes={SCOPE_SELL_LISTING_READ},
+    )
+    assert probes["graphql_seller_listing_search"]["status"] == "INCONCLUSIVE"
+    detail = probes["graphql_seller_listing_details"]
+    assert detail["note"] == "no_active_selling_listing_id_for_detail_probe"
+    assert detail["record_count"] == 0
+    assert probes["graphql_seller_orders"]["error_class"] == "missing_scope"
+    client.async_fetch_modern_listing.assert_not_awaited()
+    client.async_fetch_modern_seller_orders.assert_not_called()
+    assert "secret-token" not in json.dumps(probes)
+    assert "secret-client" not in json.dumps(probes)
+
+
+async def test_individual_probes_report_partial_analytics_and_api_errors() -> None:
+    """Partial analytics fail and service errors keep their sanitized classification."""
+    from unittest.mock import AsyncMock, MagicMock
+
+    from custom_components.ebay.clients.errors import EbayApiError
+    from custom_components.ebay.clients.scopes import (
+        SCOPE_ANALYTICS_READONLY,
+        SCOPE_SELL_ORDER_READ,
+    )
+    from scripts.validate_modern_parity import _run_individual_api_probes
+
+    client = MagicMock()
+    client.async_fetch_modern_seller_orders = AsyncMock(
+        side_effect=EbayApiError("private detail", status=500)
+    )
+    client.async_fetch_analytics_views = AsyncMock(return_value=({"123": 4}, True))
+    probes = await _run_individual_api_probes(
+        client,
+        MagicMock(),
+        environment="production",
+        site_id="0",
+        access_token="secret-token",
+        client_id="secret-client",
+        granted_scopes={SCOPE_SELL_ORDER_READ, SCOPE_ANALYTICS_READONLY},
+        discovered_selling_ids=["123"],
+    )
+    orders = probes["graphql_seller_orders"]
+    assert (orders["status"], orders["connectivity_ok"], orders["error_class"]) == (
+        "FAIL",
+        False,
+        "EbayApiError",
+    )
+    analytics = probes["rest_analytics"]
+    assert (
+        analytics["status"],
+        analytics["connectivity_ok"],
+        analytics["record_count"],
+    ) == ("FAIL", False, 1)
+    assert "private detail" not in json.dumps(probes)

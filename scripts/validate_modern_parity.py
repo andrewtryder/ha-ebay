@@ -1169,239 +1169,119 @@ async def _run_individual_api_probes(
 
     selling_ids: list[str] = list(discovered_selling_ids or ())
 
-    # 1. GraphQL Seller Listing Search
-    if not _has_required_scope(granted_scopes, SCOPE_SELL_LISTING_READ):
-        probes["graphql_seller_listing_search"] = _entry(
-            required_scope=SCOPE_SELL_LISTING_READ,
-            status=ParityStatus.EXTERNALLY_BLOCKED.value,
-            connectivity_ok=False,
-            entitled=False,
-            representative_data_available=False,
-            record_count=None,
-            error_class="missing_scope",
-        )
-    else:
+    async def _probe(name, scope, fetch, *, missing_data_note=None):
+        """Run a count-based probe and record only its sanitized assessment."""
+        if not _has_required_scope(granted_scopes, scope):
+            probes[name] = _entry(
+                required_scope=scope,
+                status=ParityStatus.EXTERNALLY_BLOCKED.value,
+                connectivity_ok=False,
+                entitled=False,
+                representative_data_available=False,
+                record_count=None,
+                error_class="missing_scope",
+            )
+            return
+        if missing_data_note:
+            probes[name] = _entry(
+                required_scope=scope,
+                status=ParityStatus.INCONCLUSIVE.value,
+                connectivity_ok=True,
+                entitled=True,
+                representative_data_available=False,
+                record_count=0,
+                note=missing_data_note,
+            )
+            return
         t0 = time.monotonic()
         try:
-            modern_selling, _ = await client.async_fetch_modern_selling_listings()
-            elapsed = (time.monotonic() - t0) * 1000
-            if not selling_ids:
-                selling_ids = sorted(modern_selling)
-            count = len(modern_selling)
-            probes["graphql_seller_listing_search"] = _entry(
-                required_scope=SCOPE_SELL_LISTING_READ,
+            count, partial = await fetch()
+            probes[name] = _entry(
+                required_scope=scope,
                 status=(
-                    ParityStatus.PASS.value
+                    ParityStatus.FAIL.value
+                    if partial
+                    else ParityStatus.PASS.value
                     if count > 0
                     else ParityStatus.INCONCLUSIVE.value
                 ),
-                connectivity_ok=True,
-                entitled=True,
+                connectivity_ok=not partial,
+                entitled=not partial,
                 representative_data_available=count > 0,
                 record_count=count,
-                timing_ms=elapsed,
+                timing_ms=(time.monotonic() - t0) * 1000,
             )
         except (EbayError, aiohttp.ClientError, TimeoutError) as exc:
-            elapsed = (time.monotonic() - t0) * 1000
             st, conn, ent = _probe_exc_status(exc)
-            probes["graphql_seller_listing_search"] = _entry(
-                required_scope=SCOPE_SELL_LISTING_READ,
+            probes[name] = _entry(
+                required_scope=scope,
                 status=st,
                 connectivity_ok=conn,
                 entitled=ent,
                 representative_data_available=False,
                 record_count=None,
-                timing_ms=elapsed,
+                timing_ms=(time.monotonic() - t0) * 1000,
                 error_class=type(exc).__name__,
             )
 
-    # 2. GraphQL Seller Listing Details (sellerListings)
-    if not _has_required_scope(granted_scopes, SCOPE_SELL_LISTING_READ):
-        probes["graphql_seller_listing_details"] = _entry(
-            required_scope=SCOPE_SELL_LISTING_READ,
-            status=ParityStatus.EXTERNALLY_BLOCKED.value,
-            connectivity_ok=False,
-            entitled=False,
-            representative_data_available=False,
-            record_count=None,
-            error_class="missing_scope",
-        )
-    elif not selling_ids:
-        probes["graphql_seller_listing_details"] = _entry(
-            required_scope=SCOPE_SELL_LISTING_READ,
-            status=ParityStatus.INCONCLUSIVE.value,
-            connectivity_ok=True,
-            entitled=True,
-            representative_data_available=False,
-            record_count=0,
-            note="no_active_selling_listing_id_for_detail_probe",
-        )
-    else:
-        t0 = time.monotonic()
-        try:
-            detail = await client.async_fetch_modern_listing(selling_ids[0])
-            elapsed = (time.monotonic() - t0) * 1000
-            has_detail = isinstance(detail, dict) and bool(detail.get("listingId"))
-            probes["graphql_seller_listing_details"] = _entry(
-                required_scope=SCOPE_SELL_LISTING_READ,
-                status=(
-                    ParityStatus.PASS.value
-                    if has_detail
-                    else ParityStatus.INCONCLUSIVE.value
-                ),
-                connectivity_ok=True,
-                entitled=True,
-                representative_data_available=has_detail,
-                record_count=1 if has_detail else 0,
-                timing_ms=elapsed,
-            )
-        except (EbayError, aiohttp.ClientError, TimeoutError) as exc:
-            elapsed = (time.monotonic() - t0) * 1000
-            st, conn, ent = _probe_exc_status(exc)
-            probes["graphql_seller_listing_details"] = _entry(
-                required_scope=SCOPE_SELL_LISTING_READ,
-                status=st,
-                connectivity_ok=conn,
-                entitled=ent,
-                representative_data_available=False,
-                record_count=None,
-                timing_ms=elapsed,
-                error_class=type(exc).__name__,
-            )
+    async def _selling_count():
+        nonlocal selling_ids
+        selling, _ = await client.async_fetch_modern_selling_listings()
+        if not selling_ids:
+            selling_ids = sorted(selling)
+        return len(selling), False
 
-    # 3. GraphQL Seller Orders
-    if not _has_required_scope(granted_scopes, SCOPE_SELL_ORDER_READ):
-        probes["graphql_seller_orders"] = _entry(
-            required_scope=SCOPE_SELL_ORDER_READ,
-            status=ParityStatus.EXTERNALLY_BLOCKED.value,
-            connectivity_ok=False,
-            entitled=False,
-            representative_data_available=False,
-            record_count=None,
-            error_class="missing_scope",
-        )
-    else:
-        t0 = time.monotonic()
-        try:
-            orders, _ = await client.async_fetch_modern_seller_orders()
-            elapsed = (time.monotonic() - t0) * 1000
-            count = len(orders)
-            probes["graphql_seller_orders"] = _entry(
-                required_scope=SCOPE_SELL_ORDER_READ,
-                status=(
-                    ParityStatus.PASS.value
-                    if count > 0
-                    else ParityStatus.INCONCLUSIVE.value
-                ),
-                connectivity_ok=True,
-                entitled=True,
-                representative_data_available=count > 0,
-                record_count=count,
-                timing_ms=elapsed,
-            )
-        except (EbayError, aiohttp.ClientError, TimeoutError) as exc:
-            elapsed = (time.monotonic() - t0) * 1000
-            st, conn, ent = _probe_exc_status(exc)
-            probes["graphql_seller_orders"] = _entry(
-                required_scope=SCOPE_SELL_ORDER_READ,
-                status=st,
-                connectivity_ok=conn,
-                entitled=ent,
-                representative_data_available=False,
-                record_count=None,
-                timing_ms=elapsed,
-                error_class=type(exc).__name__,
-            )
+    async def _detail_count():
+        detail = await client.async_fetch_modern_listing(selling_ids[0])
+        return int(isinstance(detail, dict) and bool(detail.get("listingId"))), False
 
-    # 4. GraphQL Seller Commitments
-    if not _has_required_scope(granted_scopes, SCOPE_SELL_COMMITMENT_READ):
-        probes["graphql_seller_commitments"] = _entry(
-            required_scope=SCOPE_SELL_COMMITMENT_READ,
-            status=ParityStatus.EXTERNALLY_BLOCKED.value,
-            connectivity_ok=False,
-            entitled=False,
-            representative_data_available=False,
-            record_count=None,
-            error_class="missing_scope",
-        )
-    else:
-        t0 = time.monotonic()
-        try:
-            commitments, _ = await client.async_fetch_modern_seller_commitments()
-            elapsed = (time.monotonic() - t0) * 1000
-            count = len(commitments)
-            probes["graphql_seller_commitments"] = _entry(
-                required_scope=SCOPE_SELL_COMMITMENT_READ,
-                status=(
-                    ParityStatus.PASS.value
-                    if count > 0
-                    else ParityStatus.INCONCLUSIVE.value
-                ),
-                connectivity_ok=True,
-                entitled=True,
-                representative_data_available=count > 0,
-                record_count=count,
-                timing_ms=elapsed,
-            )
-        except (EbayError, aiohttp.ClientError, TimeoutError) as exc:
-            elapsed = (time.monotonic() - t0) * 1000
-            st, conn, ent = _probe_exc_status(exc)
-            probes["graphql_seller_commitments"] = _entry(
-                required_scope=SCOPE_SELL_COMMITMENT_READ,
-                status=st,
-                connectivity_ok=conn,
-                entitled=ent,
-                representative_data_available=False,
-                record_count=None,
-                timing_ms=elapsed,
-                error_class=type(exc).__name__,
-            )
+    await _probe(
+        "graphql_seller_listing_search", SCOPE_SELL_LISTING_READ, _selling_count
+    )
+    await _probe(
+        "graphql_seller_listing_details",
+        SCOPE_SELL_LISTING_READ,
+        _detail_count,
+        missing_data_note=(
+            "no_active_selling_listing_id_for_detail_probe" if not selling_ids else None
+        ),
+    )
 
-    # 5. GraphQL Seller Negotiations (Best Offers)
-    if not _has_required_scope(granted_scopes, SCOPE_SELL_OFFER_READ):
-        probes["graphql_seller_negotiations"] = _entry(
-            required_scope=SCOPE_SELL_OFFER_READ,
-            status=ParityStatus.EXTERNALLY_BLOCKED.value,
-            connectivity_ok=False,
-            entitled=False,
-            representative_data_available=False,
-            record_count=None,
-            error_class="missing_scope",
-        )
-    else:
-        t0 = time.monotonic()
-        try:
-            offer_counts, _ = await client.async_fetch_modern_active_offers()
-            elapsed = (time.monotonic() - t0) * 1000
-            total_offers = sum(offer_counts.values())
-            probes["graphql_seller_negotiations"] = _entry(
-                required_scope=SCOPE_SELL_OFFER_READ,
-                status=(
-                    ParityStatus.PASS.value
-                    if total_offers > 0
-                    else ParityStatus.INCONCLUSIVE.value
-                ),
-                connectivity_ok=True,
-                entitled=True,
-                representative_data_available=total_offers > 0,
-                record_count=total_offers,
-                timing_ms=elapsed,
-            )
-        except (EbayError, aiohttp.ClientError, TimeoutError) as exc:
-            elapsed = (time.monotonic() - t0) * 1000
-            st, conn, ent = _probe_exc_status(exc)
-            probes["graphql_seller_negotiations"] = _entry(
-                required_scope=SCOPE_SELL_OFFER_READ,
-                status=st,
-                connectivity_ok=conn,
-                entitled=ent,
-                representative_data_available=False,
-                record_count=None,
-                timing_ms=elapsed,
-                error_class=type(exc).__name__,
-            )
+    async def _collection_count(fetch, *, offers=False, fulfillment=False):
+        result, _ = await fetch()
+        if offers:
+            return sum(result.values()), False
+        if fulfillment:
+            return len((result or {}).get("by_id") or {}), False
+        return len(result), False
 
-    # 6. REST Identity
+    for name, scope, fetch, offers in (
+        (
+            "graphql_seller_orders",
+            SCOPE_SELL_ORDER_READ,
+            "async_fetch_modern_seller_orders",
+            False,
+        ),
+        (
+            "graphql_seller_commitments",
+            SCOPE_SELL_COMMITMENT_READ,
+            "async_fetch_modern_seller_commitments",
+            False,
+        ),
+        (
+            "graphql_seller_negotiations",
+            SCOPE_SELL_OFFER_READ,
+            "async_fetch_modern_active_offers",
+            True,
+        ),
+    ):
+
+        async def _fetch_collection():
+            return await _collection_count(getattr(client, fetch), offers=offers)
+
+        await _probe(name, scope, _fetch_collection)
+
+    # Identity verification returns a structured failure rather than raising probe errors.
     if not _has_required_scope(granted_scopes, SCOPE_IDENTITY_READONLY):
         probes["rest_identity"] = _entry(
             required_scope=SCOPE_IDENTITY_READONLY,
@@ -1438,11 +1318,9 @@ async def _run_individual_api_probes(
             blocked = ident.failure_reason == IdentityFailureReason.AUTH_FAILED
             probes["rest_identity"] = _entry(
                 required_scope=SCOPE_IDENTITY_READONLY,
-                status=(
-                    ParityStatus.EXTERNALLY_BLOCKED.value
-                    if blocked
-                    else ParityStatus.FAIL.value
-                ),
+                status=ParityStatus.EXTERNALLY_BLOCKED.value
+                if blocked
+                else ParityStatus.FAIL.value,
                 connectivity_ok=blocked,
                 entitled=not blocked,
                 representative_data_available=False,
@@ -1451,169 +1329,48 @@ async def _run_individual_api_probes(
                 error_class=str(ident.failure_reason),
             )
 
-    # 7. REST Browse (getItem)
     candidate_ids = list(discovered_watched_ids or ()) + selling_ids
-    if not _has_required_scope(granted_scopes, CORE_SCOPE):
-        probes["rest_browse"] = _entry(
-            required_scope=CORE_SCOPE,
-            status=ParityStatus.EXTERNALLY_BLOCKED.value,
-            connectivity_ok=False,
-            entitled=False,
-            representative_data_available=False,
-            record_count=None,
-            error_class="missing_scope",
-        )
-    elif not candidate_ids:
-        probes["rest_browse"] = _entry(
-            required_scope=CORE_SCOPE,
-            status=ParityStatus.INCONCLUSIVE.value,
-            connectivity_ok=True,
-            entitled=True,
-            representative_data_available=False,
-            record_count=0,
-            note="no_listing_id_available_for_browse_probe",
-        )
-    else:
-        rest_id_arg = rest_item_id_for_listing(candidate_ids[0], None)
-        t0 = time.monotonic()
-        try:
-            browse_payload = (
-                await client.async_fetch_browse_item_summary(rest_id_arg)
-                if rest_id_arg
-                else None
-            )
-            elapsed = (time.monotonic() - t0) * 1000
-            has_title = isinstance(browse_payload, dict) and bool(
-                browse_payload.get("title")
-            )
-            probes["rest_browse"] = _entry(
-                required_scope=CORE_SCOPE,
-                status=(
-                    ParityStatus.PASS.value
-                    if has_title
-                    else ParityStatus.INCONCLUSIVE.value
-                ),
-                connectivity_ok=True,
-                entitled=True,
-                representative_data_available=has_title,
-                record_count=1 if has_title else 0,
-                timing_ms=elapsed,
-            )
-        except (EbayError, aiohttp.ClientError, TimeoutError) as exc:
-            elapsed = (time.monotonic() - t0) * 1000
-            st, conn, ent = _probe_exc_status(exc)
-            probes["rest_browse"] = _entry(
-                required_scope=CORE_SCOPE,
-                status=st,
-                connectivity_ok=conn,
-                entitled=ent,
-                representative_data_available=False,
-                record_count=None,
-                timing_ms=elapsed,
-                error_class=type(exc).__name__,
-            )
 
-    # 8. REST Fulfillment (orders)
-    if not _has_required_scope(granted_scopes, SCOPE_FULFILLMENT_READONLY):
-        probes["rest_fulfillment"] = _entry(
-            required_scope=SCOPE_FULFILLMENT_READONLY,
-            status=ParityStatus.EXTERNALLY_BLOCKED.value,
-            connectivity_ok=False,
-            entitled=False,
-            representative_data_available=False,
-            record_count=None,
-            error_class="missing_scope",
-        )
-    else:
-        t0 = time.monotonic()
-        try:
-            orders_summary, _ = await client.async_fetch_orders()
-            elapsed = (time.monotonic() - t0) * 1000
-            count = len((orders_summary or {}).get("by_id") or {})
-            probes["rest_fulfillment"] = _entry(
-                required_scope=SCOPE_FULFILLMENT_READONLY,
-                status=(
-                    ParityStatus.PASS.value
-                    if count > 0
-                    else ParityStatus.INCONCLUSIVE.value
-                ),
-                connectivity_ok=True,
-                entitled=True,
-                representative_data_available=count > 0,
-                record_count=count,
-                timing_ms=elapsed,
-            )
-        except (EbayError, aiohttp.ClientError, TimeoutError) as exc:
-            elapsed = (time.monotonic() - t0) * 1000
-            st, conn, ent = _probe_exc_status(exc)
-            probes["rest_fulfillment"] = _entry(
-                required_scope=SCOPE_FULFILLMENT_READONLY,
-                status=st,
-                connectivity_ok=conn,
-                entitled=ent,
-                representative_data_available=False,
-                record_count=None,
-                timing_ms=elapsed,
-                error_class=type(exc).__name__,
-            )
+    rest_id = (
+        rest_item_id_for_listing(candidate_ids[0], None)
+        if candidate_ids and _has_required_scope(granted_scopes, CORE_SCOPE)
+        else None
+    )
 
-    # 9. REST Analytics (traffic_report)
-    if not _has_required_scope(granted_scopes, SCOPE_ANALYTICS_READONLY):
-        probes["rest_analytics"] = _entry(
-            required_scope=SCOPE_ANALYTICS_READONLY,
-            status=ParityStatus.EXTERNALLY_BLOCKED.value,
-            connectivity_ok=False,
-            entitled=False,
-            representative_data_available=False,
-            record_count=None,
-            error_class="missing_scope",
+    async def _browse_count():
+        payload = (
+            await client.async_fetch_browse_item_summary(rest_id) if rest_id else None
         )
-    elif not selling_ids:
-        probes["rest_analytics"] = _entry(
-            required_scope=SCOPE_ANALYTICS_READONLY,
-            status=ParityStatus.INCONCLUSIVE.value,
-            connectivity_ok=True,
-            entitled=True,
-            representative_data_available=False,
-            record_count=0,
-            note="no_active_selling_listing_id_for_analytics_probe",
-        )
-    else:
-        t0 = time.monotonic()
-        try:
-            views_map, partial = await client.async_fetch_analytics_views(selling_ids)
-            elapsed = (time.monotonic() - t0) * 1000
-            count = len(views_map)
-            probes["rest_analytics"] = _entry(
-                required_scope=SCOPE_ANALYTICS_READONLY,
-                status=(
-                    ParityStatus.FAIL.value
-                    if partial
-                    else (
-                        ParityStatus.PASS.value
-                        if count > 0
-                        else ParityStatus.INCONCLUSIVE.value
-                    )
-                ),
-                connectivity_ok=not partial,
-                entitled=not partial,
-                representative_data_available=count > 0,
-                record_count=count,
-                timing_ms=elapsed,
-            )
-        except (EbayError, aiohttp.ClientError, TimeoutError) as exc:
-            elapsed = (time.monotonic() - t0) * 1000
-            st, conn, ent = _probe_exc_status(exc)
-            probes["rest_analytics"] = _entry(
-                required_scope=SCOPE_ANALYTICS_READONLY,
-                status=st,
-                connectivity_ok=conn,
-                entitled=ent,
-                representative_data_available=False,
-                record_count=None,
-                timing_ms=elapsed,
-                error_class=type(exc).__name__,
-            )
+        return int(isinstance(payload, dict) and bool(payload.get("title"))), False
+
+    await _probe(
+        "rest_browse",
+        CORE_SCOPE,
+        _browse_count,
+        missing_data_note="no_listing_id_available_for_browse_probe"
+        if not candidate_ids
+        else None,
+    )
+
+    async def _fulfillment_count():
+        return await _collection_count(client.async_fetch_orders, fulfillment=True)
+
+    await _probe("rest_fulfillment", SCOPE_FULFILLMENT_READONLY, _fulfillment_count)
+
+    async def _analytics_count():
+        views, partial = await client.async_fetch_analytics_views(selling_ids)
+        return len(views), partial
+
+    await _probe(
+        "rest_analytics",
+        SCOPE_ANALYTICS_READONLY,
+        _analytics_count,
+        missing_data_note=(
+            "no_active_selling_listing_id_for_analytics_probe"
+            if not selling_ids
+            else None
+        ),
+    )
 
     return probes
 
