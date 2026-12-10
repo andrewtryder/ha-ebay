@@ -64,12 +64,24 @@ def _page(
             "sellerListingSearch": {
                 field: {
                     "__typename": "SellerListings",
-                    "listings": [{"listingId": value} for value in ids],
+                    "listings": [
+                        {"listingId": value, "listing": {"listingId": value}}
+                        for value in ids
+                    ],
                     "pagination": {"nextCursor": cursor, "totalElements": total},
                 }
             }
         }
     }
+
+
+async def _fetch_listing_ids(client: EbayApiClient, *, ended: bool = False):
+    """Exercise the refresh paths while comparing their returned listing IDs."""
+    if ended:
+        listings, truncated = await client.async_fetch_modern_ended_listings()
+    else:
+        listings, truncated = await client.async_fetch_modern_selling_listings()
+    return set(listings), truncated
 
 
 def test_graphql_listing_pagination() -> None:
@@ -78,7 +90,7 @@ def test_graphql_listing_pagination() -> None:
         _response(_page(["100"], 2, "next")),
         _response(_page(["200"], 2)),
     ]
-    ids, truncated = asyncio.run(client.async_fetch_modern_listing_ids())
+    ids, truncated = asyncio.run(_fetch_listing_ids(client))
     assert ids == {"100", "200"}
     assert truncated is False
     first, second = client._session.post.call_args_list
@@ -86,7 +98,7 @@ def test_graphql_listing_pagination() -> None:
     assert first.kwargs["headers"]["X-EBAY-C-MARKETPLACE-ID"] == "EBAY_US"
     assert first.kwargs["headers"]["Authorization"] == "Bearer access"
     assert first.kwargs["allow_redirects"] is False
-    assert first.kwargs["json"]["operationName"] == "ActiveListings"
+    assert first.kwargs["json"]["operationName"] == "ActiveListingsTelemetry"
     assert first.kwargs["json"]["variables"] == {
         "input": {"pagination": {"maxPageSize": 100}}
     }
@@ -98,27 +110,27 @@ def test_graphql_listing_pagination() -> None:
 def test_graphql_ended_sandbox_search() -> None:
     client = _client(environment="sandbox", site_id="77")
     client._session.post.return_value = _response(_page([], 0, ended=True))
-    assert asyncio.run(client.async_fetch_modern_listing_ids(ended=True)) == (
+    assert asyncio.run(_fetch_listing_ids(client, ended=True)) == (
         set(),
         False,
     )
     call = client._session.post.call_args
     assert call.args[0] == "https://graphqlapi.sandbox.ebay.com/graphql"
     assert call.kwargs["headers"]["X-EBAY-C-MARKETPLACE-ID"] == "EBAY_DE"
-    assert call.kwargs["json"]["operationName"] == "EndedListings"
+    assert call.kwargs["json"]["operationName"] == "EndedListingsTelemetry"
 
 
 def test_graphql_missing_listings_are_not_complete() -> None:
     client = _client()
     client._session.post.return_value = _response(_page(["100"], 2))
-    assert asyncio.run(client.async_fetch_modern_listing_ids()) == ({"100"}, True)
+    assert asyncio.run(_fetch_listing_ids(client)) == ({"100"}, True)
 
 
 def test_graphql_repeated_cursor_is_rejected() -> None:
     client = _client()
     client._session.post.return_value = _response(_page(["100"], 2, "repeat"))
     with pytest.raises(EbayParseError, match="pagination cursor"):
-        asyncio.run(client.async_fetch_modern_listing_ids())
+        asyncio.run(_fetch_listing_ids(client))
 
 
 def test_graphql_page_limit_marks_truncation() -> None:
@@ -126,7 +138,7 @@ def test_graphql_page_limit_marks_truncation() -> None:
     client._session.post.side_effect = [
         _response(_page([str(i)], 100, str(i))) for i in range(1, 21)
     ]
-    ids, truncated = asyncio.run(client.async_fetch_modern_listing_ids())
+    ids, truncated = asyncio.run(_fetch_listing_ids(client))
     assert len(ids) == 20
     assert truncated is True
 
@@ -146,7 +158,7 @@ def test_graphql_invalid_payload_is_not_empty_success(payload: Any) -> None:
     client = _client()
     client._session.post.return_value = _response(payload)
     with pytest.raises(EbayParseError):
-        asyncio.run(client.async_fetch_modern_listing_ids())
+        asyncio.run(_fetch_listing_ids(client))
 
 
 def test_graphql_execution_errors_are_not_logged(
@@ -157,7 +169,7 @@ def test_graphql_execution_errors_are_not_logged(
     payload["errors"] = [{"message": "private-user@example.com secret"}]
     client._session.post.return_value = _response(payload)
     with pytest.raises(EbayApiError) as err:
-        asyncio.run(client.async_fetch_modern_listing_ids())
+        asyncio.run(_fetch_listing_ids(client))
     assert "private-user" not in str(err.value)
     assert "private-user" not in caplog.text
 
@@ -169,7 +181,7 @@ def test_graphql_auth_refresh_and_retry() -> None:
         _response({}, 503),
         _response(_page([], 0)),
     ]
-    assert asyncio.run(client.async_fetch_modern_listing_ids()) == (set(), False)
+    assert asyncio.run(_fetch_listing_ids(client)) == (set(), False)
     client.async_refresh_access_token.assert_awaited_once_with(failed_token="access")
 
 
@@ -177,7 +189,7 @@ def test_graphql_second_401_requires_reauth() -> None:
     client = _client()
     client._session.post.return_value = _response({}, 401)
     with pytest.raises(EbayAuthError):
-        asyncio.run(client.async_fetch_modern_listing_ids())
+        asyncio.run(_fetch_listing_ids(client))
     assert client._session.post.call_count == 2
 
 
@@ -186,12 +198,12 @@ def test_graphql_rate_limit_is_operation_scoped() -> None:
     client._session.post.return_value = _response({}, 429, {"Retry-After": "60"})
     for _ in range(2):
         with pytest.raises(EbayApiError) as err:
-            asyncio.run(client.async_fetch_modern_listing_ids())
+            asyncio.run(_fetch_listing_ids(client))
         assert err.value.status == 429
     assert client._session.post.call_count == 1
     # Query variants of the same canonical operation (sellerListingSearch) share cooldown.
     with pytest.raises(EbayGraphQLRateLimitError) as ended_err:
-        asyncio.run(client.async_fetch_modern_listing_ids(ended=True))
+        asyncio.run(_fetch_listing_ids(client, ended=True))
     assert ended_err.value.status == 429
     assert client._session.post.call_count == 1
     # A distinct canonical operation (ListingDetails -> sellerListings) is unaffected.
@@ -227,7 +239,7 @@ def test_graphql_rejects_unlisted_query() -> None:
 def test_graphql_unknown_marketplace_does_not_send_token() -> None:
     client = _client(site_id="unknown")
     with pytest.raises(EbayApiError, match="Unsupported GraphQL marketplace"):
-        asyncio.run(client.async_fetch_modern_listing_ids())
+        asyncio.run(_fetch_listing_ids(client))
     client._session.post.assert_not_called()
 
 
@@ -235,7 +247,7 @@ def test_graphql_cancellation_propagates() -> None:
     client = _client()
     client._session.post.side_effect = asyncio.CancelledError
     with pytest.raises(asyncio.CancelledError):
-        asyncio.run(client.async_fetch_modern_listing_ids())
+        asyncio.run(_fetch_listing_ids(client))
 
 
 def test_graphql_detail_requires_matching_identifier() -> None:
@@ -298,12 +310,12 @@ def test_graphql_403_marks_capability_denied_without_retry() -> None:
     client = _client()
     client._session.post.return_value = _response({}, 403)
     with pytest.raises(EbayGraphQLPermissionError) as err:
-        asyncio.run(client.async_fetch_modern_listing_ids())
+        asyncio.run(_fetch_listing_ids(client))
     assert err.value.status == 403
     assert client._session.post.call_count == 1
     client.async_refresh_access_token.assert_not_awaited()
     assert client.capability_cache.is_denied(
-        ListingQuery.ACTIVE.value, environment="production", site_id="0"
+        ListingQuery.ACTIVE_TELEMETRY.value, environment="production", site_id="0"
     )
 
 
@@ -314,11 +326,11 @@ def test_graphql_http_200_error_classifications() -> None:
         {"errors": [{"message": "too fast", "extensions": {"code": "RATE_LIMITED"}}]}
     )
     with pytest.raises(EbayGraphQLRateLimitError) as err:
-        asyncio.run(c_rl.async_fetch_modern_listing_ids())
+        asyncio.run(_fetch_listing_ids(c_rl))
     assert err.value.status == 429
     assert c_rl._session.post.call_count == 1
     assert c_rl.rate_limit_tracker.is_throttled(
-        f"graphql:production:{ListingQuery.ACTIVE.value}", "client"
+        f"graphql:production:{ListingQuery.ACTIVE_TELEMETRY.value}", "client"
     )
     assert c_rl.rate_limit_tracker.is_throttled(
         f"graphql:production:{ListingQuery.ENDED_TELEMETRY.value}", "client"
@@ -336,7 +348,7 @@ def test_graphql_http_200_error_classifications() -> None:
         ),
         _response(_page([], 0)),
     ]
-    assert asyncio.run(c_auth.async_fetch_modern_listing_ids()) == (set(), False)
+    assert asyncio.run(_fetch_listing_ids(c_auth)) == (set(), False)
     c_auth.async_refresh_access_token.assert_awaited_once_with(failed_token="access")
 
     # 3. FORBIDDEN -> permanent denial, no retries
@@ -345,10 +357,10 @@ def test_graphql_http_200_error_classifications() -> None:
         {"errors": [{"message": "nope", "extensions": {"code": "FORBIDDEN"}}]}
     )
     with pytest.raises(EbayGraphQLPermissionError):
-        asyncio.run(c_perm.async_fetch_modern_listing_ids())
+        asyncio.run(_fetch_listing_ids(c_perm))
     assert c_perm._session.post.call_count == 1
     assert c_perm.capability_cache.is_denied(
-        ListingQuery.ACTIVE.value, environment="production", site_id="0"
+        ListingQuery.ACTIVE_TELEMETRY.value, environment="production", site_id="0"
     )
 
     # 4. QUERY_COMPLEXITY_EXCEEDED -> 400 non-retryable
@@ -364,7 +376,7 @@ def test_graphql_http_200_error_classifications() -> None:
         }
     )
     with pytest.raises(EbayApiError) as err_cx:
-        asyncio.run(c_cx.async_fetch_modern_listing_ids())
+        asyncio.run(_fetch_listing_ids(c_cx))
     assert err_cx.value.status == 400
     assert c_cx._session.post.call_count == 1
 
@@ -383,7 +395,7 @@ def test_graphql_http_200_error_classifications() -> None:
         ),
         _response(_page(["111"], 1)),
     ]
-    assert asyncio.run(c_srv.async_fetch_modern_listing_ids()) == ({"111"}, False)
+    assert asyncio.run(_fetch_listing_ids(c_srv)) == ({"111"}, False)
     assert c_srv._session.post.call_count == 2
 
 

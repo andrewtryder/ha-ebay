@@ -2218,7 +2218,9 @@ async def test_seller_listing_search_query_variants_share_canonical_budget() -> 
 
     # Consume 3/3 hourly sellerListingSearch slots across 3 distinct query variants.
     await client_a.async_fetch_modern_selling_listings()
-    await client_a.async_fetch_modern_listing_ids(ended=False)
+    await client_a._async_graphql_query(
+        ListingQuery.ACTIVE, {"input": {"pagination": {"maxPageSize": 100}}}
+    )
     await client_a.async_fetch_modern_ended_listings(lookback_days=7)
 
     # 4th call via EndedListings or ActiveListingsTelemetry on same keyset is blocked locally.

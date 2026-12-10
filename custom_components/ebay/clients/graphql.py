@@ -447,51 +447,6 @@ class GraphQLClientMixin:
     # Seller Listing Discovery & Details
     # ------------------------------------------------------------------
 
-    async def async_fetch_modern_listing_ids(
-        self, *, ended: bool = False
-    ) -> tuple[set[str], bool]:
-        """Return seller listing IDs and an explicit truncation flag."""
-        operation = ListingQuery.ENDED if ended else ListingQuery.ACTIVE
-        field = "endedListings" if ended else "activeListings"
-        listing_ids: set[str] = set()
-        pagination: dict[str, Any] = {"maxPageSize": _PAGE_SIZE}
-        seen_cursors: set[str] = set()
-        for page in range(_MAX_PAGES):
-            if not self._consume_modern_request_budget(operation=operation):
-                return listing_ids, True
-            data = await self._async_graphql_query(
-                operation, {"input": {"pagination": pagination}}
-            )
-            search = data.get("sellerListingSearch")
-            result = search.get(field) if isinstance(search, dict) else None
-            if (
-                not isinstance(result, dict)
-                or result.get("__typename") != "SellerListings"
-            ):
-                raise EbayParseError("Unexpected eBay listing search result")
-            page_data = _listing_page(result, "listing search")
-            if page_data is None:
-                return listing_ids, False
-            listings, paging = page_data
-            for listing in listings:
-                item_id = (
-                    listing.get("listingId") if isinstance(listing, dict) else None
-                )
-                if not isinstance(item_id, str) or not item_id.isdecimal():
-                    raise EbayParseError("Invalid eBay listing identifier")
-                listing_ids.add(item_id)
-            total = paging.get("totalElements")
-            if total is not None and (type(total) is not int or total < 0):
-                raise EbayParseError("Invalid eBay listing total")
-            cursor = _next_cursor_from_paging(
-                paging, seen_cursors, error_label="listing"
-            )
-            if cursor is None:
-                truncated = total is not None and len(listing_ids) != total
-                return listing_ids, truncated
-            pagination = {"pageCursor": cursor, "pageIndex": page + 1}
-        return listing_ids, True
-
     async def async_fetch_modern_listing(self, item_id: str) -> dict[str, Any]:
         """Retrieve a single listing detail object with strict ID & union validation."""
         if not isinstance(item_id, str) or not item_id.isdecimal():
