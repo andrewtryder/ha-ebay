@@ -90,4 +90,6 @@ Some optional features need additional permissions. Disabling a feature stops it
 
 Open a [GitHub issue](https://github.com/andrewtryder/ha-ebay/issues) for reproducible problems. This project is distributed under the [license](LICENSE).
 
+If this integration is useful to you, you can support its development on [GitHub Sponsors](https://github.com/sponsors/andrewtryder) or [Ko-fi](https://ko-fi.com/andrewtryder).
+
 eBay is a trademark of eBay Inc. The eBay name and logo identify the connected service; this project is not an official eBay product.
