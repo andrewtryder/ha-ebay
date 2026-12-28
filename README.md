@@ -6,6 +6,7 @@ Keep an eye on your eBay buying and selling activity from Home Assistant. This c
 
 [![Latest release](https://img.shields.io/github/v/release/andrewtryder/ha-ebay?style=flat-square)](https://github.com/andrewtryder/ha-ebay/releases/latest)
 [![Tests on main](https://img.shields.io/github/actions/workflow/status/andrewtryder/ha-ebay/test.yml?branch=main&style=flat-square&label=tests)](https://github.com/andrewtryder/ha-ebay/actions/workflows/test.yml)
+[![HA compatibility on main](https://github.com/andrewtryder/ha-ebay/actions/workflows/ha-smoketest.yml/badge.svg?branch=main&event=push)](https://github.com/andrewtryder/ha-ebay/actions/workflows/ha-smoketest.yml)
 [![License](https://img.shields.io/github/license/andrewtryder/ha-ebay?style=flat-square)](LICENSE)
 [![HACS custom integration](https://img.shields.io/badge/HACS-Custom-orange?style=flat-square)](https://my.home-assistant.io/redirect/hacs_repository/?owner=andrewtryder&repository=ha-ebay&category=integration)
 

@@ -79,6 +79,10 @@ jobs:
             "pytest-cov>=7.1.0" \
             "pillow>=13.0.0" \
             "aiohttp>=3.14.5"
+          # Use the Bluetooth API expected by this version of pytest-homeassistant.
+          manifest=(.venv-ha-min/lib/python*/site-packages/homeassistant/components/bluetooth/manifest.json)
+          bluetooth=$(jq -er '.requirements[] | select(startswith("habluetooth=="))' "${manifest[0]}")
+          uv pip install --python .venv-ha-min/bin/python "$bluetooth"
           .venv-ha-min/bin/python -c "import homeassistant.const, importlib.metadata; v1 = homeassistant.const.__version__; v2 = importlib.metadata.version('homeassistant'); print(f'Installed HA: const={v1}, metadata={v2}'); assert v1 == '2026.11.0' and v2 == '2026.11.0', (v1, v2)"
           .venv-ha-min/bin/pytest -q --cov-report=json:"$RUNNER_TEMP/coverage.json"
           .venv-ha-min/bin/python scripts/check_coverage.py "$RUNNER_TEMP/coverage.json"
